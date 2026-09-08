@@ -38,6 +38,8 @@ int main(void) {
         MOSAICCompactStorageResult* first = [storage compactBundleAtURL:appA applicationsRoot:apps error:&error];
         if (error != nil) return Fail([@"first compaction failed: " stringByAppendingString:error.description]);
         if (first.clonedFiles != 0) return Fail(@"first unique payload unexpectedly cloned");
+        if (first.fullHashBytes != 0 || first.sampledBytes != 0)
+            return Fail(@"unique first import performed unnecessary payload reads");
 
         [fm createDirectoryAtURL:appB withIntermediateDirectories:YES attributes:nil error:nil];
         NSURL* beta = [appB URLByAppendingPathComponent:@"payload.bin"];

@@ -25,6 +25,11 @@ FOUNDATION_EXPORT NSErrorDomain const MOSAICCompactStorageErrorDomain;
 @property(nonatomic, readonly) NSUInteger cloneFailures;
 @property(nonatomic, readonly) uint64_t logicalBytesScanned;
 @property(nonatomic, readonly) uint64_t eligibleBytes;
+/// Payload bytes read by full-file SHA-256. A well-filtered maintenance pass
+/// keeps this far below `eligibleBytes` when most files are unique.
+@property(nonatomic, readonly) uint64_t fullHashBytes;
+/// Bytes read by lightweight sample fingerprints / similarity probes.
+@property(nonatomic, readonly) uint64_t sampledBytes;
 /// Logical payload bytes now backed by APFS clones. This is an estimate of
 /// physical savings because APFS does not expose exclusive-block accounting.
 @property(nonatomic, readonly) uint64_t estimatedSavedBytes;

@@ -25,13 +25,15 @@ constexpr uint64_t kMinimumDeltaCloneBytes = 256 * 1024;
 constexpr NSUInteger kMaximumAnchorsPerDigest = 4;
 constexpr NSUInteger kDeltaSampleCount = 8;
 constexpr size_t kDeltaSampleBytes = 4096;
+constexpr NSUInteger kExactSampleCount = 4;
+constexpr size_t kExactSampleBytes = 1024;
 constexpr size_t kDeltaWindowBytes = 256 * 1024;
 constexpr size_t kDeltaGranuleBytes = 16 * 1024;
 constexpr double kMinimumDeltaSimilarity = 0.50;
 NSString* const kIndexDirectoryName = @".mosaic-compact";
 NSString* const kIndexFileName = @"index.plist";
 NSString* const kLegacyIndexFileName = @"index-v1.plist";
-constexpr NSInteger kIndexVersion = 3;
+constexpr NSInteger kIndexVersion = 4;
 
 enum MOSAICCompactStorageErrorCode : NSInteger {
     MOSAICCompactStorageErrorInvalidRoot = 1,
@@ -169,7 +171,11 @@ NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* LoadAnchors(
     const NSInteger version = [plist[@"version"] integerValue];
     if ((!legacy && version < 2) || (!legacy && version > kIndexVersion) ||
         (legacy && version != 1)) return [NSMutableDictionary dictionary];
-    if (bootstrapped != nullptr) *bootstrapped = !legacy && [plist[@"bootstrapped"] boolValue];
+    // v4 is the first catalog that guarantees metadata coverage for every
+    // eligible regular file. Older catalogs remain readable, but receive one
+    // cheap metadata bootstrap instead of trusting an incomplete digest index.
+    if (bootstrapped != nullptr)
+        *bootstrapped = !legacy && version >= 4 && [plist[@"bootstrapped"] boolValue];
 
     NSMutableDictionary* result = [NSMutableDictionary dictionary];
     [(NSDictionary*)plist[@"anchors"] enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL* stop) {
@@ -209,8 +215,11 @@ NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* LoadAnchors(
             if (![key isKindOfClass:NSString.class] || !SafeRelativePath(key) ||
                 ![value isKindOfClass:NSDictionary.class]) return;
             NSDictionary* record = (NSDictionary*)value;
+            if (![record[@"size"] isKindOfClass:NSNumber.class] ||
+                ![record[@"device"] isKindOfClass:NSNumber.class] ||
+                ![record[@"inode"] isKindOfClass:NSNumber.class]) return;
             NSString* digest = [record[@"digest"] isKindOfClass:NSString.class] ? record[@"digest"] : nil;
-            if (digest.length != 64 || ![record[@"size"] isKindOfClass:NSNumber.class]) return;
+            if (digest != nil && digest.length != 64) return;
             records[key] = [record mutableCopy];
         }];
         *recordsOut = records;
@@ -386,10 +395,9 @@ BOOL RecordMatchesStat(NSDictionary* record, const struct stat& st) {
         [record[@"ctimeNsec"] longLongValue] == static_cast<long long>(st.st_ctimespec.tv_nsec);
 }
 
-NSMutableDictionary* DigestRecord(const struct stat& st, NSString* digest) {
-    if (digest.length != 64 || !S_ISREG(st.st_mode) || st.st_size < 0) return nil;
+NSMutableDictionary* MetadataRecord(const struct stat& st) {
+    if (!S_ISREG(st.st_mode) || st.st_size < 0) return nil;
     return [@{
-        @"digest": digest,
         @"device": @((unsigned long long)st.st_dev),
         @"inode": @((unsigned long long)st.st_ino),
         @"size": @((unsigned long long)st.st_size),
@@ -398,6 +406,32 @@ NSMutableDictionary* DigestRecord(const struct stat& st, NSString* digest) {
         @"ctimeSec": @((long long)st.st_ctimespec.tv_sec),
         @"ctimeNsec": @((long long)st.st_ctimespec.tv_nsec),
     } mutableCopy];
+}
+
+NSMutableDictionary* DigestRecord(const struct stat& st, NSString* digest) {
+    if (digest.length != 64) return nil;
+    NSMutableDictionary* record = MetadataRecord(st);
+    if (record == nil) return nil;
+    record[@"digest"] = digest;
+    return record;
+}
+
+NSMutableDictionary* EnsureMetadataRecord(NSURL* file, NSString* relative,
+                                          NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
+                                          struct stat* statOut, BOOL* cacheHitOut) {
+    if (cacheHitOut != nullptr) *cacheHitOut = NO;
+    struct stat st{};
+    if (lstat(file.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0)
+        return nil;
+    if (statOut != nullptr) *statOut = st;
+    NSMutableDictionary* existing = relative.length > 0 ? records[relative] : nil;
+    if (existing != nil && RecordMatchesStat(existing, st)) {
+        if (cacheHitOut != nullptr) *cacheHitOut = YES;
+        return existing;
+    }
+    NSMutableDictionary* record = MetadataRecord(st);
+    if (record != nil && relative.length > 0) records[relative] = record;
+    return record;
 }
 
 NSString* DigestForFile(NSURL* file, NSString* relative,
@@ -419,13 +453,210 @@ NSString* DigestForFile(NSURL* file, NSString* relative,
     struct stat stable{};
     uint64_t size = 0;
     NSString* digest = SHA256ForRegularFile(file, &size, &stable);
-    if (digest == nil) {
-        if (relative.length > 0) [records removeObjectForKey:relative];
-        return nil;
+    if (digest == nil) return nil;
+    if (relative.length > 0) {
+        NSMutableDictionary* replacement = DigestRecord(stable, digest);
+        NSString* sample = RecordMatchesStat(cached, stable) &&
+            [cached[@"sampleDigest"] isKindOfClass:NSString.class] ? cached[@"sampleDigest"] : nil;
+        if (sample.length == 64) replacement[@"sampleDigest"] = sample;
+        records[relative] = replacement;
     }
-    if (relative.length > 0) records[relative] = DigestRecord(stable, digest);
     if (sizeOut != nullptr) *sizeOut = size;
     return digest;
+}
+
+NSString* ExactSampleDigestForFile(NSURL* file, NSString* relative, uint64_t expectedSize,
+                                   NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
+                                   uint64_t* sampledBytesOut) {
+    NSMutableDictionary* record = relative.length > 0 ? records[relative] : nil;
+    struct stat before{};
+    if (lstat(file.fileSystemRepresentation, &before) != 0 || !S_ISREG(before.st_mode) ||
+        before.st_size < 0 || static_cast<uint64_t>(before.st_size) != expectedSize ||
+        (record != nil && !RecordMatchesStat(record, before))) return nil;
+    NSString* cached = [record[@"sampleDigest"] isKindOfClass:NSString.class]
+        ? record[@"sampleDigest"] : nil;
+    if (cached.length == 64) return cached;
+
+    int fd = open(file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return nil;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    CC_SHA256_CTX context{};
+    CC_SHA256_Init(&context);
+    CC_SHA256_Update(&context, &expectedSize, sizeof(expectedSize));
+#pragma clang diagnostic pop
+    std::array<unsigned char, kExactSampleBytes> buffer{};
+    const uint64_t span = expectedSize > kExactSampleBytes ? expectedSize - kExactSampleBytes : 0;
+    BOOL ok = YES;
+    for (NSUInteger i = 0; i < kExactSampleCount; ++i) {
+        uint64_t offset = kExactSampleCount > 1 ? (span * i) / (kExactSampleCount - 1) : 0;
+        offset &= ~static_cast<uint64_t>(kExactSampleBytes - 1);
+        const size_t length = static_cast<size_t>(
+            std::min<uint64_t>(kExactSampleBytes, expectedSize - offset));
+        if (length == 0 || !ReadExactAt(fd, buffer.data(), length, static_cast<off_t>(offset))) {
+            ok = NO;
+            break;
+        }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        CC_SHA256_Update(&context, &offset, sizeof(offset));
+        CC_SHA256_Update(&context, buffer.data(), static_cast<CC_LONG>(length));
+#pragma clang diagnostic pop
+        if (sampledBytesOut != nullptr) *sampledBytesOut += length;
+    }
+    struct stat after{};
+    ok = ok && fstat(fd, &after) == 0 && StableFileIdentityEqual(before, after);
+    close(fd);
+    if (!ok) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH]{};
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    CC_SHA256_Final(digest, &context);
+#pragma clang diagnostic pop
+    NSString* value = HexDigest(digest, sizeof(digest));
+    if (record != nil && RecordMatchesStat(record, after)) record[@"sampleDigest"] = value;
+    return value;
+}
+
+void AddSizePath(NSMutableDictionary<NSNumber*, NSMutableArray<NSString*>*>* sizes,
+                 NSString* relative, uint64_t size) {
+    if (sizes == nil || !SafeRelativePath(relative) || size < kMinimumCloneBytes) return;
+    NSNumber* key = @(size);
+    NSMutableArray<NSString*>* paths = sizes[key];
+    if (paths == nil) {
+        paths = [NSMutableArray array];
+        sizes[key] = paths;
+    }
+    if (![paths containsObject:relative]) [paths addObject:relative];
+}
+
+NSMutableDictionary<NSNumber*, NSMutableArray<NSString*>*>* BuildSizeIndex(
+    NSMutableDictionary<NSString*, NSMutableDictionary*>* records) {
+    NSMutableDictionary* sizes = [NSMutableDictionary dictionary];
+    for (NSString* relative in records) {
+        NSDictionary* record = records[relative];
+        const uint64_t size = [record[@"size"] unsignedLongLongValue];
+        AddSizePath(sizes, relative, size);
+    }
+    return sizes;
+}
+
+NSString* SampleIndexKey(uint64_t size, NSString* sampleDigest) {
+    if (sampleDigest.length != 64) return nil;
+    return [NSString stringWithFormat:@"%llu:%@", (unsigned long long)size, sampleDigest];
+}
+
+void AddSamplePath(NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* samples,
+                   NSString* relative, uint64_t size, NSString* sampleDigest) {
+    NSString* key = SampleIndexKey(size, sampleDigest);
+    if (samples == nil || key == nil || !SafeRelativePath(relative)) return;
+    NSMutableArray<NSString*>* paths = samples[key];
+    if (paths == nil) {
+        paths = [NSMutableArray array];
+        samples[key] = paths;
+    }
+    if (![paths containsObject:relative]) [paths addObject:relative];
+}
+
+NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* BuildSampleIndex(
+    NSMutableDictionary<NSString*, NSMutableDictionary*>* records) {
+    NSMutableDictionary* samples = [NSMutableDictionary dictionary];
+    for (NSString* relative in records) {
+        NSDictionary* record = records[relative];
+        NSString* sample = [record[@"sampleDigest"] isKindOfClass:NSString.class]
+            ? record[@"sampleDigest"] : nil;
+        AddSamplePath(samples, relative, [record[@"size"] unsignedLongLongValue], sample);
+    }
+    return samples;
+}
+
+void MaterializeSampleBucket(
+    uint64_t size, NSURL* root,
+    NSMutableDictionary<NSNumber*, NSMutableArray<NSString*>*>* sizes,
+    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* samples,
+    NSMutableSet<NSNumber*>* materializedSizes,
+    NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
+    uint64_t* sampledBytesOut) {
+    NSNumber* sizeKey = @(size);
+    if ([materializedSizes containsObject:sizeKey]) return;
+    for (NSString* relative in sizes[sizeKey]) {
+        NSURL* file = URLForRelativePath(relative, root);
+        if (file == nil) continue;
+        NSString* sample = ExactSampleDigestForFile(file, relative, size, records, sampledBytesOut);
+        AddSamplePath(samples, relative, size, sample);
+    }
+    [materializedSizes addObject:sizeKey];
+}
+
+NSURL* ExactCandidateBySize(
+    NSURL* original, NSString* currentRelative, uint64_t size, NSURL* root,
+    NSMutableDictionary<NSNumber*, NSMutableArray<NSString*>*>* sizes,
+    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* samples,
+    NSMutableSet<NSNumber*>* materializedSizes,
+    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors,
+    NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
+    NSMutableDictionary<NSString*, NSString*>* verified,
+    NSString** digestOut, uint64_t* fullHashBytesOut, uint64_t* sampledBytesOut) {
+    if (digestOut != nullptr) *digestOut = nil;
+    NSMutableDictionary* currentRecord = records[currentRelative];
+    NSString* cachedDigest = [currentRecord[@"digest"] isKindOfClass:NSString.class]
+        ? currentRecord[@"digest"] : nil;
+    if (cachedDigest.length == 64) {
+        NSURL* cachedCandidate = VerifiedCandidate(anchors, cachedDigest, size, currentRelative,
+                                                   root, verified, records);
+        if (cachedCandidate != nil) {
+            if (digestOut != nullptr) *digestOut = cachedDigest;
+            return cachedCandidate;
+        }
+    }
+
+    NSArray<NSString*>* sizePaths = sizes[@(size)];
+    if (sizePaths.count < 2) return nil;
+    NSNumber* sizeKey = @(size);
+    if ([materializedSizes containsObject:sizeKey]) {
+        NSString* lateSample = ExactSampleDigestForFile(original, currentRelative, size, records,
+                                                         sampledBytesOut);
+        AddSamplePath(samples, currentRelative, size, lateSample);
+    } else {
+        MaterializeSampleBucket(size, root, sizes, samples, materializedSizes, records, sampledBytesOut);
+    }
+    NSString* currentSample = [records[currentRelative][@"sampleDigest"] isKindOfClass:NSString.class]
+        ? records[currentRelative][@"sampleDigest"] : nil;
+    if (currentSample.length != 64) return nil;
+    NSArray<NSString*>* paths = samples[SampleIndexKey(size, currentSample)];
+    if (paths.count < 2) return nil;
+
+    NSString* currentDigest = cachedDigest;
+    for (NSString* relative in paths) {
+        if ([relative isEqualToString:currentRelative]) continue;
+        NSURL* candidate = URLForRelativePath(relative, root);
+        NSMutableDictionary* candidateRecord = records[relative];
+        struct stat candidateStat{};
+        if (candidate == nil || candidateRecord == nil ||
+            lstat(candidate.fileSystemRepresentation, &candidateStat) != 0 ||
+            !RecordMatchesStat(candidateRecord, candidateStat) ||
+            static_cast<uint64_t>(candidateStat.st_size) != size) continue;
+        if (currentDigest.length != 64) {
+            uint64_t currentSize = 0;
+            BOOL cacheHit = NO;
+            currentDigest = DigestForFile(original, currentRelative, records, &currentSize, &cacheHit);
+            if (currentDigest.length != 64 || currentSize != size) return nil;
+            if (!cacheHit && fullHashBytesOut != nullptr) *fullHashBytesOut += currentSize;
+        }
+        uint64_t candidateSize = 0;
+        BOOL candidateCacheHit = NO;
+        NSString* candidateDigest = DigestForFile(candidate, relative, records,
+                                                  &candidateSize, &candidateCacheHit);
+        if (!candidateCacheHit && candidateDigest.length == 64 && fullHashBytesOut != nullptr)
+            *fullHashBytesOut += candidateSize;
+        if (candidateSize != size || ![candidateDigest isEqualToString:currentDigest]) continue;
+        AddAnchor(anchors, currentDigest, relative);
+        verified[relative] = currentDigest;
+        if (digestOut != nullptr) *digestOut = currentDigest;
+        return candidate;
+    }
+    if (digestOut != nullptr && currentDigest.length == 64) *digestOut = currentDigest;
+    return nil;
 }
 
 NSDictionary* CurrentSharingRecord(NSURL* file, NSString* relative,
@@ -461,8 +692,11 @@ void MarkSharingRecord(NSURL* file, NSString* relative, NSString* digest,
     if (relative.length == 0 || digest.length != 64 || sharedBytes == 0) return;
     struct stat st{};
     if (lstat(file.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return;
+    NSString* sample = [records[relative][@"sampleDigest"] isKindOfClass:NSString.class]
+        ? records[relative][@"sampleDigest"] : nil;
     NSMutableDictionary* record = DigestRecord(st, digest);
     if (record == nil) return;
+    if (sample.length == 64) record[@"sampleDigest"] = sample;
     record[@"sharingMode"] = mode;
     record[@"sharedBytes"] = @(sharedBytes);
     if (sourceRelative.length > 0) record[@"source"] = sourceRelative;
@@ -471,7 +705,8 @@ void MarkSharingRecord(NSURL* file, NSString* relative, NSString* digest,
 }
 
 double SampleSimilarity(NSURL* candidate, NSURL* original,
-                        uint64_t candidateSize, uint64_t originalSize) {
+                        uint64_t candidateSize, uint64_t originalSize,
+                        uint64_t* sampledBytesOut) {
     const uint64_t commonSize = std::min(candidateSize, originalSize);
     const uint64_t largerSize = std::max(candidateSize, originalSize);
     if (commonSize < kMinimumDeltaCloneBytes || largerSize == 0 ||
@@ -497,6 +732,7 @@ double SampleSimilarity(NSURL* candidate, NSURL* original,
         if (length == 0) continue;
         if (!ReadExactAt(candidateFD, left.data(), length, static_cast<off_t>(offset)) ||
             !ReadExactAt(originalFD, right.data(), length, static_cast<off_t>(offset))) continue;
+        if (sampledBytesOut != nullptr) *sampledBytesOut += static_cast<uint64_t>(length) * 2;
         attempted += 1;
         if (std::memcmp(left.data(), right.data(), length) == 0) matching += 1;
     }
@@ -507,7 +743,7 @@ double SampleSimilarity(NSURL* candidate, NSURL* original,
 
 NSURL* SimilarCandidate(NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families,
                         NSString* currentRelative, uint64_t currentSize,
-                        NSURL* root, NSURL* original) {
+                        NSURL* root, NSURL* original, uint64_t* sampledBytesOut) {
     NSString* family = FamilyKeyForRelativePath(currentRelative);
     NSMutableArray<NSString*>* paths = family != nil ? families[family] : nil;
     if (paths.count == 0) return nil;
@@ -522,7 +758,8 @@ NSURL* SimilarCandidate(NSMutableDictionary<NSString*, NSMutableArray<NSString*>
             continue;
         }
         if (candidateSize < kMinimumDeltaCloneBytes) continue;
-        if (SampleSimilarity(candidate, original, candidateSize, currentSize) >= kMinimumDeltaSimilarity) {
+        if (SampleSimilarity(candidate, original, candidateSize, currentSize, sampledBytesOut) >=
+            kMinimumDeltaSimilarity) {
             if (stale.count > 0) [paths removeObjectsAtIndexes:stale];
             return candidate;
         }
@@ -533,8 +770,11 @@ NSURL* SimilarCandidate(NSMutableDictionary<NSString*, NSMutableArray<NSString*>
 }
 
 BOOL ReplaceFileWithDeltaClone(NSURL* candidate, NSURL* original,
-                               NSString* expectedDigest, uint64_t* sharedBytesOut) {
+                               NSString* expectedDigest, NSString** digestOut,
+                               uint64_t* sharedBytesOut, uint64_t* hashedBytesOut) {
+    if (digestOut != nullptr) *digestOut = nil;
     if (sharedBytesOut != nullptr) *sharedBytesOut = 0;
+    if (hashedBytesOut != nullptr) *hashedBytesOut = 0;
     uint64_t candidateSize = 0;
     uint64_t originalSize = 0;
     struct stat candidateBefore{};
@@ -623,11 +863,13 @@ BOOL ReplaceFileWithDeltaClone(NSURL* candidate, NSURL* original,
     close(originalFD);
     close(temporaryFD);
 
-    const NSString* observedDigest = HexDigest(digest, sizeof(digest));
+    NSString* observedDigest = HexDigest(digest, sizeof(digest));
+    if (hashedBytesOut != nullptr && sourceStable) *hashedBytesOut = originalSize;
     const double sharedFraction = originalSize > 0
         ? static_cast<double>(sharedBytes) / static_cast<double>(originalSize) : 0.0;
-    if (!ioOK || !sourceStable || ![observedDigest isEqualToString:expectedDigest] ||
-        sharedFraction < kMinimumDeltaSimilarity) {
+    const BOOL digestMatches = expectedDigest.length != 64 ||
+        [observedDigest isEqualToString:expectedDigest];
+    if (!ioOK || !sourceStable || !digestMatches || sharedFraction < kMinimumDeltaSimilarity) {
         unlink(temporaryPath);
         return NO;
     }
@@ -641,6 +883,7 @@ BOOL ReplaceFileWithDeltaClone(NSURL* candidate, NSURL* original,
         unlink(temporaryPath);
         return NO;
     }
+    if (digestOut != nullptr) *digestOut = observedDigest;
     if (sharedBytesOut != nullptr) *sharedBytesOut = sharedBytes;
     return YES;
 }
@@ -708,14 +951,21 @@ void RegisterBundle(NSURL* bundleURL, NSURL* root,
                     NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors,
                     NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families,
                     NSMutableDictionary<NSString*, NSMutableDictionary*>* records) {
+    // Registration is deliberately metadata-only. Full payload hashes are
+    // computed lazily only when size/sample filters identify a real sharing
+    // candidate. This keeps first-run/index migration proportional to inode
+    // count instead of total application bytes.
     for (NSURL* file in RegularFilesInBundle(bundleURL)) {
         @autoreleasepool {
             NSString* relative = RelativePathForURL(file, root);
             if (relative == nil) continue;
-            uint64_t size = 0;
-            NSString* digest = DigestForFile(file, relative, records, &size, nullptr);
-            if (digest == nil || size < kMinimumCloneBytes) continue;
-            AddAnchor(anchors, digest, relative);
+            struct stat st{};
+            NSMutableDictionary* record = EnsureMetadataRecord(file, relative, records, &st, nullptr);
+            if (record == nil || st.st_size < 0) continue;
+            const uint64_t size = static_cast<uint64_t>(st.st_size);
+            if (size < kMinimumCloneBytes) continue;
+            NSString* digest = [record[@"digest"] isKindOfClass:NSString.class] ? record[@"digest"] : nil;
+            if (digest.length == 64) AddAnchor(anchors, digest, relative);
             AddFamilyAnchor(families, relative, size);
         }
     }
@@ -750,6 +1000,8 @@ void BootstrapExistingApplications(NSURL* root,
 @property(nonatomic, readwrite) NSUInteger cloneFailures;
 @property(nonatomic, readwrite) uint64_t logicalBytesScanned;
 @property(nonatomic, readwrite) uint64_t eligibleBytes;
+@property(nonatomic, readwrite) uint64_t fullHashBytes;
+@property(nonatomic, readwrite) uint64_t sampledBytes;
 @property(nonatomic, readwrite) uint64_t estimatedSavedBytes;
 @property(nonatomic, readwrite) uint64_t deltaSharedBytes;
 @end
@@ -785,6 +1037,9 @@ void CompactBundleWithCatalog(
     NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors,
     NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families,
     NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
+    NSMutableDictionary<NSNumber*, NSMutableArray<NSString*>*>* sizes,
+    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* samples,
+    NSMutableSet<NSNumber*>* materializedSizes,
     NSMutableDictionary<NSString*, NSString*>* verified,
     MOSAICCompactStorageResult* result) {
     if (bundleURL == nil || result == nil) return;
@@ -794,54 +1049,68 @@ void CompactBundleWithCatalog(
     for (NSURL* file in RegularFilesInBundle(bundleURL)) {
         @autoreleasepool {
             result.filesScanned += 1;
-            struct stat st{};
-            if (lstat(file.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
-                result.hashFailures += 1;
-                continue;
-            }
-            const uint64_t nominalSize = static_cast<uint64_t>(st.st_size);
-            result.logicalBytesScanned += nominalSize;
-            if (nominalSize < kMinimumCloneBytes) continue;
-
             NSString* relative = RelativePathForURL(file, root);
             if (relative == nil) {
                 result.hashFailures += 1;
                 continue;
             }
-            uint64_t size = 0;
-            BOOL cacheHit = NO;
-            NSString* digest = DigestForFile(file, relative, records, &size, &cacheHit);
-            if (digest == nil || size != nominalSize) {
+
+            struct stat st{};
+            BOOL metadataCacheHit = NO;
+            NSMutableDictionary* record = EnsureMetadataRecord(file, relative, records, &st,
+                                                                &metadataCacheHit);
+            if (record == nil || st.st_size < 0) {
                 result.hashFailures += 1;
                 continue;
             }
+            (void)metadataCacheHit;
+            const uint64_t size = static_cast<uint64_t>(st.st_size);
+            result.logicalBytesScanned += size;
+            if (size < kMinimumCloneBytes) continue;
             result.eligibleFiles += 1;
             result.eligibleBytes += size;
 
-            // A hard-link set already shares physical storage. Replacing just
-            // one pathname with an APFS clone would silently break inode/link
-            // semantics, so keep it intact while still allowing it to seed
-            // future clones for ordinary files.
+            // Metadata indexes are cheap to maintain and make all expensive
+            // payload reads demand-driven. An exact hash is attempted only
+            // when another file has the same size and matching samples; delta
+            // reads are attempted only within the same relative-path family.
+            AddSizePath(sizes, relative, size);
+            AddFamilyAnchor(families, relative, size);
+            NSString* digest = [record[@"digest"] isKindOfClass:NSString.class]
+                ? record[@"digest"] : nil;
+
+            // A hard-link set already shares physical storage. Keep its inode
+            // topology intact while allowing it to seed later lazy candidates.
             if (st.st_nlink > 1) {
-                AddAnchor(anchors, digest, relative);
-                AddFamilyAnchor(families, relative, size);
-                verified[relative] = digest;
+                if (digest.length == 64) {
+                    AddAnchor(anchors, digest, relative);
+                    verified[relative] = digest;
+                }
                 continue;
             }
 
-            NSDictionary* sharing = cacheHit ? CurrentSharingRecord(file, relative, records) : nil;
+            NSDictionary* sharing = CurrentSharingRecord(file, relative, records);
             if (sharing != nil) {
                 CountSharingRecord(sharing, result);
-                AddAnchor(anchors, digest, relative);
-                AddFamilyAnchor(families, relative, size);
-                verified[relative] = digest;
+                if (digest.length == 64) {
+                    AddAnchor(anchors, digest, relative);
+                    verified[relative] = digest;
+                }
                 continue;
             }
 
             BOOL compacted = NO;
-            NSURL* candidate = VerifiedCandidate(anchors, digest, size, relative,
-                                                  root, verified, records);
-            if (candidate != nil) {
+            NSString* exactDigest = nil;
+            uint64_t exactHashBytes = 0;
+            uint64_t exactSampledBytes = 0;
+            NSURL* candidate = ExactCandidateBySize(file, relative, size, root, sizes, samples,
+                                                     materializedSizes, anchors, records, verified,
+                                                     &exactDigest,
+                                                     &exactHashBytes, &exactSampledBytes);
+            result.fullHashBytes += exactHashBytes;
+            result.sampledBytes += exactSampledBytes;
+            if (exactDigest.length == 64) digest = exactDigest;
+            if (candidate != nil && digest.length == 64) {
                 NSString* sourceRelative = RelativePathForURL(candidate, root);
                 if (ReplaceFileWithClone(candidate, file, records[sourceRelative], records[relative])) {
                     result.clonedFiles += 1;
@@ -856,12 +1125,21 @@ void CompactBundleWithCatalog(
                     result.cloneFailures += 1;
                 }
             }
+
             if (!compacted && size >= kMinimumDeltaCloneBytes) {
-                NSURL* similar = SimilarCandidate(families, relative, size, root, file);
+                uint64_t deltaSampledBytes = 0;
+                NSURL* similar = SimilarCandidate(families, relative, size, root, file,
+                                                   &deltaSampledBytes);
+                result.sampledBytes += deltaSampledBytes;
                 if (similar != nil) {
                     NSString* sourceRelative = RelativePathForURL(similar, root);
+                    NSString* observedDigest = nil;
                     uint64_t sharedBytes = 0;
-                    if (ReplaceFileWithDeltaClone(similar, file, digest, &sharedBytes)) {
+                    uint64_t deltaHashBytes = 0;
+                    if (ReplaceFileWithDeltaClone(similar, file, digest, &observedDigest,
+                                                  &sharedBytes, &deltaHashBytes)) {
+                        result.fullHashBytes += deltaHashBytes;
+                        digest = observedDigest;
                         result.clonedFiles += 1;
                         result.deltaClonedFiles += 1;
                         result.deltaSharedBytes += sharedBytes;
@@ -874,12 +1152,12 @@ void CompactBundleWithCatalog(
                         verified[relative] = digest;
                         compacted = YES;
                     } else {
+                        result.fullHashBytes += deltaHashBytes;
                         result.cloneFailures += 1;
                     }
                 }
             }
-            AddAnchor(anchors, digest, relative);
-            AddFamilyAnchor(families, relative, size);
+            if (digest.length == 64) AddAnchor(anchors, digest, relative);
         }
     }
     if (result.clonedFiles + result.reusedCompactedFiles > beforeShared)
@@ -899,7 +1177,10 @@ void PruneCatalog(NSURL* root,
     for (NSString* digest in anchors.allKeys.copy) {
         NSMutableArray<NSString*>* paths = anchors[digest];
         NSIndexSet* stale = [paths indexesOfObjectsPassingTest:^BOOL(NSString* path, NSUInteger i, BOOL* stop) {
-            (void)i; (void)stop; return records[path] == nil;
+            (void)i; (void)stop;
+            NSDictionary* record = records[path];
+            NSString* recordDigest = [record[@"digest"] isKindOfClass:NSString.class] ? record[@"digest"] : nil;
+            return record == nil || ![recordDigest isEqualToString:digest];
         }];
         if (stale.count > 0) [paths removeObjectsAtIndexes:stale];
         if (paths.count == 0) [anchors removeObjectForKey:digest];
@@ -907,16 +1188,16 @@ void PruneCatalog(NSURL* root,
     for (NSString* family in families.allKeys.copy) {
         NSMutableArray<NSString*>* paths = families[family];
         NSIndexSet* stale = [paths indexesOfObjectsPassingTest:^BOOL(NSString* path, NSUInteger i, BOOL* stop) {
-            (void)i; (void)stop; return records[path] == nil;
+            (void)i; (void)stop;
+            NSDictionary* record = records[path];
+            const uint64_t size = [record[@"size"] unsignedLongLongValue];
+            return record == nil || size < kMinimumDeltaCloneBytes ||
+                ![FamilyKeyForRelativePath(path) isEqualToString:family];
         }];
         if (stale.count > 0) [paths removeObjectsAtIndexes:stale];
         if (paths.count == 0) [families removeObjectForKey:family];
     }
 }
-
-BOOL RecordIsCurrentAtRelativePath(NSString* relative,
-                                   NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
-                                   NSURL* root);
 
 BOOL RecordIsCurrentAtRelativePath(NSString* relative,
                                    NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
@@ -1066,8 +1347,12 @@ BOOL RecordIsCurrentAtRelativePath(NSString* relative,
         if (records == nil) records = [NSMutableDictionary dictionary];
         if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors, families, records);
         ReconcileCatalogRelationships(applicationsRoot, anchors, families, records);
+        NSMutableDictionary<NSNumber*, NSMutableArray<NSString*>*>* sizes = BuildSizeIndex(records);
+        NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* samples = BuildSampleIndex(records);
+        NSMutableSet<NSNumber*>* materializedSizes = [NSMutableSet set];
         NSMutableDictionary<NSString*, NSString*>* verified = [NSMutableDictionary dictionary];
-        CompactBundleWithCatalog(bundleURL, applicationsRoot, anchors, families, records, verified, result);
+        CompactBundleWithCatalog(bundleURL, applicationsRoot, anchors, families, records, sizes,
+                                 samples, materializedSizes, verified, result);
 
         NSError* indexError = nil;
         if (!SaveAnchors(anchors, families, records, lastMaintenance, applicationsRoot, &indexError)) {
@@ -1193,13 +1478,20 @@ BOOL RecordIsCurrentAtRelativePath(NSString* relative,
                                                     &records, &previousMaintenance);
         if (families == nil) families = [NSMutableDictionary dictionary];
         if (records == nil) records = [NSMutableDictionary dictionary];
-        if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors, families, records);
+        // Global maintenance can build v4 metadata while walking the library
+        // once. Later bundles can always clone from earlier ones, so a separate
+        // bootstrap traversal would only double inode work without increasing
+        // dedup coverage. Existing v2/v3 records are still reused opportunistically.
+        (void)bootstrapped;
         ReconcileCatalogRelationships(applicationsRoot, anchors, families, records);
 
+        NSMutableDictionary<NSNumber*, NSMutableArray<NSString*>*>* sizes = BuildSizeIndex(records);
+        NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* samples = BuildSampleIndex(records);
+        NSMutableSet<NSNumber*>* materializedSizes = [NSMutableSet set];
         NSMutableDictionary<NSString*, NSString*>* verified = [NSMutableDictionary dictionary];
         for (NSURL* bundle in InstalledApplicationBundles(applicationsRoot)) {
-            CompactBundleWithCatalog(bundle, applicationsRoot, anchors, families, records,
-                                     verified, result);
+            CompactBundleWithCatalog(bundle, applicationsRoot, anchors, families, records, sizes,
+                                     samples, materializedSizes, verified, result);
         }
 
         ReconcileCatalogRelationships(applicationsRoot, anchors, families, records);

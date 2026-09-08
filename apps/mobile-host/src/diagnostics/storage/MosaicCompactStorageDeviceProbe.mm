@@ -19,6 +19,7 @@
 #include <sys/clonefile.h>
 
 #import "MosaicCompactStorage.h"
+#import "../../../../../src/platform/ios/MosaicSharedVFSStorage.h"
 
 namespace {
 constexpr NSUInteger kProbePayloadBytes = 1024 * 1024;
@@ -40,9 +41,64 @@ void WriteReport(NSDictionary* report, NSFileManager* fm) {
 }  // namespace
 
 void MOSAICRunCompactStorageDeviceProbeIfRequested(void) {
-    if (getenv("MOSAIC_AUTOTEST_COMPACT_STORAGE") == nullptr) return;
+    const BOOL runFixtureProbe = getenv("MOSAIC_AUTOTEST_COMPACT_STORAGE") != nullptr;
+    const BOOL runLiveProfile = getenv("MOSAIC_AUTOTEST_COMPACT_STORAGE_LIVE") != nullptr;
+    if (!runFixtureProbe && !runLiveProfile) return;
 
     NSFileManager* fm = NSFileManager.defaultManager;
+    if (runLiveProfile) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSMutableDictionary* liveReport = [@{ @"schema": @1, @"mode": @"live" } mutableCopy];
+            const char* liveRunID = getenv("MOSAIC_AUTOTEST_COMPACT_STORAGE_RUN_ID");
+            if (liveRunID != nullptr && liveRunID[0] != '\0')
+                liveReport[@"runID"] = [NSString stringWithUTF8String:liveRunID];
+            NSError* layoutError = nil;
+            if (!MOSAICEnsureSharedVFSLayout(&layoutError)) {
+                liveReport[@"status"] = @"fail";
+                liveReport[@"error"] = layoutError.localizedDescription ?: @"Unable to prepare shared VFS.";
+                WriteReport(liveReport, fm);
+                return;
+            }
+            NSURL* applicationsRoot = MOSAICSharedVFSApplicationsURL();
+            NSError* error = nil;
+            MOSAICCompactStorageStatistics* before =
+                [MOSAICCompactStorage.sharedStorage statisticsForApplicationsRoot:applicationsRoot error:&error];
+            CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
+            MOSAICCompactStorageResult* result = error == nil
+                ? [MOSAICCompactStorage.sharedStorage compactApplicationsRoot:applicationsRoot error:&error]
+                : nil;
+            const double seconds = CFAbsoluteTimeGetCurrent() - started;
+            MOSAICCompactStorageStatistics* after = error == nil
+                ? [MOSAICCompactStorage.sharedStorage statisticsForApplicationsRoot:applicationsRoot error:&error]
+                : nil;
+            if (error != nil || result == nil || after == nil) {
+                liveReport[@"status"] = @"fail";
+                liveReport[@"error"] = error.localizedDescription ?: @"Live compact-storage profile failed.";
+            } else {
+                liveReport[@"status"] = @"pass";
+                liveReport[@"durationSeconds"] = @(seconds);
+                liveReport[@"bundlesScanned"] = @(result.bundlesScanned);
+                liveReport[@"filesScanned"] = @(result.filesScanned);
+                liveReport[@"eligibleFiles"] = @(result.eligibleFiles);
+                liveReport[@"logicalBytesScanned"] = @(result.logicalBytesScanned);
+                liveReport[@"eligibleBytes"] = @(result.eligibleBytes);
+                liveReport[@"fullHashBytes"] = @(result.fullHashBytes);
+                liveReport[@"sampledBytes"] = @(result.sampledBytes);
+                liveReport[@"clonedFiles"] = @(result.clonedFiles);
+                liveReport[@"exactClonedFiles"] = @(result.exactClonedFiles);
+                liveReport[@"deltaClonedFiles"] = @(result.deltaClonedFiles);
+                liveReport[@"reusedCompactedFiles"] = @(result.reusedCompactedFiles);
+                liveReport[@"newEstimatedSavedBytes"] = @(result.estimatedSavedBytes);
+                liveReport[@"beforeEstimatedSavedBytes"] = @(before.estimatedSavedBytes);
+                liveReport[@"afterEstimatedSavedBytes"] = @(after.estimatedSavedBytes);
+                liveReport[@"afterExactSavedBytes"] = @(after.exactSavedBytes);
+                liveReport[@"afterDeltaSavedBytes"] = @(after.deltaSavedBytes);
+                liveReport[@"indexedFiles"] = @(after.indexedFiles);
+            }
+            WriteReport(liveReport, fm);
+        });
+        return;
+    }
     NSURL* root = [NSURL fileURLWithPath:[NSTemporaryDirectory()
         stringByAppendingPathComponent:[@"MosaicCompactDeviceProbe-"
             stringByAppendingString:NSUUID.UUID.UUIDString]] isDirectory:YES];
