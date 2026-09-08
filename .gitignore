@@ -49,3 +49,6 @@ ios/MosaicAOT/MosaicAOT.xcodeproj/MosaicAOT.xcodeproj/
 
 # Local installer diagnostics
 /aqtinstall.log
+
+# Generated locale translation cache (developer-local)
+locales/.translation-cache/
