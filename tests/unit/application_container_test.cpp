@@ -74,6 +74,16 @@ int main() {
     require(!sandbox.allows((root / "other-app/private").string(), SandboxAccess::Read),
             "sibling application data remains inaccessible");
 
+    const fs::path sharedWorkspace = root / "shared-workspace";
+    fs::create_directories(sharedWorkspace, ignored);
+    SandboxPolicy workspaceSandbox;
+    require(static_cast<bool>(workspaceSandbox.configure(
+                container.sandboxRoots(bundleRoot.string(), {}, {},
+                                       {sharedWorkspace.string()}))) &&
+                workspaceSandbox.allows((sharedWorkspace / "project.txt").string(),
+                                        SandboxAccess::Write),
+            "container policy can grant an explicit shared writable workspace");
+
     const auto environment = container.guestEnvironment();
     require(environment.at("HOME") == "/Users/mosaic" && environment.at("TMPDIR") == "/tmp",
             "guest environment exposes virtual macOS paths rather than host paths");

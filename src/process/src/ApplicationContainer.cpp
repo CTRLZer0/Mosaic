@@ -229,13 +229,15 @@ std::unordered_map<std::string, std::string> ApplicationContainer::guestEnvironm
 SandboxRoots ApplicationContainer::sandboxRoots(
     std::string bundleRoot,
     std::vector<std::string> additionalReadOnlyRoots,
-    std::vector<std::string> additionalExecutableRoots) const {
+    std::vector<std::string> additionalExecutableRoots,
+    std::vector<std::string> additionalReadWriteRoots) const {
     SandboxRoots roots;
     roots.bundleRoot = std::move(bundleRoot);
     roots.dataRoot = layout_.home;
     roots.cacheRoot = layout_.caches;
     roots.temporaryRoot = layout_.temporary;
     roots.readOnlyRoots = std::move(additionalReadOnlyRoots);
+    roots.readWriteRoots = std::move(additionalReadWriteRoots);
     roots.executableRoots = std::move(additionalExecutableRoots);
     return roots;
 }

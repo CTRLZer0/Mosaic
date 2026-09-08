@@ -68,9 +68,11 @@ public:
     /// Build the strict filesystem policy for one execution. The application
     /// bundle is read/execute-only while persistent data and tmp remain scoped
     /// to this container.
-    SandboxRoots sandboxRoots(std::string bundleRoot,
-                              std::vector<std::string> additionalReadOnlyRoots = {},
-                              std::vector<std::string> additionalExecutableRoots = {}) const;
+    SandboxRoots sandboxRoots(
+        std::string bundleRoot,
+        std::vector<std::string> additionalReadOnlyRoots = {},
+        std::vector<std::string> additionalExecutableRoots = {},
+        std::vector<std::string> additionalReadWriteRoots = {}) const;
 
     static bool validAppKey(std::string_view appKey) noexcept;
 
