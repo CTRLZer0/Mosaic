@@ -32,6 +32,7 @@ struct ObjectiveCImageInfo {
 uint64_t internSelector(std::string_view selectorName);
 std::string_view selectorName(uint64_t selector);
 std::optional<uint64_t> classAddress(std::string_view className);
+std::optional<uint64_t> superclassAddress(uint64_t classAddress);
 std::optional<ObjectiveCMethodResolution> resolveMethod(
     uint64_t classAddress, uint64_t selector, bool classMethod);
 

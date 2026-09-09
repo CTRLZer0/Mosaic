@@ -530,6 +530,43 @@ ApplicationRuntime::ApplicationRuntime(
     compatibilityHostCalls_["_objc_msgSend"] =
         CompatibilityHostCall{objcMessageABI, objcMessageHandler, 0, false, true};
 
+    const auto objcSuperABI = exec::darwinBridgeABIForSymbol("_objc_msgSendSuper2");
+    const exec::AArch64TypedHostCallHandler objcSuperHandler = [](auto& frame) {
+        const uint64_t superAddress = frame.generalPurpose[0];
+        const uint64_t selector = frame.generalPurpose[1];
+        uint64_t receiver = 0;
+        uint64_t currentClass = 0;
+        if (!readGuestU64(frame, superAddress, receiver) ||
+            !readGuestU64(frame, superAddress + sizeof(uint64_t), currentClass)) {
+            return core::Status::error(
+                core::StatusCode::InvalidFormat,
+                "objc_msgSendSuper2 descriptor is outside readable guest memory");
+        }
+        if (receiver == 0) {
+            frame.generalPurpose[0] = 0;
+            frame.scratch16 = frame.linkRegister;
+            return core::Status::ok();
+        }
+        const auto superclass = objc::superclassAddress(currentClass);
+        if (!superclass.has_value() || *superclass == 0) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "objc_msgSendSuper2 has no resolvable superclass");
+        }
+        const bool classMethod = objc::superclassAddress(receiver).has_value();
+        const auto method = objc::resolveMethod(*superclass, selector, classMethod);
+        if (!method.has_value() || method->implementation == 0) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "objc_msgSendSuper2 could not resolve guest method");
+        }
+        frame.generalPurpose[0] = receiver;
+        frame.scratch16 = method->implementation;
+        return core::Status::ok();
+    };
+    compatibilityHostCalls_["objc_msgSendSuper2"] =
+        CompatibilityHostCall{objcSuperABI, objcSuperHandler, 0, false, true};
+    compatibilityHostCalls_["_objc_msgSendSuper2"] =
+        CompatibilityHostCall{objcSuperABI, objcSuperHandler, 0, false, true};
+
     const auto objcAllocABI = exec::darwinBridgeABIForSymbol("objc_alloc");
     const exec::AArch64TypedHostCallHandler objcAllocHandler = [this](auto& frame) {
         uint64_t object = 0;

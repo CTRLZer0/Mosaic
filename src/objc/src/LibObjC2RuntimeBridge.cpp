@@ -232,6 +232,20 @@ std::optional<uint64_t> classAddress(std::string_view className) {
     return found->second;
 }
 
+std::optional<uint64_t> superclassAddress(uint64_t classValue) {
+    if (classValue == 0) return std::nullopt;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    const auto shadow = state.shadowByGuest.find(classValue);
+    if (shadow == state.shadowByGuest.end()) return std::nullopt;
+    const runtime::Class superclass = runtime::class_getSuperclass(shadow->second);
+    if (superclass == nullptr) return uint64_t{0};
+    const auto guest = state.guestByShadow.find(superclass);
+    return guest == state.guestByShadow.end()
+        ? std::nullopt : std::optional<uint64_t>(guest->second);
+}
+
 std::optional<ObjectiveCMethodResolution> resolveMethod(
     uint64_t classValue, uint64_t selector, bool classMethod) {
     if (classValue == 0 || selector == 0) return std::nullopt;

@@ -383,6 +383,14 @@ std::optional<uint64_t> classAddress(std::string_view className) {
     return std::nullopt;
 }
 
+std::optional<uint64_t> superclassAddress(uint64_t classValue) {
+    if (classValue == 0) return std::nullopt;
+    Class superclass = class_getSuperclass(reinterpret_cast<Class>(classValue));
+    return superclass == Nil
+        ? std::optional<uint64_t>(0)
+        : std::optional<uint64_t>(reinterpret_cast<uint64_t>(superclass));
+}
+
 std::optional<ObjectiveCMethodResolution> resolveMethod(
     uint64_t classValue, uint64_t selector, bool classMethod) {
     if (classValue == 0 || selector == 0) return std::nullopt;
@@ -631,6 +639,15 @@ std::optional<uint64_t> classAddress(std::string_view className) {
     const auto found = registry.classesByName.find(std::string(className));
     return found == registry.classesByName.end()
         ? std::nullopt : std::optional<uint64_t>(found->second);
+}
+
+std::optional<uint64_t> superclassAddress(uint64_t classValue) {
+    if (classValue == 0) return std::nullopt;
+    auto& registry = portableRegistry();
+    std::lock_guard lock(registry.mutex);
+    const auto cls = registry.classes.find(classValue);
+    return cls == registry.classes.end()
+        ? std::nullopt : std::optional<uint64_t>(cls->second.superclass);
 }
 
 std::optional<ObjectiveCMethodResolution> resolveMethod(
