@@ -41,6 +41,18 @@ core::Status AArch64HostCallBridge::bind(
 core::Status AArch64HostCallBridge::bind(
     std::string_view identity, const TranslatedBridgeABI& abi,
     AArch64TypedHostCallHandler handler, uint64_t& guestAddress) {
+    return bindImpl(identity, abi, std::move(handler), false, guestAddress);
+}
+
+core::Status AArch64HostCallBridge::bindTailCall(
+    std::string_view identity, const TranslatedBridgeABI& abi,
+    AArch64TypedHostCallHandler handler, uint64_t& guestAddress) {
+    return bindImpl(identity, abi, std::move(handler), true, guestAddress);
+}
+
+core::Status AArch64HostCallBridge::bindImpl(
+    std::string_view identity, const TranslatedBridgeABI& abi,
+    AArch64TypedHostCallHandler handler, bool tailCall, uint64_t& guestAddress) {
     if (identity.empty() || !handler) {
         return invalid("AArch64 host-call bridge requires an identity and handler");
     }
@@ -52,6 +64,9 @@ core::Status AArch64HostCallBridge::bind(
         existing != identities_.end()) {
         handlers_[existing->second] = std::move(handler);
         abis_[existing->second] = abi;
+        code_[existing->second * kWordsPerTrampoline + 1] =
+            tailCall ? codegen::AArch64Encoder::br(16)
+                     : codegen::AArch64Encoder::ret();
         guestAddress = reinterpret_cast<uint64_t>(
             code_.data() + existing->second * kWordsPerTrampoline);
         return core::Status::ok();
@@ -64,7 +79,8 @@ core::Status AArch64HostCallBridge::bind(
     const size_t index = handlers_.size();
     const auto service = static_cast<uint16_t>(kFirstService + index);
     code_.push_back(codegen::AArch64Encoder::svc(service));
-    code_.push_back(codegen::AArch64Encoder::ret());
+    code_.push_back(tailCall ? codegen::AArch64Encoder::br(16)
+                             : codegen::AArch64Encoder::ret());
     handlers_.push_back(std::move(handler));
     abis_.push_back(abi);
     identities_.emplace(identity, index);

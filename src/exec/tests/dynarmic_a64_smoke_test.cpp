@@ -69,6 +69,49 @@ bool runHostCallBridgeSmoke() {
     return status && result.x0 == 42;
 }
 
+bool runTailCallBridgeSmoke() {
+    alignas(16) std::array<uint32_t, 2> targetCode{
+        0x8B010000U,  // add x0, x0, x1
+        0xD65F03C0U,  // ret
+    };
+    const uint64_t target = reinterpret_cast<uint64_t>(targetCode.data());
+
+    mosaic::exec::AArch64HostCallBridge bridge;
+    mosaic::exec::TranslatedBridgeABI abi;
+    abi.callingConvention = mosaic::exec::TranslatedBridgeCallingConvention::DarwinObjectiveCMessage;
+    abi.result = mosaic::exec::TranslatedBridgeValueClass::Dynamic;
+    abi.argumentCount = 2;
+    abi.arguments[0] = mosaic::exec::TranslatedBridgeValueClass::GPR;
+    abi.arguments[1] = mosaic::exec::TranslatedBridgeValueClass::GPR;
+    abi.runtimeSignature = true;
+
+    uint64_t trampoline = 0;
+    auto status = bridge.bindTailCall(
+        "mosaic.test.tail", abi,
+        [target](mosaic::exec::AArch64GuestServiceCallFrame& frame) {
+            frame.scratch16 = target;
+            return mosaic::core::Status::ok();
+        }, trampoline);
+    if (!status) return false;
+
+    auto executor = mosaic::exec::makeDynarmicAArch64GuestExecutor();
+    std::vector<mosaic::exec::AArch64GuestMemoryRegion> memory{
+        bridge.memoryRegion(),
+        {target, reinterpret_cast<uint8_t*>(targetCode.data()), sizeof(targetCode),
+         mosaic::exec::GuestMemoryAccess::Read |
+             mosaic::exec::GuestMemoryAccess::Execute},
+    };
+    mosaic::exec::AArch64GuestCall call;
+    call.entryPoint = trampoline;
+    call.arguments[0] = 20;
+    call.arguments[1] = 22;
+    call.argumentCount = 2;
+    call.serviceDispatcher = &bridge;
+    mosaic::exec::AArch64GuestCallResult result;
+    status = executor->invoke(call, memory, result);
+    return status && result.x0 == 42;
+}
+
 bool runTypedHostCallBridgeSmoke() {
     mosaic::exec::AArch64HostCallBridge bridge;
     mosaic::exec::TranslatedBridgeABI abi;
@@ -113,6 +156,7 @@ int main() {
     if (!runSmoke(0x52800000U, 0)) return EXIT_FAILURE;   // mov w0, #0; ret
     if (!runSmoke(0x52800540U, 42)) return EXIT_FAILURE;  // mov w0, #42; ret
     if (!runHostCallBridgeSmoke()) return EXIT_FAILURE;
+    if (!runTailCallBridgeSmoke()) return EXIT_FAILURE;
     if (!runTypedHostCallBridgeSmoke()) return EXIT_FAILURE;
     std::cout << "Dynarmic AArch64 smoke passed\n";
     return EXIT_SUCCESS;
