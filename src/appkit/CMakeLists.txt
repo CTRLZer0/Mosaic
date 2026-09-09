@@ -14,3 +14,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         "${MOSAIC_APPKIT_UIKIT_FRAMEWORK}"
         "${MOSAIC_APPKIT_COREGRAPHICS_FRAMEWORK}")
 endif()
+
+if(WIN32)
+    target_link_libraries(mosaic_appkit PRIVATE mosaic::exec mosaic::objc user32)
+endif()

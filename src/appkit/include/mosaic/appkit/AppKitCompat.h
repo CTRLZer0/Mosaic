@@ -9,6 +9,8 @@
 
 #include <mosaic/core/Status.h>
 
+namespace mosaic::exec { struct AArch64GuestServiceCallFrame; }
+
 namespace mosaic::appkit {
 
 struct ClassMapping {
@@ -19,6 +21,7 @@ struct ClassMapping {
 enum class PresentationBackend {
     Headless,
     UIKit,
+    Win32,
 };
 
 class AppKitCompat {
@@ -29,6 +32,9 @@ public:
     std::optional<ClassMapping> mappingFor(std::string_view macClass) const;
     core::Status initializeRuntime() const;
     std::optional<uint64_t> symbolAddressFor(std::string_view symbolName) const;
+    bool allocateCompatibilityObject(uint64_t classToken, uint64_t& objectToken) const;
+    core::Status dispatchCompatibilityMessage(
+        exec::AArch64GuestServiceCallFrame& frame, bool& handled) const;
     PresentationBackend presentationBackend() const;
     size_t presentedWindowCount() const;
     size_t attachedViewCount() const;

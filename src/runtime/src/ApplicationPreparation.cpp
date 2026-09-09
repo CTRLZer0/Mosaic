@@ -297,6 +297,13 @@ core::Status ApplicationRuntime::prepareAtAddresses(
                                    ? std::nullopt
                                    : std::optional<uint64_t>(symbol->second);
                     }
+                    if (dependency.disposition == DependencyDisposition::CompatibilityLayer &&
+                        dependency.targetInstallName == "@mosaic/AppKit") {
+                        if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
+                            appKitSymbol.has_value()) {
+                            return appKitSymbol;
+                        }
+                    }
                     if (translatedBridge != nullptr &&
                         (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
                          dependency.disposition == DependencyDisposition::HostForward)) {
@@ -310,13 +317,6 @@ core::Status ApplicationRuntime::prepareAtAddresses(
                     }
                     if (dependency.disposition ==
                         DependencyDisposition::CompatibilityLayer) {
-                        if (dependency.targetInstallName == "@mosaic/AppKit") {
-                            if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
-                                appKitSymbol.has_value()) {
-                                return appKitSymbol;
-                            }
-                        }
-
                         std::string_view lookupName = imported.name;
                         if (!lookupName.empty() && lookupName.front() == '_') {
                             lookupName.remove_prefix(1);

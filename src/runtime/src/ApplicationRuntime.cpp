@@ -479,6 +479,8 @@ ApplicationRuntime::ApplicationRuntime(
     router_.addRoute("/usr/lib/libobjc.A.dylib", {"/usr/lib/libobjc.A.dylib", true});
     router_.addRoute("/System/Library/Frameworks/AppKit.framework/AppKit",
                      {"@mosaic/AppKit", false});
+    router_.addRoute("/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
+                     {"@mosaic/AppKit", false});
     for (const auto framework : kCompatibilityFrameworks) {
         router_.addRoute(frameworkInstallName(framework),
                          {"@mosaic/" + std::string(framework), false});
@@ -490,7 +492,14 @@ ApplicationRuntime::ApplicationRuntime(
 
     objc::initializeRuntimeBridge();
     const auto objcMessageABI = exec::darwinBridgeABIForSymbol("_objc_msgSend");
-    const exec::AArch64TypedHostCallHandler objcMessageHandler = [](auto& frame) {
+    const exec::AArch64TypedHostCallHandler objcMessageHandler = [this](auto& frame) {
+        bool compatibilityHandled = false;
+        auto compatibilityStatus =
+            appKit_.dispatchCompatibilityMessage(frame, compatibilityHandled);
+        if (!compatibilityStatus || compatibilityHandled) {
+            frame.scratch16 = frame.linkRegister;
+            return compatibilityStatus;
+        }
         const uint64_t receiver = frame.generalPurpose[0];
         const uint64_t selector = frame.generalPurpose[1];
         if (receiver == 0) {
@@ -520,6 +529,21 @@ ApplicationRuntime::ApplicationRuntime(
         CompatibilityHostCall{objcMessageABI, objcMessageHandler, 0, false, true};
     compatibilityHostCalls_["_objc_msgSend"] =
         CompatibilityHostCall{objcMessageABI, objcMessageHandler, 0, false, true};
+
+    const auto objcAllocABI = exec::darwinBridgeABIForSymbol("objc_alloc");
+    const exec::AArch64TypedHostCallHandler objcAllocHandler = [this](auto& frame) {
+        uint64_t object = 0;
+        if (!appKit_.allocateCompatibilityObject(frame.generalPurpose[0], object)) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "objc_alloc class is not provided by a translated runtime");
+        }
+        frame.generalPurpose[0] = object;
+        return core::Status::ok();
+    };
+    compatibilityHostCalls_["objc_alloc"] =
+        CompatibilityHostCall{objcAllocABI, objcAllocHandler, 0, false, false};
+    compatibilityHostCalls_["_objc_alloc"] =
+        CompatibilityHostCall{objcAllocABI, objcAllocHandler, 0, false, false};
 
     exec::TranslatedBridgeABI bootstrapABI;
     bootstrapABI.callingConvention = exec::TranslatedBridgeCallingConvention::DarwinC;

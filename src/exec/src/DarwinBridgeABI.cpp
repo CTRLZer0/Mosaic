@@ -199,6 +199,7 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::GPR, {Value::GPR});
     }
     if (symbol == "objc_autoreleasePoolPush") return cABI(Value::GPR, {});
+    if (symbol == "objc_alloc") return cABI(Value::GPR, {Value::GPR});
     if (symbol == "_Block_object_assign") {
         return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
     }

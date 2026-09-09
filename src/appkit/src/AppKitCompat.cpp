@@ -15,6 +15,14 @@
 #include <vector>
 
 #include "PlatformWindowPresenter.h"
+#if defined(_WIN32)
+#include "Win32AppKitRuntime.h"
+#endif
+
+#if defined(_WIN32)
+#include <mosaic/exec/AArch64GuestExecutor.h>
+#include <mosaic/objc/RuntimeBridge.h>
+#endif
 
 namespace mosaic::appkit {
 
@@ -500,6 +508,12 @@ void initializeCompatibilityRuntime() {
     gSymbols.emplace("_OBJC_CLASS_$_NSEvent", reinterpret_cast<uint64_t>(eventClass));
 }
 
+#elif defined(_WIN32)
+
+void initializeCompatibilityRuntime() {
+    gInitializationStatus = detail::initializeWin32AppKitRuntime(gSymbols);
+}
+
 #else
 
 void initializeCompatibilityRuntime() {
@@ -545,11 +559,34 @@ std::optional<uint64_t> AppKitCompat::symbolAddressFor(std::string_view symbolNa
     return symbol->second;
 }
 
+bool AppKitCompat::allocateCompatibilityObject(
+    uint64_t classToken, uint64_t& objectToken) const {
+#if defined(_WIN32)
+    return detail::allocateWin32AppKitObject(classToken, objectToken);
+#else
+    (void)classToken;
+    (void)objectToken;
+    return false;
+#endif
+}
+
+core::Status AppKitCompat::dispatchCompatibilityMessage(
+    exec::AArch64GuestServiceCallFrame& frame, bool& handled) const {
+#if defined(_WIN32)
+    return detail::dispatchWin32AppKitMessage(frame, handled);
+#else
+    (void)frame;
+    handled = false;
+    return core::Status::ok();
+#endif
+}
+
 PresentationBackend AppKitCompat::presentationBackend() const {
-    return detail::platformWindowPresenter().backend() ==
-                   detail::PlatformWindowBackend::UIKit
-               ? PresentationBackend::UIKit
-               : PresentationBackend::Headless;
+    switch (detail::platformWindowPresenter().backend()) {
+        case detail::PlatformWindowBackend::UIKit: return PresentationBackend::UIKit;
+        case detail::PlatformWindowBackend::Win32: return PresentationBackend::Win32;
+        default: return PresentationBackend::Headless;
+    }
 }
 
 size_t AppKitCompat::presentedWindowCount() const {

@@ -26,6 +26,7 @@ Object objc_getClass(const char* name);
 Class objc_allocateClassPair(Class superclass, const char* name, size_t extraBytes);
 void objc_registerClassPair(Class cls);
 void objc_disposeClassPair(Class cls);
+Object class_createInstance(Class cls, size_t extraBytes);
 Class object_getClass(Object object);
 Class class_getSuperclass(Class cls);
 Class class_setSuperclass(Class cls, Class superclass);

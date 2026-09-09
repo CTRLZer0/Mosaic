@@ -57,3 +57,4 @@ locales/.translation-cache/
 /.xcode-xip
 /.xcode-analysis/
 /.xcode-analysis.json
+/_runtime-fixtures

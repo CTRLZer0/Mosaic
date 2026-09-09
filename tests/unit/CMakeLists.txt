@@ -323,6 +323,13 @@ target_link_libraries(mosaic_windows_path_codec_test PRIVATE mosaic::vfs)
 mosaic_enable_warnings(mosaic_windows_path_codec_test)
 add_test(NAME windows_path_codec_contracts COMMAND mosaic_windows_path_codec_test)
 
+if(WIN32)
+    add_executable(mosaic_win32_appkit_runtime_test win32_appkit_runtime_test.cpp)
+    target_link_libraries(mosaic_win32_appkit_runtime_test PRIVATE mosaic::appkit mosaic::exec mosaic::objc)
+    mosaic_enable_warnings(mosaic_win32_appkit_runtime_test)
+    add_test(NAME win32_appkit_runtime_contracts COMMAND mosaic_win32_appkit_runtime_test)
+endif()
+
 mosaic_label_current_directory_tests(BASE_LABELS unit host)
 
 if(UNIX)

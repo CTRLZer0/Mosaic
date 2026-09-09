@@ -1,6 +1,7 @@
 // Mosaic — Windows guest Objective-C bridge backed by CTRLZer0 libobjc2.
 // SPDX-License-Identifier: AGPL-3.0-only
 #include <mosaic/objc/RuntimeBridge.h>
+#include <mosaic/objc/WindowsHostRuntime.h>
 
 #if defined(_WIN32) && defined(MOSAIC_USE_LIBOBJC2)
 
@@ -272,6 +273,44 @@ void* nativeClass(std::string_view className) {
     const std::string terminated(className);
     return static_cast<void*>(runtime::classFromObject(
         runtime::objc_getClass(terminated.c_str())));
+}
+
+core::Status ensureWindowsHostClass(std::string_view className,
+                                    std::string_view superclassName,
+                                    void*& outClass) {
+    runtime::ensureRuntimeInitialized();
+    const std::string name(className);
+    const std::string superName(superclassName);
+    if (auto existing = runtime::objc_getClass(name.c_str()); existing != nullptr) {
+        outClass = static_cast<void*>(runtime::classFromObject(existing));
+        return core::Status::ok();
+    }
+
+    runtime::Class superclass = nullptr;
+    if (!superName.empty()) {
+        auto superObject = runtime::objc_getClass(superName.c_str());
+        if (superObject == nullptr) {
+            return core::Status::error(core::StatusCode::NotFound,
+                                       "libobjc2 host superclass is unavailable");
+        }
+        superclass = runtime::classFromObject(superObject);
+    }
+
+    runtime::Class cls = runtime::objc_allocateClassPair(superclass, name.c_str(), 0);
+    if (cls == nullptr) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "libobjc2 could not allocate host compatibility class");
+    }
+    runtime::objc_registerClassPair(cls);
+    outClass = static_cast<void*>(cls);
+    return core::Status::ok();
+}
+
+void* createWindowsHostObject(void* hostClass) {
+    if (hostClass == nullptr) return nullptr;
+    runtime::ensureRuntimeInitialized();
+    return static_cast<void*>(runtime::class_createInstance(
+        static_cast<runtime::Class>(hostClass), 0));
 }
 
 core::Status prepareImage(loader::MappedImage& image, ObjectiveCImageInfo& out) {
