@@ -28,4 +28,4 @@
 [submodule "third_party/libobjc2"]
 	path = third_party/libobjc2
 	url = https://github.com/CTRLZer0/libobjc2.git
-	branch = mosaic/windows-x64-runtime
+	branch = main

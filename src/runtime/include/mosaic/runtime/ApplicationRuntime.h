@@ -179,6 +179,7 @@ private:
         exec::AArch64TypedHostCallHandler handler;
         uint64_t nativeAddress = 0;
         bool legacyGprOnly = false;
+        bool tailCall = false;
     };
 
     core::Status preflightImpl(const std::string& bundlePath, LaunchPlan& out,

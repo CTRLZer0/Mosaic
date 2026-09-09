@@ -546,7 +546,7 @@ core::Status registerImage(const loader::MappedImage& image, ObjectiveCImageInfo
 
 }  // namespace mosaic::objc
 
-#else
+#elif !defined(_WIN32) || !defined(MOSAIC_USE_LIBOBJC2)
 
 #include <mutex>
 #include <unordered_map>

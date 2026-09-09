@@ -224,9 +224,13 @@ core::Status ApplicationRuntime::prepareAtAddresses(
                             return std::nullopt;
                         }
                         uint64_t guestAddress = 0;
-                        const auto bridgeStatus = translatedBridge->bind(
-                            imported.name, hostCall->second.abi,
-                            hostCall->second.handler, guestAddress);
+                        const auto bridgeStatus = hostCall->second.tailCall
+                            ? translatedBridge->bindTailCall(
+                                  imported.name, hostCall->second.abi,
+                                  hostCall->second.handler, guestAddress)
+                            : translatedBridge->bind(
+                                  imported.name, hostCall->second.abi,
+                                  hostCall->second.handler, guestAddress);
                         if (!bridgeStatus) bridgeFailure = bridgeStatus;
                         return bridgeStatus ? std::optional<uint64_t>(guestAddress)
                                             : std::nullopt;

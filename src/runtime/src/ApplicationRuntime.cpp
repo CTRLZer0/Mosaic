@@ -24,6 +24,7 @@
 #include <mosaic/exec/ScriptedRegions.h>
 #include <mosaic/aot/AOTImage.h>
 #include <mosaic/foundation/FoundationOverlay.h>
+#include <mosaic/objc/RuntimeBridge.h>
 #include <mosaic/platform/Environment.h>
 #include <mosaic/platform/Process.h>
 #include <mosaic/runtime/ServiceContractBridge.h>
@@ -65,6 +66,24 @@ struct GuestInitializerContext {
     const char* const* apple = nullptr;
     const GuestProgramVariables* variables = nullptr;
 };
+
+bool readGuestU64(const exec::AArch64GuestServiceCallFrame& frame,
+                  uint64_t address, uint64_t& out) {
+    for (const auto& region : frame.memory) {
+        if (region.hostBase == nullptr ||
+            !exec::hasAccess(region.access, exec::GuestMemoryAccess::Read) ||
+            address < region.guestBase) {
+            continue;
+        }
+        const uint64_t offset = address - region.guestBase;
+        if (offset > region.size || sizeof(out) > region.size - static_cast<size_t>(offset)) {
+            continue;
+        }
+        std::memcpy(&out, region.hostBase + static_cast<size_t>(offset), sizeof(out));
+        return true;
+    }
+    return false;
+}
 
 
 struct RetainedExecution {
@@ -468,6 +487,39 @@ ApplicationRuntime::ApplicationRuntime(
         const auto installName = frameworkInstallName(framework);
         router_.addRoute(installName, {installName, true});
     }
+
+    objc::initializeRuntimeBridge();
+    const auto objcMessageABI = exec::darwinBridgeABIForSymbol("_objc_msgSend");
+    const exec::AArch64TypedHostCallHandler objcMessageHandler = [](auto& frame) {
+        const uint64_t receiver = frame.generalPurpose[0];
+        const uint64_t selector = frame.generalPurpose[1];
+        if (receiver == 0) {
+            frame.generalPurpose[0] = 0;
+            frame.scratch16 = frame.linkRegister;
+            return core::Status::ok();
+        }
+
+        auto method = objc::resolveMethod(receiver, selector, true);
+        if (!method.has_value()) {
+            uint64_t isa = 0;
+            if (!readGuestU64(frame, receiver, isa)) {
+                return core::Status::error(
+                    core::StatusCode::InvalidFormat,
+                    "objc_msgSend receiver is outside readable guest memory");
+            }
+            method = objc::resolveMethod(isa, selector, false);
+        }
+        if (!method.has_value() || method->implementation == 0) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "objc_msgSend could not resolve guest method");
+        }
+        frame.scratch16 = method->implementation;
+        return core::Status::ok();
+    };
+    compatibilityHostCalls_["objc_msgSend"] =
+        CompatibilityHostCall{objcMessageABI, objcMessageHandler, 0, false, true};
+    compatibilityHostCalls_["_objc_msgSend"] =
+        CompatibilityHostCall{objcMessageABI, objcMessageHandler, 0, false, true};
 
     exec::TranslatedBridgeABI bootstrapABI;
     bootstrapABI.callingConvention = exec::TranslatedBridgeCallingConvention::DarwinC;

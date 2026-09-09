@@ -1,0 +1,356 @@
+// Mosaic — Windows guest Objective-C bridge backed by CTRLZer0 libobjc2.
+// SPDX-License-Identifier: AGPL-3.0-only
+#include <mosaic/objc/RuntimeBridge.h>
+
+#if defined(_WIN32) && defined(MOSAIC_USE_LIBOBJC2)
+
+#include "LibObjC2ABI.h"
+#include "RuntimeBridgeInternal.h"
+
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <mosaic/core/Log.h>
+#include <mosaic/core/Status.h>
+
+namespace mosaic::objc {
+namespace {
+
+namespace runtime = detail::libobjc2;
+
+struct GuestMethodPayload {
+    uint64_t implementation = 0;
+    uint64_t ownerClass = 0;
+    std::string types;
+    bool classMethod = false;
+};
+struct BridgeState {
+    std::mutex mutex;
+    std::unordered_map<uint64_t, runtime::Class> shadowByGuest;
+    std::unordered_map<runtime::Class, uint64_t> guestByShadow;
+    std::unordered_map<std::string, uint64_t> guestByName;
+    std::unordered_map<uint64_t, uint64_t> pendingSuperclassByGuest;
+    std::unordered_map<runtime::Method, GuestMethodPayload> guestMethods;
+    std::vector<detail::CategoryDescriptor> pendingCategories;
+};
+
+BridgeState& bridgeState() {
+    static auto* state = new BridgeState;
+    return *state;
+}
+
+runtime::Object guestMethodSentinel(runtime::Object, runtime::Selector, ...) {
+    return nullptr;
+}
+
+core::Status installMethods(BridgeState& state, runtime::Class cls,
+                            uint64_t guestOwner,
+                            const std::vector<detail::MethodDescriptor>& methods,
+                            bool classMethod, bool replaceExisting) {
+    runtime::Class target = cls;
+    if (classMethod) {
+        target = runtime::object_getClass(runtime::objectFromClass(cls));
+        if (target == nullptr) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "libobjc2 could not resolve guest metaclass");
+        }
+    }
+    for (const auto& method : methods) {
+        if (method.selector == nullptr || method.implementation == 0) continue;
+        const auto selector = reinterpret_cast<runtime::Selector>(method.selector);
+        const auto sentinel = &guestMethodSentinel;
+        if (replaceExisting) {
+            runtime::class_replaceMethod(target, selector, sentinel, method.types.c_str());
+        } else if (!runtime::class_addMethod(target, selector, sentinel, method.types.c_str())) {
+            runtime::class_replaceMethod(target, selector, sentinel, method.types.c_str());
+        }
+
+        const runtime::Method registered = classMethod
+            ? runtime::class_getClassMethod(cls, selector)
+            : runtime::class_getInstanceMethod(cls, selector);
+        if (registered == nullptr) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "libobjc2 did not expose a registered guest method");
+        }
+        state.guestMethods.insert_or_assign(
+            registered,
+            GuestMethodPayload{method.implementation, guestOwner,
+                               method.types, classMethod});
+    }
+    return core::Status::ok();
+}
+
+core::Status tryInstallCategory(BridgeState& state,
+                                const detail::CategoryDescriptor& category,
+                                ObjectiveCImageInfo* info, bool& installed) {
+    const auto target = state.shadowByGuest.find(category.targetClass);
+    if (target == state.shadowByGuest.end()) {
+        installed = false;
+        return core::Status::ok();
+    }
+    auto status = installMethods(state, target->second, category.targetClass,
+                                 category.instanceMethods, false, true);
+    if (!status) return status;
+    status = installMethods(state, target->second, category.targetClass,
+                            category.classMethods, true, true);
+    if (!status) return status;
+
+    if (info != nullptr) {
+        ++info->categoriesRegistered;
+        info->methodsRegistered +=
+            category.instanceMethods.size() + category.classMethods.size();
+    }
+    installed = true;
+    return core::Status::ok();
+}
+
+core::Status applyPendingCategories(BridgeState& state, ObjectiveCImageInfo* info) {
+    auto it = state.pendingCategories.begin();
+    while (it != state.pendingCategories.end()) {
+        bool installed = false;
+        auto status = tryInstallCategory(state, *it, info, installed);
+        if (!status) return status;
+        if (installed) {
+            it = state.pendingCategories.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return core::Status::ok();
+}
+
+void resolvePendingSuperclasses(BridgeState& state) {
+    auto it = state.pendingSuperclassByGuest.begin();
+    while (it != state.pendingSuperclassByGuest.end()) {
+        const auto child = state.shadowByGuest.find(it->first);
+        const auto parent = state.shadowByGuest.find(it->second);
+        if (child == state.shadowByGuest.end() || parent == state.shadowByGuest.end()) {
+            ++it;
+            continue;
+        }
+        runtime::class_setSuperclass(child->second, parent->second);
+        it = state.pendingSuperclassByGuest.erase(it);
+    }
+}
+
+core::Status registerClass(BridgeState& state,
+                           const detail::ClassDescriptor& descriptor,
+                           ObjectiveCImageInfo& info, bool& registered) {
+    registered = false;
+    if (descriptor.address == 0 || descriptor.name.empty()) {
+        registered = true;
+        return core::Status::ok();
+    }
+    if (state.shadowByGuest.contains(descriptor.address)) {
+        registered = true;
+        return core::Status::ok();
+    }
+    if (const auto byName = state.guestByName.find(descriptor.name);
+        byName != state.guestByName.end()) {
+        return core::Status::error(
+            core::StatusCode::Unsupported,
+            "Objective-C guest class name conflicts with an existing libobjc2 shadow class");
+    }
+
+    runtime::Class superclass = nullptr;
+    bool superclassPending = false;
+    if (descriptor.superclass != 0) {
+        const auto super = state.shadowByGuest.find(descriptor.superclass);
+        if (super == state.shadowByGuest.end()) {
+            superclassPending = true;
+        } else {
+            superclass = super->second;
+        }
+    }
+
+    if (runtime::objc_getClass(descriptor.name.c_str()) != nullptr) {
+        return core::Status::error(
+            core::StatusCode::Unsupported,
+            "Objective-C guest class conflicts with an existing libobjc2 class");
+    }
+
+    runtime::Class cls = runtime::objc_allocateClassPair(
+        superclass, descriptor.name.c_str(), 0);
+    if (cls == nullptr) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "libobjc2 could not allocate a guest shadow class");
+    }
+    auto status = installMethods(state, cls, descriptor.address,
+                                 descriptor.instanceMethods, false, false);
+    if (!status) {
+        runtime::objc_disposeClassPair(cls);
+        return status;
+    }
+    status = installMethods(state, cls, descriptor.address,
+                            descriptor.classMethods, true, false);
+    if (!status) {
+        runtime::objc_disposeClassPair(cls);
+        return status;
+    }
+
+    runtime::objc_registerClassPair(cls);
+    state.shadowByGuest.emplace(descriptor.address, cls);
+    state.guestByShadow.emplace(cls, descriptor.address);
+    state.guestByName.emplace(descriptor.name, descriptor.address);
+    if (superclassPending) {
+        state.pendingSuperclassByGuest.insert_or_assign(
+            descriptor.address, descriptor.superclass);
+    }
+    resolvePendingSuperclasses(state);
+
+    ++info.classesRegistered;
+    info.methodsRegistered += descriptor.methodCount;
+    info.ivarsRegistered += descriptor.ivarCount;
+    registered = true;
+    return core::Status::ok();
+}
+
+}  // namespace
+
+uint64_t internSelector(std::string_view name) {
+    runtime::ensureRuntimeInitialized();
+    const std::string terminated(name);
+    return reinterpret_cast<uint64_t>(runtime::sel_registerName(terminated.c_str()));
+}
+
+std::string_view selectorName(uint64_t selector) {
+    runtime::ensureRuntimeInitialized();
+    if (selector == 0) return {};
+    const char* name = runtime::sel_getName(reinterpret_cast<runtime::Selector>(selector));
+    return name != nullptr ? std::string_view(name) : std::string_view{};
+}
+std::optional<uint64_t> classAddress(std::string_view className) {
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    const auto found = state.guestByName.find(std::string(className));
+    if (found == state.guestByName.end()) return std::nullopt;
+    return found->second;
+}
+
+std::optional<ObjectiveCMethodResolution> resolveMethod(
+    uint64_t classValue, uint64_t selector, bool classMethod) {
+    if (classValue == 0 || selector == 0) return std::nullopt;
+    runtime::ensureRuntimeInitialized();
+
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    const auto shadow = state.shadowByGuest.find(classValue);
+    if (shadow == state.shadowByGuest.end()) return std::nullopt;
+
+    const auto runtimeSelector = reinterpret_cast<runtime::Selector>(selector);
+    const runtime::Method method = classMethod
+        ? runtime::class_getClassMethod(shadow->second, runtimeSelector)
+        : runtime::class_getInstanceMethod(shadow->second, runtimeSelector);
+    if (method == nullptr) return std::nullopt;
+
+    const auto payload = state.guestMethods.find(method);
+    if (payload == state.guestMethods.end()) return std::nullopt;
+
+    ObjectiveCMethodResolution result;
+    result.implementation = payload->second.implementation;
+    result.ownerClass = payload->second.ownerClass;
+    result.typeEncoding = payload->second.types;
+    result.classMethod = payload->second.classMethod;
+    return result;
+}
+void initializeRuntimeBridge() {
+    runtime::ensureRuntimeInitialized();
+    core::logMessage(core::LogLevel::Info, "objc",
+                     "CTRLZer0 libobjc2 runtime bridge initialized");
+}
+
+bool hasNativeClass(std::string_view className) {
+    return nativeClass(className) != nullptr;
+}
+
+void* nativeClass(std::string_view className) {
+    runtime::ensureRuntimeInitialized();
+    const std::string terminated(className);
+    return static_cast<void*>(runtime::classFromObject(
+        runtime::objc_getClass(terminated.c_str())));
+}
+
+core::Status prepareImage(loader::MappedImage& image, ObjectiveCImageInfo& out) {
+    runtime::ensureRuntimeInitialized();
+    ObjectiveCImageInfo prepared;
+    for (const auto& segment : image.info().segments) {
+        for (const auto& section : segment.sections) {
+            if (section.name != "__objc_selrefs") continue;
+            if (section.size % sizeof(uint64_t) != 0) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "Objective-C selector section has a partial pointer");
+            }
+            const auto sectionOffset =
+                image.offsetForVMAddress(section.virtualAddress, section.size);
+            if (!sectionOffset.has_value()) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "Objective-C selector section is outside guest memory");
+            }
+            for (uint64_t index = 0; index < section.size / sizeof(uint64_t); ++index) {
+                const size_t pointerOffset = *sectionOffset + index * sizeof(uint64_t);
+                const uint64_t stringAddress = detail::readLittle64(image.bytes(), pointerOffset);
+                if (stringAddress == 0) continue;
+                std::string name;
+                auto status = detail::guestString(image, stringAddress, name,
+                                                  "Objective-C selector name");
+                if (!status) return status;
+                const uint64_t selector = internSelector(name);
+                detail::writeLittle64(image.mutableBytesForRelocation(), pointerOffset, selector);
+                ++prepared.selectorsRegistered;
+            }
+        }
+    }
+    out = prepared;
+    return core::Status::ok();
+}
+
+core::Status registerImage(const loader::MappedImage& image, ObjectiveCImageInfo& info) {
+    runtime::ensureRuntimeInitialized();
+
+    std::vector<detail::ClassDescriptor> classes;
+    auto status = detail::collectClasses(image, classes);
+    if (!status) return status;
+
+    std::vector<detail::CategoryDescriptor> categories;
+    status = detail::collectCategories(image, categories);
+    if (!status) return status;
+
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    std::vector<bool> completed(classes.size(), false);
+    size_t remaining = classes.size();
+    while (remaining > 0) {
+        bool madeProgress = false;
+        for (size_t index = 0; index < classes.size(); ++index) {
+            if (completed[index]) continue;
+            bool registered = false;
+            status = registerClass(state, classes[index], info, registered);
+            if (!status) return status;
+            if (!registered) continue;
+            completed[index] = true;
+            --remaining;
+            madeProgress = true;
+        }
+        if (!madeProgress) {
+            return core::Status::error(
+                core::StatusCode::Unsupported,
+                "Objective-C guest superclass is not registered in libobjc2");
+        }
+    }
+
+    for (const auto& category : categories) {
+        bool installed = false;
+        status = tryInstallCategory(state, category, &info, installed);
+        if (!status) return status;
+        if (!installed) state.pendingCategories.push_back(category);
+    }
+    return applyPendingCategories(state, &info);
+}
+
+}  // namespace mosaic::objc
+
+#endif

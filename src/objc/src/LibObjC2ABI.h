@@ -1,0 +1,56 @@
+// Mosaic — narrow MSVC-safe ABI surface for CTRLZer0 libobjc2.
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+
+#include <cstddef>
+#include <mutex>
+
+namespace mosaic::objc::detail::libobjc2 {
+
+struct ObjcClass;
+struct ObjcSelector;
+struct ObjcMethod;
+struct ObjcObject;
+
+using Class = ObjcClass*;
+using Selector = ObjcSelector*;
+using Method = ObjcMethod*;
+using Object = ObjcObject*;
+using Imp = Object (*)(Object, Selector, ...);
+
+extern "C" {
+void mosaic_objc_runtime_initialize(void);
+Selector sel_registerName(const char* name);
+const char* sel_getName(Selector selector);
+Object objc_getClass(const char* name);
+Class objc_allocateClassPair(Class superclass, const char* name, size_t extraBytes);
+void objc_registerClassPair(Class cls);
+void objc_disposeClassPair(Class cls);
+Class object_getClass(Object object);
+Class class_getSuperclass(Class cls);
+Class class_setSuperclass(Class cls, Class superclass);
+const char* class_getName(Class cls);
+int class_addMethod(Class cls, Selector name, Imp imp, const char* types);
+Imp class_replaceMethod(Class cls, Selector name, Imp imp, const char* types);
+Method class_getInstanceMethod(Class cls, Selector selector);
+Method class_getClassMethod(Class cls, Selector selector);
+Imp method_getImplementation(Method method);
+const char* method_getTypeEncoding(Method method);
+}
+
+inline void ensureRuntimeInitialized() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        mosaic_objc_runtime_initialize();
+    });
+}
+
+inline Class classFromObject(Object object) {
+    return reinterpret_cast<Class>(object);
+}
+
+inline Object objectFromClass(Class cls) {
+    return reinterpret_cast<Object>(cls);
+}
+
+}  // namespace mosaic::objc::detail::libobjc2

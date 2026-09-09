@@ -45,6 +45,9 @@ set(MOSAIC_DYNARMIC_SOURCE_DIR
     "Pinned Dynarmic source checkout for AArch64 guest execution")
 set(MOSAIC_DYNARMIC_BOOST_ROOT "" CACHE PATH
     "Optional Boost headers root used by the Dynarmic subproject")
+set(MOSAIC_LIBOBJC2_SOURCE_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libobjc2" CACHE PATH
+    "CTRLZer0 libobjc2 source checkout used by the Windows Objective-C runtime bridge")
 option(MOSAIC_BUILD_TESTS "Build test targets" ON)
 option(MOSAIC_BUILD_HOST_TOOLS "Build host-side Mosaic command-line tools" ON)
 option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)
@@ -89,6 +92,21 @@ add_subdirectory(src/core)
 add_subdirectory(src/codegen)
 add_subdirectory(src/loader)
 add_subdirectory(src/routing)
+if(WIN32)
+    if(NOT EXISTS "${MOSAIC_LIBOBJC2_SOURCE_DIR}/msvc/mosaic/CMakeLists.txt")
+        message(FATAL_ERROR
+            "CTRLZer0 libobjc2 is missing at ${MOSAIC_LIBOBJC2_SOURCE_DIR}. "
+            "Initialize third_party/libobjc2 before configuring the Windows runtime.")
+    endif()
+    # libobjc2 owns its own contract suite. Mosaic validates this integration
+    # through src/objc, so do not inherit the parent BUILD_TESTING value.
+    set(BUILD_TESTING OFF)
+    add_subdirectory(
+        "${MOSAIC_LIBOBJC2_SOURCE_DIR}/msvc/mosaic"
+        "${CMAKE_CURRENT_BINARY_DIR}/third_party/libobjc2"
+        EXCLUDE_FROM_ALL)
+    unset(BUILD_TESTING)
+endif()
 add_subdirectory(src/objc)
 add_subdirectory(src/foundation)
 add_subdirectory(src/appkit)

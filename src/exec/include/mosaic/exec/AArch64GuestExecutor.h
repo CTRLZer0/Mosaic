@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include <mosaic/core/Status.h>
@@ -43,6 +44,7 @@ struct AArch64GuestServiceCallFrame {
     uint64_t scratch16 = 0;
     uint64_t linkRegister = 0;
     uint64_t stackPointer = 0;
+    std::span<const AArch64GuestMemoryRegion> memory{};
 };
 
 class AArch64GuestServiceDispatcher {

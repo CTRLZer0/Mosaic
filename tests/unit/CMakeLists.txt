@@ -307,8 +307,10 @@ if(MOSAIC_ENABLE_ARM64_DBT AND NOT APPLE)
     add_test(NAME arm64_dbt_runtime_import_bridge COMMAND mosaic_arm64_dbt_runtime_test --imported)
     add_test(NAME arm64_dbt_runtime_data_bridge COMMAND mosaic_arm64_dbt_runtime_test --data)
     add_test(NAME arm64_dbt_runtime_rejects_raw_host COMMAND mosaic_arm64_dbt_runtime_test --raw-host)
+    add_test(NAME arm64_dbt_runtime_objc_message COMMAND mosaic_arm64_dbt_runtime_test --objc-message)
     set_tests_properties(arm64_dbt_runtime_end_to_end arm64_dbt_runtime_import_bridge
         arm64_dbt_runtime_data_bridge arm64_dbt_runtime_rejects_raw_host
+        arm64_dbt_runtime_objc_message
         PROPERTIES LABELS "unit;host;exec;desktop" TIMEOUT 10)
 endif()
 

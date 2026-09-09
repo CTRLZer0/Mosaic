@@ -111,6 +111,8 @@ public:
             frame.scratch16 = jit_->GetRegister(16);
             frame.linkRegister = jit_->GetRegister(30);
             frame.stackPointer = jit_->GetSP();
+            frame.memory = std::span<const AArch64GuestMemoryRegion>(
+                regions_.data(), regions_.size());
             const auto status = dispatcher_->dispatch(swi, frame);
             if (!status) {
                 fail("guest service dispatch failed: " + status.message, 0);

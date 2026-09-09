@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "RuntimeBridgeInternal.h"
 
+#if defined(_WIN32) && defined(MOSAIC_USE_LIBOBJC2)
+#include "LibObjC2ABI.h"
+#endif
+
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -15,6 +19,10 @@ SEL registerSelectorName(std::string_view value) {
 #if defined(__APPLE__)
     const std::string name(value);
     return sel_registerName(name.c_str());
+#elif defined(_WIN32) && defined(MOSAIC_USE_LIBOBJC2)
+    libobjc2::ensureRuntimeInitialized();
+    const std::string name(value);
+    return reinterpret_cast<SEL>(libobjc2::sel_registerName(name.c_str()));
 #else
     static std::mutex mutex;
     static auto* selectors = new std::unordered_set<std::string>;
@@ -28,6 +36,10 @@ SEL registerSelectorName(std::string_view value) {
 const char* selectorName(SEL selector) {
 #if defined(__APPLE__)
     return selector != nullptr ? sel_getName(selector) : "";
+#elif defined(_WIN32) && defined(MOSAIC_USE_LIBOBJC2)
+    libobjc2::ensureRuntimeInitialized();
+    return selector != nullptr
+        ? libobjc2::sel_getName(reinterpret_cast<libobjc2::Selector>(selector)) : "";
 #else
     return selector != nullptr ? reinterpret_cast<const char*>(selector) : "";
 #endif
@@ -334,9 +346,9 @@ core::Status parseClass(const loader::MappedImage& image, uint64_t classAddress,
     if (loadMethod != descriptor.classMethods.end()) {
         descriptor.loadImplementation = loadMethod->implementation;
     }
-    if (descriptor.name.empty() || descriptor.superclass == 0) {
-        return core::Status::error(core::StatusCode::Unsupported,
-                                   "Objective-C root classes are not supported yet");
+    if (descriptor.name.empty()) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "Objective-C class has no name");
     }
     out = std::move(descriptor);
     return core::Status::ok();
