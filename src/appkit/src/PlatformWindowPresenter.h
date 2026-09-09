@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace mosaic::appkit::detail {
 
@@ -30,8 +31,10 @@ public:
     virtual void setViewFrame(void* view, const WindowRect& frame) = 0;
     virtual void addSubview(void* parent, void* child) = 0;
     virtual void setLabelText(void* label, void* text) = 0;
+    virtual void setLabelTextUTF8(void*, std::string_view) {}
     virtual void setLabelAlignment(void* label, uint64_t alignment) = 0;
     virtual void setTitle(void* window, void* title) = 0;
+    virtual void setTitleUTF8(void*, std::string_view) {}
     virtual void present(void* window) = 0;
     virtual void runEventLoop() {}
     virtual void setHostScene(void* scene) = 0;

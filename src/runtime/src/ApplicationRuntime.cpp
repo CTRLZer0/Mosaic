@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <mosaic/core/Log.h>
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/DynarmicExecutionProvider.h>
 #include <mosaic/exec/GuestStack.h>
@@ -25,6 +26,9 @@
 #include <mosaic/aot/AOTImage.h>
 #include <mosaic/foundation/FoundationOverlay.h>
 #include <mosaic/objc/RuntimeBridge.h>
+#if defined(_WIN32)
+#include <mosaic/objc/WindowsHostRuntime.h>
+#endif
 #include <mosaic/platform/Environment.h>
 #include <mosaic/platform/Process.h>
 #include <mosaic/runtime/ServiceContractBridge.h>
@@ -491,6 +495,22 @@ ApplicationRuntime::ApplicationRuntime(
     }
 
     objc::initializeRuntimeBridge();
+#if defined(_WIN32)
+    const auto appKitBootstrapStatus = appKit_.initializeRuntime();
+    if (!appKitBootstrapStatus) {
+        core::logMessage(core::LogLevel::Warning, "appkit",
+                         "Win32 AppKit bootstrap failed: " + appKitBootstrapStatus.message);
+    }
+    void* constantStringClass = nullptr;
+    const auto constantStringStatus = objc::ensureWindowsHostClass(
+        "NSConstantString", "NSObject", constantStringClass);
+    if (constantStringStatus && constantStringClass != nullptr) {
+        registerCompatibilityDataSymbol(
+            "___CFConstantStringClassReference",
+            reinterpret_cast<uint64_t>(constantStringClass), sizeof(uint64_t),
+            exec::GuestMemoryAccess::Read);
+    }
+#endif
     const auto objcMessageABI = exec::darwinBridgeABIForSymbol("_objc_msgSend");
     const exec::AArch64TypedHostCallHandler objcMessageHandler = [this](auto& frame) {
         bool compatibilityHandled = false;

@@ -4,7 +4,19 @@
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/objc/RuntimeBridge.h>
 
+#include <array>
+#include <cstring>
+
 #include "TestSupport.h"
+
+namespace {
+void setVectorDouble(mosaic::exec::AArch64GuestServiceCallFrame& frame,
+                     size_t index, double value) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    frame.vectors[index][0] = bits;
+}
+}
 
 int main() {
     mosaic::appkit::AppKitCompat appKit;
@@ -32,6 +44,74 @@ int main() {
     require(handled, "Win32 AppKit handles NSWindow init");
     require(frame.generalPurpose[0] == window,
             "NSWindow init returns the compatibility object");
+
+    setVectorDouble(frame, 0, 0.0);
+    setVectorDouble(frame, 1, 0.0);
+    setVectorDouble(frame, 2, 640.0);
+    setVectorDouble(frame, 3, 360.0);
+    frame.generalPurpose[0] = window;
+    frame.generalPurpose[1] = mosaic::objc::internSelector(
+        "initWithContentRect:styleMask:backing:defer:");
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "NSWindow creates a Win32 host surface");
+
+    frame.generalPurpose[0] = window;
+    frame.generalPurpose[1] = mosaic::objc::internSelector("contentView");
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "NSWindow contentView is translated");
+    const uint64_t contentView = frame.generalPurpose[0];
+    require(contentView != 0 && contentView != window,
+            "contentView is a real NSView object, not an HWND token");
+
+    const auto textFieldClass = appKit.symbolAddressFor("_OBJC_CLASS_$_NSTextField");
+    require(textFieldClass.has_value(), "NSTextField compatibility class is exported");
+    uint64_t label = 0;
+    require(appKit.allocateCompatibilityObject(*textFieldClass, label),
+            "NSTextField object is allocated");
+    frame = {};
+    setVectorDouble(frame, 0, 32.0);
+    setVectorDouble(frame, 1, 220.0);
+    setVectorDouble(frame, 2, 420.0);
+    setVectorDouble(frame, 3, 32.0);
+    frame.generalPurpose[0] = label;
+    frame.generalPurpose[1] = mosaic::objc::internSelector("initWithFrame:");
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "NSTextField initWithFrame creates a Win32 STATIC control");
+
+    frame.generalPurpose[0] = contentView;
+    frame.generalPurpose[1] = mosaic::objc::internSelector("addSubview:");
+    frame.generalPurpose[2] = label;
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "contentView attaches NSTextField as a child control");
+
+    const auto buttonClass = appKit.symbolAddressFor("_OBJC_CLASS_$_NSButton");
+    require(buttonClass.has_value(), "NSButton compatibility class is exported");
+    uint64_t button = 0;
+    require(appKit.allocateCompatibilityObject(*buttonClass, button),
+            "NSButton object is allocated");
+    frame = {};
+    setVectorDouble(frame, 0, 32.0);
+    setVectorDouble(frame, 1, 150.0);
+    setVectorDouble(frame, 2, 220.0);
+    setVectorDouble(frame, 3, 40.0);
+    frame.generalPurpose[0] = button;
+    frame.generalPurpose[1] = mosaic::objc::internSelector("initWithFrame:");
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "NSButton initWithFrame creates a Win32 BUTTON control");
+
+    frame.generalPurpose[0] = contentView;
+    frame.generalPurpose[1] = mosaic::objc::internSelector("addSubview:");
+    frame.generalPurpose[2] = button;
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "contentView attaches NSButton as a child control");
+    require(appKit.attachedViewCount() >= 2,
+            "Win32 presenter tracks the attached AppKit view hierarchy");
 
     uint64_t invalid = 0;
     require(!appKit.allocateCompatibilityObject(0xdeadbeefULL, invalid),

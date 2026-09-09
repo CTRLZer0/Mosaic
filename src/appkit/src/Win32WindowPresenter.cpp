@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace mosaic::appkit::detail {
@@ -48,6 +49,18 @@ ATOM ensureWindowClass() {
 
 int dimension(double value, int fallback) {
     return value > 1.0 ? static_cast<int>(value) : fallback;
+}
+
+std::wstring utf8ToWide(std::string_view text) {
+    if (text.empty()) return {};
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                                         static_cast<int>(text.size()),
+                                         nullptr, 0);
+    if (size <= 0) return {};
+    std::wstring wide(static_cast<size_t>(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                        static_cast<int>(text.size()), wide.data(), size);
+    return wide;
 }
 
 class Win32WindowPresenter final : public PlatformWindowPresenter {
@@ -103,11 +116,25 @@ public:
 
     void setLabelText(void*, void*) override {}
 
+    void setLabelTextUTF8(void* label, std::string_view text) override {
+        HWND handle = static_cast<HWND>(label);
+        if (handle == nullptr) return;
+        const auto wide = utf8ToWide(text);
+        SetWindowTextW(handle, wide.c_str());
+    }
+
     void setLabelAlignment(void*, uint64_t) override {}
 
     void setTitle(void* window, void*) override {
         HWND handle = static_cast<HWND>(window);
         if (handle != nullptr) SetWindowTextW(handle, L"Mosaic macOS App");
+    }
+
+    void setTitleUTF8(void* window, std::string_view title) override {
+        HWND handle = static_cast<HWND>(window);
+        if (handle == nullptr) return;
+        const auto wide = utf8ToWide(title);
+        SetWindowTextW(handle, wide.c_str());
     }
 
     void present(void* window) override {

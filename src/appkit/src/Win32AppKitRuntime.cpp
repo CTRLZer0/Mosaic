@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -32,6 +33,7 @@ struct HostObject {
     HostClassKind kind;
     void* platformWindow = nullptr;
     void* platformView = nullptr;
+    uint64_t contentViewObject = 0;
 };
 
 struct Win32AppKitState {
@@ -87,6 +89,34 @@ double vectorDouble(const exec::AArch64GuestServiceCallFrame& frame,
     const uint64_t bits = frame.vectors[index][0];
     std::memcpy(&value, &bits, sizeof(value));
     return value;
+}
+
+bool readGuestBytes(const exec::AArch64GuestServiceCallFrame& frame,
+                    uint64_t address, void* out, size_t size) {
+    for (const auto& region : frame.memory) {
+        if (region.hostBase == nullptr ||
+            !exec::hasAccess(region.access, exec::GuestMemoryAccess::Read) ||
+            address < region.guestBase) continue;
+        const uint64_t offset = address - region.guestBase;
+        if (offset > region.size || size > region.size - static_cast<size_t>(offset)) continue;
+        std::memcpy(out, region.hostBase + static_cast<size_t>(offset), size);
+        return true;
+    }
+    return false;
+}
+
+std::optional<std::string> guestConstantString(
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t object) {
+    if (object == 0) return std::string{};
+    uint64_t bytesAddress = 0;
+    uint64_t length = 0;
+    if (!readGuestBytes(frame, object + 16, &bytesAddress, sizeof(bytesAddress)) ||
+        !readGuestBytes(frame, object + 24, &length, sizeof(length)) ||
+        length > (1U << 20)) return std::nullopt;
+    std::string text(static_cast<size_t>(length), '\0');
+    if (length != 0 && !readGuestBytes(frame, bytesAddress, text.data(), text.size()))
+        return std::nullopt;
+    return text;
 }
 
 core::Status ensureClass(std::string_view name, std::string_view superclass,
@@ -168,10 +198,34 @@ core::Status dispatchWin32AppKitMessage(
     auto& presenter = platformWindowPresenter();
 
     if (const auto kind = classKindForToken(receiver); kind.has_value()) {
-        if (*kind == HostClassKind::Application &&
-            selector == "sharedApplication") {
+        if (*kind == HostClassKind::Application && selector == "sharedApplication") {
             frame.generalPurpose[0] = state().applicationObject;
             handled = true;
+            return core::Status::ok();
+        }
+        if (*kind == HostClassKind::TextField && selector == "labelWithString:") {
+            uint64_t objectToken = 0;
+            if (!allocateWin32AppKitObject(receiver, objectToken))
+                return core::Status::error(core::StatusCode::InternalError, "could not allocate NSTextField");
+            auto* object = objectForToken(objectToken);
+            object->platformView = presenter.createLabel(nullptr);
+            if (const auto text = guestConstantString(frame, frame.generalPurpose[2]); text.has_value())
+                presenter.setLabelTextUTF8(object->platformView, *text);
+            frame.generalPurpose[0] = objectToken;
+            handled = true;
+            return core::Status::ok();
+        }
+        if (*kind == HostClassKind::Button && selector == "buttonWithTitle:target:action:") {
+            uint64_t objectToken = 0;
+            if (!allocateWin32AppKitObject(receiver, objectToken))
+                return core::Status::error(core::StatusCode::InternalError, "could not allocate NSButton");
+            auto* object = objectForToken(objectToken);
+            object->platformView = presenter.createButton(nullptr, reinterpret_cast<void*>(objectToken));
+            if (const auto text = guestConstantString(frame, frame.generalPurpose[2]); text.has_value())
+                presenter.setTitleUTF8(object->platformView, *text);
+            frame.generalPurpose[0] = objectToken;
+            handled = true;
+            return core::Status::ok();
         }
         return core::Status::ok();
     }
@@ -191,12 +245,61 @@ core::Status dispatchWin32AppKitMessage(
         }
         return core::Status::ok();
     }
+    if (object->kind == HostClassKind::View ||
+        object->kind == HostClassKind::TextField ||
+        object->kind == HostClassKind::Button) {
+        if (selector == "initWithFrame:") {
+            const WindowRect rect{vectorDouble(frame, 0), vectorDouble(frame, 1),
+                                  vectorDouble(frame, 2), vectorDouble(frame, 3)};
+            if (object->kind == HostClassKind::TextField)
+                object->platformView = presenter.createLabel(nullptr);
+            else if (object->kind == HostClassKind::Button)
+                object->platformView = presenter.createButton(nullptr, reinterpret_cast<void*>(receiver));
+            else
+                object->platformView = presenter.createView(rect);
+            presenter.setViewFrame(object->platformView, rect);
+            frame.generalPurpose[0] = receiver;
+            return core::Status::ok();
+        }
+        if (selector == "setFrame:") {
+            presenter.setViewFrame(object->platformView,
+                {vectorDouble(frame, 0), vectorDouble(frame, 1),
+                 vectorDouble(frame, 2), vectorDouble(frame, 3)});
+            return core::Status::ok();
+        }
+        if (selector == "addSubview:") {
+            if (auto* child = objectForToken(frame.generalPurpose[2]); child != nullptr)
+                presenter.addSubview(object->platformView, child->platformView);
+            return core::Status::ok();
+        }
+        if (object->kind == HostClassKind::TextField && selector == "setStringValue:") {
+            const auto text = guestConstantString(frame, frame.generalPurpose[2]);
+            if (!text.has_value()) return core::Status::error(core::StatusCode::InvalidFormat,
+                                                               "NSTextField string is not a readable constant NSString");
+            presenter.setLabelTextUTF8(object->platformView, *text);
+            return core::Status::ok();
+        }
+        if (object->kind == HostClassKind::TextField && selector == "setAlignment:") {
+            presenter.setLabelAlignment(object->platformView, frame.generalPurpose[2]);
+            return core::Status::ok();
+        }
+        if (object->kind == HostClassKind::Button && selector == "setTitle:") {
+            const auto text = guestConstantString(frame, frame.generalPurpose[2]);
+            if (!text.has_value()) return core::Status::error(core::StatusCode::InvalidFormat,
+                                                               "NSButton title is not a readable constant NSString");
+            presenter.setTitleUTF8(object->platformView, *text);
+            return core::Status::ok();
+        }
+        handled = false;
+        return core::Status::ok();
+    }
     if (object->kind != HostClassKind::Window) {
         handled = false;
         return core::Status::ok();
     }
 
     if (selector == "initWithContentRect:styleMask:backing:defer:") {
+
         const WindowRect rect{vectorDouble(frame, 0), vectorDouble(frame, 1),
                               vectorDouble(frame, 2), vectorDouble(frame, 3)};
         object->platformWindow = presenter.createWindow(rect);
@@ -215,8 +318,22 @@ core::Status dispatchWin32AppKitMessage(
         return core::Status::ok();
     }
     if (selector == "contentView") {
-        frame.generalPurpose[0] = reinterpret_cast<uint64_t>(
-            presenter.windowContentView(object->platformWindow));
+        if (object->contentViewObject == 0) {
+            void* view = objc::createWindowsHostObject(state().viewClass);
+            object->contentViewObject = reinterpret_cast<uint64_t>(view);
+            auto status = registerObject(object->contentViewObject, HostClassKind::View);
+            if (!status) return status;
+            auto* content = objectForToken(object->contentViewObject);
+            content->platformView = presenter.windowContentView(object->platformWindow);
+        }
+        frame.generalPurpose[0] = object->contentViewObject;
+        return core::Status::ok();
+    }
+    if (selector == "setTitle:") {
+        const auto title = guestConstantString(frame, frame.generalPurpose[2]);
+        if (!title.has_value()) return core::Status::error(core::StatusCode::InvalidFormat,
+                                                           "NSWindow title is not a readable constant NSString");
+        presenter.setTitleUTF8(object->platformWindow, *title);
         return core::Status::ok();
     }
     handled = false;
