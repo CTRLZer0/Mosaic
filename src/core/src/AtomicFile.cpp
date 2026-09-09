@@ -4,16 +4,13 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 #include <mosaic/core/AtomicFile.h>
+#include <mosaic/platform/Process.h>
 
 #include <atomic>
 #include <chrono>
 #include <fstream>
 #include <string>
 #include <utility>
-
-#if defined(__unix__) || defined(__APPLE__)
-#include <unistd.h>
-#endif
 
 namespace mosaic::core {
 namespace {
@@ -23,11 +20,7 @@ Status failure(const char* message) {
 }
 
 uint64_t processToken() {
-#if defined(__unix__) || defined(__APPLE__)
-    return static_cast<uint64_t>(getpid());
-#else
-    return 0;
-#endif
+    return static_cast<uint64_t>(mosaic::platform::currentProcessId());
 }
 
 }  // namespace

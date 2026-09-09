@@ -11,6 +11,7 @@
 #include <mosaic/compatibility/CompatibilityAnalyzer.h>
 #include <mosaic/compatibility/SemanticContract.h>
 #include <mosaic/core/Status.h>
+#include <mosaic/exec/AArch64HostCallBridge.h>
 #include <mosaic/exec/ExecutableMemory.h>
 #include <mosaic/exec/ExecutionProvider.h>
 #include <mosaic/exec/ProviderRegistry.h>
@@ -148,6 +149,14 @@ public:
 
     void addRoute(const std::string& installName, routing::Route route);
     void registerCompatibilitySymbol(std::string_view symbolName, uint64_t address);
+    void registerCompatibilityDataSymbol(
+        std::string_view symbolName, uint64_t address, size_t size,
+        exec::GuestMemoryAccess access = exec::GuestMemoryAccess::Read);
+    void registerCompatibilityHostCall(
+        std::string_view symbolName, exec::AArch64HostCallHandler handler);
+    void registerCompatibilityHostCall(
+        std::string_view symbolName, const exec::TranslatedBridgeABI& abi,
+        exec::AArch64TypedHostCallHandler handler, uint64_t nativeAddress = 0);
 
     /// Materialize verified Swift/SwiftUI contracts into the existing
     /// compatibilitySymbols_ channel consumed by the Mach-O fixup resolver.
@@ -159,12 +168,26 @@ public:
         std::string_view symbolName) const;
 
 private:
+    struct CompatibilityDataSymbol {
+        uint64_t address = 0;
+        size_t size = 0;
+        exec::GuestMemoryAccess access = exec::GuestMemoryAccess::Read;
+    };
+
+    struct CompatibilityHostCall {
+        exec::TranslatedBridgeABI abi;
+        exec::AArch64TypedHostCallHandler handler;
+        uint64_t nativeAddress = 0;
+        bool legacyGprOnly = false;
+    };
+
     core::Status preflightImpl(const std::string& bundlePath, LaunchPlan& out,
                                bool allowUnverifiedSignatures) const;
     core::Status prepareAtAddresses(
         const std::string& bundlePath, uint64_t loadAddress,
         const std::unordered_map<std::string, uint64_t>& guestLoadAddresses,
-        PreparedApplication& out, bool allowUnverifiedSignatures = false) const;
+        PreparedApplication& out, bool allowUnverifiedSignatures = false,
+        exec::AArch64HostCallBridge* translatedBridge = nullptr) const;
     core::Status executeMainImpl(const std::string& bundlePath,
                                  const std::vector<std::string>& arguments,
                                  const std::string* aotImagePath,
@@ -180,6 +203,8 @@ private:
     appkit::AppKitCompat appKit_;
     std::shared_ptr<exec::ExecutionProvider> executionProvider_;
     std::unordered_map<std::string, uint64_t> compatibilitySymbols_;
+    std::unordered_map<std::string, CompatibilityDataSymbol> compatibilityDataSymbols_;
+    std::unordered_map<std::string, CompatibilityHostCall> compatibilityHostCalls_;
     std::vector<std::shared_ptr<void>> semanticRuntimeLibraries_;
 };
 

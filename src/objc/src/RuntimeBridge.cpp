@@ -1,5 +1,9 @@
 #include <mosaic/objc/RuntimeBridge.h>
 
+#include "RuntimeBridgeInternal.h"
+
+#if defined(__APPLE__)
+
 #include <dlfcn.h>
 #include <objc/runtime.h>
 
@@ -15,8 +19,6 @@
 
 #include <mosaic/core/Log.h>
 #include <mosaic/core/Status.h>
-
-#include "RuntimeBridgeInternal.h"
 
 namespace mosaic::objc {
 
@@ -365,6 +367,38 @@ core::Status imageInfoAddress(const loader::MappedImage& image, uint64_t& out) {
 
 }  // namespace
 
+uint64_t internSelector(std::string_view name) {
+    return reinterpret_cast<uint64_t>(detail::registerSelectorName(name));
+}
+
+std::string_view selectorName(uint64_t selector) {
+    return detail::selectorName(reinterpret_cast<SEL>(selector));
+}
+
+std::optional<uint64_t> classAddress(std::string_view className) {
+    const std::string name(className);
+    if (Class cls = objc_getClass(name.c_str()); cls != Nil) {
+        return reinterpret_cast<uint64_t>(cls);
+    }
+    return std::nullopt;
+}
+
+std::optional<ObjectiveCMethodResolution> resolveMethod(
+    uint64_t classValue, uint64_t selector, bool classMethod) {
+    if (classValue == 0 || selector == 0) return std::nullopt;
+    Class cls = reinterpret_cast<Class>(classValue);
+    SEL sel = reinterpret_cast<SEL>(selector);
+    Method method = classMethod ? class_getClassMethod(cls, sel)
+                                : class_getInstanceMethod(cls, sel);
+    if (method == nullptr) return std::nullopt;
+    ObjectiveCMethodResolution result;
+    result.implementation = reinterpret_cast<uint64_t>(method_getImplementation(method));
+    result.ownerClass = classValue;
+    result.typeEncoding = method_getTypeEncoding(method) ?: "";
+    result.classMethod = classMethod;
+    return result;
+}
+
 void initializeRuntimeBridge() {
     core::logMessage(core::LogLevel::Info, "objc", "native runtime bridge initialized");
 }
@@ -511,3 +545,197 @@ core::Status registerImage(const loader::MappedImage& image, ObjectiveCImageInfo
 }
 
 }  // namespace mosaic::objc
+
+#else
+
+#include <mutex>
+#include <unordered_map>
+#include <utility>
+
+namespace mosaic::objc {
+namespace {
+
+struct PortableMethod {
+    uint64_t implementation = 0;
+    std::string types;
+};
+
+struct PortableClass {
+    uint64_t address = 0;
+    uint64_t superclass = 0;
+    std::string name;
+    std::unordered_map<uint64_t, PortableMethod> instanceMethods;
+    std::unordered_map<uint64_t, PortableMethod> classMethods;
+};
+
+struct PortableRegistry {
+    std::mutex mutex;
+    std::unordered_map<uint64_t, PortableClass> classes;
+    std::unordered_map<std::string, uint64_t> classesByName;
+    std::vector<detail::CategoryDescriptor> pendingCategories;
+};
+
+PortableRegistry& portableRegistry() {
+    static auto* registry = new PortableRegistry;
+    return *registry;
+}
+
+void installMethods(std::unordered_map<uint64_t, PortableMethod>& target,
+                    const std::vector<detail::MethodDescriptor>& methods) {
+    for (const auto& method : methods) {
+        if (method.selector == nullptr || method.implementation == 0) continue;
+        target.insert_or_assign(
+            reinterpret_cast<uint64_t>(method.selector),
+            PortableMethod{method.implementation, method.types});
+    }
+}
+
+bool installCategory(PortableRegistry& registry,
+                     const detail::CategoryDescriptor& category,
+                     ObjectiveCImageInfo* info) {
+    auto target = registry.classes.find(category.targetClass);
+    if (target == registry.classes.end()) return false;
+    installMethods(target->second.instanceMethods, category.instanceMethods);
+    installMethods(target->second.classMethods, category.classMethods);
+    if (info != nullptr) {
+        ++info->categoriesRegistered;
+        info->methodsRegistered += category.instanceMethods.size() + category.classMethods.size();
+    }
+    return true;
+}
+
+void applyPendingCategories(PortableRegistry& registry, ObjectiveCImageInfo* info) {
+    auto it = registry.pendingCategories.begin();
+    while (it != registry.pendingCategories.end()) {
+        if (installCategory(registry, *it, info)) {
+            it = registry.pendingCategories.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+}  // namespace
+
+uint64_t internSelector(std::string_view name) {
+    return reinterpret_cast<uint64_t>(detail::registerSelectorName(name));
+}
+
+std::string_view selectorName(uint64_t selector) {
+    return detail::selectorName(reinterpret_cast<SEL>(selector));
+}
+
+std::optional<uint64_t> classAddress(std::string_view className) {
+    auto& registry = portableRegistry();
+    std::lock_guard lock(registry.mutex);
+    const auto found = registry.classesByName.find(std::string(className));
+    return found == registry.classesByName.end()
+        ? std::nullopt : std::optional<uint64_t>(found->second);
+}
+
+std::optional<ObjectiveCMethodResolution> resolveMethod(
+    uint64_t classValue, uint64_t selector, bool classMethod) {
+    if (classValue == 0 || selector == 0) return std::nullopt;
+    auto& registry = portableRegistry();
+    std::lock_guard lock(registry.mutex);
+    uint64_t current = classValue;
+    for (size_t depth = 0; current != 0 && depth < 1024; ++depth) {
+        const auto cls = registry.classes.find(current);
+        if (cls == registry.classes.end()) return std::nullopt;
+        const auto& methods = classMethod ? cls->second.classMethods : cls->second.instanceMethods;
+        if (const auto method = methods.find(selector); method != methods.end()) {
+            ObjectiveCMethodResolution result;
+            result.implementation = method->second.implementation;
+            result.ownerClass = current;
+            result.typeEncoding = method->second.types;
+            result.classMethod = classMethod;
+            return result;
+        }
+        current = cls->second.superclass;
+    }
+    return std::nullopt;
+}
+
+void initializeRuntimeBridge() {}
+
+bool hasNativeClass(std::string_view) {
+    return false;
+}
+
+void* nativeClass(std::string_view) {
+    return nullptr;
+}
+
+core::Status prepareImage(loader::MappedImage& image, ObjectiveCImageInfo& out) {
+    ObjectiveCImageInfo prepared;
+    for (const auto& segment : image.info().segments) {
+        for (const auto& section : segment.sections) {
+            if (section.name != "__objc_selrefs") continue;
+            if (section.size % sizeof(uint64_t) != 0) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "Objective-C selector section has a partial pointer");
+            }
+            const auto sectionOffset = image.offsetForVMAddress(section.virtualAddress, section.size);
+            if (!sectionOffset.has_value()) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "Objective-C selector section is outside guest memory");
+            }
+            for (uint64_t index = 0; index < section.size / sizeof(uint64_t); ++index) {
+                const size_t pointerOffset = *sectionOffset + index * sizeof(uint64_t);
+                const uint64_t stringAddress = detail::readLittle64(image.bytes(), pointerOffset);
+                if (stringAddress == 0) continue;
+                std::string name;
+                auto status = detail::guestString(image, stringAddress, name,
+                                                  "Objective-C selector name");
+                if (!status) return status;
+                const uint64_t selector = internSelector(name);
+                detail::writeLittle64(image.mutableBytesForRelocation(), pointerOffset, selector);
+                ++prepared.selectorsRegistered;
+            }
+        }
+    }
+    out = prepared;
+    return core::Status::ok();
+}
+
+core::Status registerImage(const loader::MappedImage& image, ObjectiveCImageInfo& info) {
+    std::vector<detail::ClassDescriptor> classes;
+    auto status = detail::collectClasses(image, classes);
+    if (!status) return status;
+    std::vector<detail::CategoryDescriptor> categories;
+    status = detail::collectCategories(image, categories);
+    if (!status) return status;
+
+    auto& registry = portableRegistry();
+    std::lock_guard lock(registry.mutex);
+    for (const auto& descriptor : classes) {
+        if (descriptor.address == 0 || descriptor.name.empty()) continue;
+        if (const auto byName = registry.classesByName.find(descriptor.name);
+            byName != registry.classesByName.end() && byName->second != descriptor.address) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "Objective-C guest class name conflicts with an existing portable class");
+        }
+        PortableClass cls;
+        cls.address = descriptor.address;
+        cls.superclass = descriptor.superclass;
+        cls.name = descriptor.name;
+        installMethods(cls.instanceMethods, descriptor.instanceMethods);
+        installMethods(cls.classMethods, descriptor.classMethods);
+        registry.classes.insert_or_assign(cls.address, std::move(cls));
+        registry.classesByName.insert_or_assign(descriptor.name, descriptor.address);
+        ++info.classesRegistered;
+        info.methodsRegistered += descriptor.methodCount;
+        info.ivarsRegistered += descriptor.ivarCount;
+    }
+    for (const auto& category : categories) {
+        if (!installCategory(registry, category, &info)) {
+            registry.pendingCategories.push_back(category);
+        }
+    }
+    applyPendingCategories(registry, &info);
+    return core::Status::ok();
+}
+
+}  // namespace mosaic::objc
+
+#endif

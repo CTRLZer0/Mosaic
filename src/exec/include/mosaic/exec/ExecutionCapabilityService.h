@@ -13,7 +13,7 @@ enum class ObservedJITState {
 };
 
 struct ProcessExecutionCapabilities {
-    pid_t processID = 0;
+    mosaic::platform::ProcessId processID = 0;
     ObservedJITState jitState = ObservedJITState::Unavailable;
     std::vector<ProviderSnapshot> providers;
 };

@@ -18,6 +18,12 @@ class AArch64Encoder {
 public:
     static constexpr uint32_t nop() { return 0xd503201fU; }
     static constexpr uint32_t ret() { return 0xd65f03c0U; }
+    static constexpr uint32_t br(uint8_t rn) {
+        return 0xd61f0000U | ((static_cast<uint32_t>(rn) & 31U) << 5U);
+    }
+    static constexpr uint32_t svc(uint16_t immediate) {
+        return 0xd4000001U | (static_cast<uint32_t>(immediate) << 5U);
+    }
 
     static core::Status movz64(uint8_t rd, uint16_t immediate, uint8_t shift,
                                uint32_t& word);

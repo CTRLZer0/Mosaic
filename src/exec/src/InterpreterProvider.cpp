@@ -10,7 +10,7 @@ bool InterpreterProvider::prepare() {
     return true;
 }
 
-bool InterpreterProvider::enableForProcess(pid_t) {
+bool InterpreterProvider::enableForProcess(mosaic::platform::ProcessId) {
     return true;
 }
 

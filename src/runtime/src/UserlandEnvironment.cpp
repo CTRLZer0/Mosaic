@@ -161,6 +161,7 @@ Status UserlandEnvironmentProfile::save(const process::CommandEnvironment& envir
             return Status::error(StatusCode::InternalError, "cannot flush persistent environment");
         }
     }
+#if !defined(_WIN32)
     std::filesystem::permissions(temporary,
         std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
         std::filesystem::perm_options::replace, ec);
@@ -168,6 +169,7 @@ Status UserlandEnvironmentProfile::save(const process::CommandEnvironment& envir
         std::filesystem::remove(temporary, ec);
         return Status::error(StatusCode::InternalError, "cannot restrict environment profile permissions");
     }
+#endif
     std::filesystem::rename(temporary, paths_.profileFile, ec);
     if (ec) {
         std::filesystem::remove(paths_.profileFile, ec);

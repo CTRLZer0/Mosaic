@@ -1,7 +1,9 @@
 #include <mosaic/appkit/AppKitCompat.h>
 
+#if defined(__APPLE__)
 #include <objc/message.h>
 #include <objc/runtime.h>
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -40,6 +42,8 @@ detail::WindowRect platformRect(Rect rect) {
 std::once_flag gInitialization;
 core::Status gInitializationStatus;
 std::map<std::string, uint64_t> gSymbols;
+
+#if defined(__APPLE__)
 id gApplication = nil;
 std::vector<id> gRetainedUIObjects;
 
@@ -495,6 +499,14 @@ void initializeCompatibilityRuntime() {
     gSymbols.emplace("_OBJC_CLASS_$_NSButton", reinterpret_cast<uint64_t>(buttonClass));
     gSymbols.emplace("_OBJC_CLASS_$_NSEvent", reinterpret_cast<uint64_t>(eventClass));
 }
+
+#else
+
+void initializeCompatibilityRuntime() {
+    gInitializationStatus = core::Status::ok();
+}
+
+#endif
 
 }  // namespace
 

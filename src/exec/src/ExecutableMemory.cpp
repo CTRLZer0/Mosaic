@@ -1,14 +1,8 @@
 #include <mosaic/exec/ExecutableMemory.h>
 
 #include <mosaic/exec/ScriptedRegions.h>
+#include <mosaic/platform/Memory.h>
 
-#include <libkern/OSCacheControl.h>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
-#include <cerrno>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -25,23 +19,19 @@ bool roundUp(size_t value, size_t alignment, size_t& result) {
     return true;
 }
 
-int posixProtections(int32_t machProtections) {
-    int protections = PROT_NONE;
-    if ((machProtections & 1) != 0) {
-        protections |= PROT_READ;
+platform::MemoryProtect hostProtect(int32_t machProtections) {
+    const bool read = (machProtections & 1) != 0;
+    const bool write = (machProtections & 2) != 0;
+    const bool execute = (machProtections & 4) != 0;
+    if (execute) return platform::MemoryProtect::ReadExecute;
+    if (write || read) {
+        return write ? platform::MemoryProtect::ReadWrite : platform::MemoryProtect::Read;
     }
-    if ((machProtections & 2) != 0) {
-        protections |= PROT_WRITE;
-    }
-    if ((machProtections & 4) != 0) {
-        protections |= PROT_EXEC;
-    }
-    return protections;
+    return platform::MemoryProtect::None;
 }
 
 core::Status systemError(std::string_view operation) {
-    return core::Status::error(core::StatusCode::InternalError,
-                               std::string(operation) + ": " + std::strerror(errno));
+    return core::Status::error(core::StatusCode::InternalError, std::string(operation));
 }
 
 }  // namespace
@@ -54,11 +44,13 @@ ExecutableMemory::ExecutableMemory(ExecutableMemory&& other) noexcept
     : address_(other.address_),
       imageSize_(other.imageSize_),
       allocationSize_(other.allocationSize_),
-      scripted_(other.scripted_) {
+      scripted_(other.scripted_),
+      fileBacked_(other.fileBacked_) {
     other.address_ = nullptr;
     other.imageSize_ = 0;
     other.allocationSize_ = 0;
     other.scripted_ = false;
+    other.fileBacked_ = false;
 }
 
 ExecutableMemory& ExecutableMemory::operator=(ExecutableMemory&& other) noexcept {
@@ -68,10 +60,12 @@ ExecutableMemory& ExecutableMemory::operator=(ExecutableMemory&& other) noexcept
         imageSize_ = other.imageSize_;
         allocationSize_ = other.allocationSize_;
         scripted_ = other.scripted_;
+        fileBacked_ = other.fileBacked_;
         other.address_ = nullptr;
         other.imageSize_ = 0;
         other.allocationSize_ = 0;
         other.scripted_ = false;
+        other.fileBacked_ = false;
     }
     return *this;
 }
@@ -87,24 +81,20 @@ core::Status ExecutableMemory::allocate(size_t imageSize,
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "cannot allocate an empty guest image");
     }
-    const long pageSizeValue = sysconf(_SC_PAGESIZE);
-    if (pageSizeValue <= 0) {
-        return systemError("unable to query host page size");
-    }
-    const size_t pageSize = static_cast<size_t>(pageSizeValue);
-    if (!roundUp(imageSize, pageSize, allocationSize_)) {
+    if (!platform::roundUpToPage(imageSize, allocationSize_)) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "guest image allocation size overflows");
     }
-    void* allocation = mmap(nullptr, allocationSize_, PROT_READ | PROT_WRITE,
-                            MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (allocation == MAP_FAILED) {
+    void* allocation =
+        platform::allocateAnonymous(allocationSize_, platform::MemoryProtect::ReadWrite);
+    if (allocation == nullptr) {
         allocationSize_ = 0;
         return systemError("unable to allocate guest image memory");
     }
     address_ = allocation;
     imageSize_ = imageSize;
     scripted_ = capabilities.scriptedRegions;
+    fileBacked_ = false;
     return core::Status::ok();
 }
 
@@ -115,48 +105,25 @@ core::Status ExecutableMemory::allocateFromFile(size_t imageSize, const char* fi
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "cannot map an empty AOT image");
     }
-    const long pageSizeValue = sysconf(_SC_PAGESIZE);
-    if (pageSizeValue <= 0) {
-        return systemError("unable to query host page size");
-    }
-    const size_t pageSize = static_cast<size_t>(pageSizeValue);
-    if (fileOffset % pageSize != 0) {
+    const size_t page = platform::pageSize();
+    if (page == 0 || fileOffset % page != 0) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "AOT file offset is not page aligned");
     }
-    if (!roundUp(imageSize, pageSize, allocationSize_)) {
+    if (!platform::roundUpToPage(imageSize, allocationSize_)) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "AOT image mapping size overflows");
     }
-    int fd = open(filePath, O_RDONLY);
-    if (fd < 0) {
-        return systemError("unable to open AOT image");
-    }
-    struct stat fileInfo {};
-    if (fstat(fd, &fileInfo) != 0) {
-        const auto status = systemError("unable to inspect AOT image");
-        close(fd);
+    std::string error;
+    void* allocation = platform::mapFileReadOnly(filePath, fileOffset, allocationSize_, error);
+    if (allocation == nullptr) {
         allocationSize_ = 0;
-        return status;
-    }
-    if (fileOffset > static_cast<uint64_t>(std::numeric_limits<off_t>::max()) ||
-        fileOffset > static_cast<uint64_t>(fileInfo.st_size) ||
-        allocationSize_ > static_cast<uint64_t>(fileInfo.st_size) - fileOffset) {
-        close(fd);
-        allocationSize_ = 0;
-        return core::Status::error(core::StatusCode::InvalidFormat,
-                                   "AOT file is smaller than its mapped payload");
-    }
-    void* allocation = mmap(nullptr, allocationSize_, PROT_READ, MAP_PRIVATE, fd,
-                            static_cast<off_t>(fileOffset));
-    close(fd);
-    if (allocation == MAP_FAILED) {
-        allocationSize_ = 0;
-        return systemError("unable to map AOT image from file");
+        return core::Status::error(core::StatusCode::InternalError, error);
     }
     address_ = allocation;
     imageSize_ = imageSize;
     scripted_ = false;
+    fileBacked_ = true;
     return core::Status::ok();
 }
 
@@ -177,11 +144,7 @@ core::Status ExecutableMemory::installAOTDataAndProtect(
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "prepared AOT image does not match its file mapping");
     }
-    const long pageSizeValue = sysconf(_SC_PAGESIZE);
-    if (pageSizeValue <= 0) {
-        return systemError("unable to query host page size");
-    }
-    const size_t pageSize = static_cast<size_t>(pageSizeValue);
+    const size_t pageSize = platform::pageSize();
     for (const auto& segment : image.info().segments) {
         if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) {
             continue;
@@ -215,7 +178,8 @@ core::Status ExecutableMemory::installAOTDataAndProtect(
                                        "AOT writable segment range overflows");
         }
         auto* writableStart = static_cast<uint8_t*>(address_) + start;
-        if (mprotect(writableStart, end - start, PROT_READ | PROT_WRITE) != 0) {
+        if (!platform::protectMemory(writableStart, end - start,
+                                     platform::MemoryProtect::ReadWrite)) {
             return systemError("unable to make AOT data writable for fixups");
         }
         std::memcpy(mapped, prepared, static_cast<size_t>(segment.virtualSize));
@@ -229,18 +193,16 @@ core::Status ExecutableMemory::applySegmentProtections(
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "no allocation to protect");
     }
-    if (mprotect(address_, allocationSize_, PROT_NONE) != 0) {
+    if (!platform::protectMemory(address_, allocationSize_, platform::MemoryProtect::None)) {
         return systemError("unable to clear guest image protections");
     }
 
-    const long pageSizeValue = sysconf(_SC_PAGESIZE);
-    const size_t pageSize = static_cast<size_t>(pageSizeValue);
+    const size_t pageSize = platform::pageSize();
     for (const auto& segment : info.segments) {
         if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) {
             continue;
         }
-        const int protections = posixProtections(segment.initialProtection);
-        if ((protections & PROT_WRITE) != 0 && (protections & PROT_EXEC) != 0) {
+        if ((segment.initialProtection & 2) != 0 && (segment.initialProtection & 4) != 0) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "guest segment requests writable executable memory: " +
                                            segment.name);
@@ -262,7 +224,9 @@ core::Status ExecutableMemory::applySegmentProtections(
                                        "guest segment protection range overflows");
         }
         auto* segmentAddress = static_cast<uint8_t*>(address_) + start;
-        if ((protections & PROT_EXEC) != 0 && scripted_) {
+        const auto protections = hostProtect(segment.initialProtection);
+        const bool executable = protections == platform::MemoryProtect::ReadExecute;
+        if (executable && scripted_) {
             if (!prepareScriptedRegion(segmentAddress, end - start)) {
                 return core::Status::error(
                     core::StatusCode::InternalError,
@@ -270,11 +234,11 @@ core::Status ExecutableMemory::applySegmentProtections(
             }
             continue;
         }
-        if (mprotect(segmentAddress, end - start, protections) != 0) {
+        if (!platform::protectMemory(segmentAddress, end - start, protections)) {
             return systemError("unable to apply guest segment protections");
         }
-        if ((protections & PROT_EXEC) != 0) {
-            sys_icache_invalidate(segmentAddress, end - start);
+        if (executable) {
+            platform::flushInstructionCache(segmentAddress, end - start);
         }
     }
     return core::Status::ok();
@@ -282,12 +246,17 @@ core::Status ExecutableMemory::applySegmentProtections(
 
 void ExecutableMemory::release() {
     if (address_ != nullptr) {
-        munmap(address_, allocationSize_);
+        if (fileBacked_) {
+            platform::unmapFile(address_, allocationSize_);
+        } else {
+            platform::deallocateAnonymous(address_, allocationSize_);
+        }
     }
     address_ = nullptr;
     imageSize_ = 0;
     allocationSize_ = 0;
     scripted_ = false;
+    fileBacked_ = false;
 }
 
 }  // namespace mosaic::exec

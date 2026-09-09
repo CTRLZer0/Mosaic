@@ -1,4 +1,4 @@
-mosaic_add_module(mosaic_loader DEPS core)
+mosaic_add_module(mosaic_loader DEPS core platform)
 
 if(MOSAIC_BUILD_TESTS)
     add_executable(mosaic_macho_code_discovery_test

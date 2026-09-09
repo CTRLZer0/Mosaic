@@ -53,7 +53,7 @@ public:
     void close() noexcept;
     void remove() noexcept;
 
-    bool valid() const noexcept { return mapping_ != nullptr && fd_ >= 0; }
+    bool valid() const noexcept { return mapping_ != nullptr && fd_ != -1; }
     const std::filesystem::path& path() const noexcept { return path_; }
     uint64_t windowKey() const noexcept { return windowKey_; }
     uint32_t width() const noexcept { return width_; }
@@ -67,7 +67,8 @@ private:
     void moveFrom(SurfaceSlotFile&& other) noexcept;
 
     std::filesystem::path path_;
-    int fd_ = -1;
+    intptr_t fd_ = -1;
+    void* mappingObject_ = nullptr;
     void* mapping_ = nullptr;
     size_t mappedLength_ = 0;
     uint64_t windowKey_ = 0;

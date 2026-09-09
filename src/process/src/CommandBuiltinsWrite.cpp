@@ -333,12 +333,21 @@ std::optional<CommandResult> runWriteBuiltin(const CommandRuntime& runtime,
                 result.stderrText += "mkfifo: " + error + "\n";
                 continue;
             }
+#if defined(_WIN32)
+            // A Win32 named pipe has no durable filesystem node equivalent to
+            // POSIX mkfifo(2). Do not fake one: callers can detect the missing
+            // capability instead of receiving a regular file with wrong semantics.
+            result.exitCode = 1;
+            result.stderrText += "mkfifo: " + argv[index] +
+                ": named FIFO nodes are unavailable on this Windows host\n";
+#else
             errno = 0;
             if (::mkfifo(path->c_str(), 0666) != 0) {
                 result.exitCode = 1;
                 result.stderrText += "mkfifo: " + argv[index] + ": " +
                     std::string(std::strerror(errno)) + "\n";
             }
+#endif
         }
         return result;
     }

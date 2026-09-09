@@ -1,8 +1,10 @@
 #include "PlatformWindowPresenter.h"
 
+#if defined(__APPLE__)
 #include <TargetConditionals.h>
+#endif
 
-#if !TARGET_OS_IOS
+#if !defined(TARGET_OS_IOS) || !TARGET_OS_IOS
 
 namespace mosaic::appkit::detail {
 

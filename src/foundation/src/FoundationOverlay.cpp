@@ -7,6 +7,8 @@
 #include <mosaic/core/Log.h>
 #include <mosaic/objc/RuntimeBridge.h>
 
+#if defined(__APPLE__)
+
 namespace mosaic::foundation {
 namespace {
 
@@ -26,6 +28,7 @@ core::Status contextStatus(MOSAICGuestProcessContextResult result,
 }
 
 }  // namespace
+
 void FoundationOverlay::apply() {
     core::logMessage(core::LogLevel::Info, "foundation",
                      "guest process identity overlay available on native Foundation");
@@ -55,3 +58,25 @@ core::Status FoundationOverlay::setGuestProcessArguments(
 }
 
 }  // namespace mosaic::foundation
+
+#else
+
+namespace mosaic::foundation {
+
+void FoundationOverlay::apply() {}
+
+bool FoundationOverlay::hasOverride(std::string_view) {
+    return false;
+}
+
+core::Status FoundationOverlay::setGuestMainBundle(std::string_view) {
+    return core::Status::ok();
+}
+
+core::Status FoundationOverlay::setGuestProcessArguments(const std::vector<std::string>&) {
+    return core::Status::ok();
+}
+
+}  // namespace mosaic::foundation
+
+#endif

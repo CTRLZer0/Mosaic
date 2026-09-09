@@ -1,0 +1,105 @@
+/*
+ * Mosaic — portable Apple archive unpacker facade.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+#include <mosaic/packaging/archive/AppleArchiveUnpacker.h>
+
+#include "archive/ArchiveInternal.h"
+
+#include <algorithm>
+#include <array>
+#include <fstream>
+
+namespace mosaic::packaging::archive {
+using namespace detail;
+
+namespace {
+
+[[nodiscard]] bool isStoredEncoding(std::string_view encoding) {
+    return encoding.empty() || encoding == "application/octet-stream";
+}
+
+[[nodiscard]] Status makeMemberReader(const std::filesystem::path& archive,
+                                      const XarMember& member,
+                                      std::uint64_t heapOffset,
+                                      std::unique_ptr<SequentialReader>& reader) {
+    if (!isStoredEncoding(member.encoding))
+        return fail(ErrorCode::Unsupported,
+                    "compressed XAR member encoding is not supported by portable core yet: " +
+                    member.encoding);
+    std::uint64_t absoluteOffset = 0;
+    if (!checkedAdd(heapOffset, member.offset, absoluteOffset))
+        return fail(ErrorCode::Bounds, "XAR member offset overflow");
+    auto slice = std::make_unique<FileSliceReader>(archive, absoluteOffset,
+                                                   member.archivedLength);
+    if (!slice->openStatus()) return slice->openStatus();
+    reader = std::move(slice);
+    return Status::ok();
+}
+
+} // namespace
+
+Status AppleArchiveUnpacker::unpackXip(const std::filesystem::path& xip,
+                                       const std::filesystem::path& destination,
+                                       const ExtractOptions& options,
+                                       ExtractReport* report) {
+    XarMember content;
+    std::uint64_t heapOffset = 0;
+    auto status = locateXarMember(xip, "Content", options, content, heapOffset);
+    if (!status) return status;
+
+    std::unique_ptr<SequentialReader> encoded;
+    status = makeMemberReader(xip, content, heapOffset, encoded);
+    if (!status) return status;
+    std::unique_ptr<SequentialReader> decoded;
+    status = makeApplePayloadReader(std::move(encoded), content.archivedLength,
+                                    options, decoded);
+    if (!status) return status;
+    ExtractReport localReport;
+    status = extractCpio(*decoded, destination, options, localReport);
+    if (!status) return status;
+    if (localReport.applicationBundles.empty())
+        return fail(ErrorCode::Corrupt,
+                    "XIP was decoded but contains no macOS application bundle");
+    if (report) *report = std::move(localReport);
+    return Status::ok();
+}
+
+Status AppleArchiveUnpacker::extractXarMember(const std::filesystem::path& xar,
+                                              std::string_view basename,
+                                              const std::filesystem::path& output,
+                                              const ExtractOptions& options) {
+    XarMember member;
+    std::uint64_t heapOffset = 0;
+    auto status = locateXarMember(xar, basename, options, member, heapOffset);
+    if (!status) return status;
+    std::unique_ptr<SequentialReader> reader;
+    status = makeMemberReader(xar, member, heapOffset, reader);
+    if (!status) return status;
+
+    std::error_code error;
+    std::filesystem::create_directories(output.parent_path(), error);
+    if (error) return fail(ErrorCode::Io, "cannot create XAR extraction directory");
+    std::ofstream destination(output, std::ios::binary | std::ios::trunc);
+    if (!destination) return fail(ErrorCode::Io, "cannot create XAR output file");
+    std::array<std::byte, 256 * 1024> buffer{};
+    std::uint64_t copied = 0;
+    for (;;) {
+        std::size_t amount = 0;
+        status = reader->read(buffer, amount);
+        if (!status) return status;
+        if (amount == 0) break;
+        destination.write(reinterpret_cast<const char*>(buffer.data()),
+                          static_cast<std::streamsize>(amount));
+        if (!destination) return fail(ErrorCode::Io, "failed writing XAR output file");
+        copied += amount;
+        if (options.progress) options.progress(copied, member.archivedLength);
+    }
+    destination.close();
+    if (!destination || copied != member.archivedLength)
+        return fail(ErrorCode::Corrupt, "XAR member copy ended at the wrong length");
+    return Status::ok();
+}
+
+} // namespace mosaic::packaging::archive

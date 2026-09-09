@@ -2,12 +2,18 @@ cmake_minimum_required(VERSION 3.28)
 
 project(Mosaic
     VERSION 0.1.0
-    DESCRIPTION "macOS Application Compatibility Runtime for iOS and iPadOS"
-    LANGUAGES C CXX OBJC OBJCXX)
+    DESCRIPTION "macOS Application Compatibility Runtime"
+    LANGUAGES C CXX)
 
 # Device Lab intentionally shares one Swift/CryptoKit protocol implementation
 # between Compatibility Studio and the real iOS host. Swift is enabled only for
 # iOS builds so non-Apple/core builds keep the existing toolchain surface.
+if(APPLE)
+    enable_language(OBJC)
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 20)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     enable_language(Swift)
     set(CMAKE_Swift_LANGUAGE_VERSION 6)
@@ -16,8 +22,6 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_OBJCXX_STANDARD 20)
-set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
@@ -29,6 +33,18 @@ include(MosaicTesting)
 
 option(MOSAIC_BUILD_DBT
     "Build the external MosaicX86-64 translation backend from third_party" OFF)
+if(WIN32 AND (CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64" OR CMAKE_GENERATOR_PLATFORM STREQUAL "x64"))
+    set(_mosaic_arm64_dbt_default ON)
+else()
+    set(_mosaic_arm64_dbt_default OFF)
+endif()
+option(MOSAIC_ENABLE_ARM64_DBT
+    "Execute AArch64 guests through Dynarmic on x86-64 desktop hosts" ${_mosaic_arm64_dbt_default})
+set(MOSAIC_DYNARMIC_SOURCE_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dynarmic" CACHE PATH
+    "Pinned Dynarmic source checkout for AArch64 guest execution")
+set(MOSAIC_DYNARMIC_BOOST_ROOT "" CACHE PATH
+    "Optional Boost headers root used by the Dynarmic subproject")
 option(MOSAIC_BUILD_TESTS "Build test targets" ON)
 option(MOSAIC_BUILD_HOST_TOOLS "Build host-side Mosaic command-line tools" ON)
 option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)
@@ -42,6 +58,11 @@ option(MOSAIC_ENABLE_XEC_METAL
     "Enable MosaicXEC's optional Metal execution target" ${APPLE})
 option(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID
     "Build the experimental external MosaicAndroid runtime" OFF)
+if(WIN32 OR (UNIX AND NOT APPLE))
+    option(MOSAIC_DESKTOP_HOST "Build the SDL3 desktop host for Windows/Linux" ON)
+else()
+    option(MOSAIC_DESKTOP_HOST "Build the SDL3 desktop host for Windows/Linux" OFF)
+endif()
 set(MOSAIC_XEC_SOURCE_DIR "" CACHE PATH
     "Optional MosaicXEC source checkout; empty uses third_party/MosaicXEC when present or find_package(MosaicXEC CONFIG)")
 set(MOSAIC_ANDROID_SOURCE_DIR
@@ -59,6 +80,11 @@ if(MOSAIC_BUILD_TESTS)
     enable_testing()
 endif()
 
+if(MSVC)
+    add_link_options(/GUARD:NO)
+endif()
+
+add_subdirectory(src/platform)
 add_subdirectory(src/core)
 add_subdirectory(src/codegen)
 add_subdirectory(src/loader)
@@ -68,6 +94,7 @@ add_subdirectory(src/foundation)
 add_subdirectory(src/appkit)
 add_subdirectory(src/nib)
 add_subdirectory(src/vfs)
+add_subdirectory(src/packaging)
 add_subdirectory(src/store)
 add_subdirectory(src/process)
 add_subdirectory(src/compatibility)
@@ -78,6 +105,21 @@ add_subdirectory(src/input)
 add_subdirectory(src/windowserver)
 add_subdirectory(src/graphics)
 add_subdirectory(src/media)
+if(MOSAIC_ENABLE_ARM64_DBT)
+    if(NOT EXISTS "${MOSAIC_DYNARMIC_SOURCE_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "Dynarmic source is missing at ${MOSAIC_DYNARMIC_SOURCE_DIR}")
+    endif()
+    if(MOSAIC_DYNARMIC_BOOST_ROOT)
+        set(Boost_INCLUDE_DIR "${MOSAIC_DYNARMIC_BOOST_ROOT}" CACHE PATH "" FORCE)
+    endif()
+    set(DYNARMIC_FRONTENDS "A64" CACHE STRING "" FORCE)
+    set(DYNARMIC_TESTS OFF CACHE BOOL "" FORCE)
+    set(DYNARMIC_USE_BUNDLED_EXTERNALS ON CACHE BOOL "" FORCE)
+    set(DYNARMIC_USE_PRECOMPILED_HEADERS OFF CACHE BOOL "" FORCE)
+    set(DYNARMIC_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${MOSAIC_DYNARMIC_SOURCE_DIR}"
+        "${CMAKE_CURRENT_BINARY_DIR}/third_party/dynarmic" EXCLUDE_FROM_ALL)
+endif()
 add_subdirectory(src/exec)
 if(MOSAIC_ENABLE_XEC)
     add_subdirectory(src/xec)
@@ -128,13 +170,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_subdirectory(apps/mobile-host)
 endif()
 
-if(MOSAIC_BUILD_HOST_TOOLS AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    add_subdirectory(tools/mosaic-run)
-    add_subdirectory(tools/mosaic-aot)
-    add_subdirectory(tools/mosaic-signer-test)
-    add_subdirectory(tools/mosaic-compat)
-    add_subdirectory(tools/mosaic-objc-oracle)
-    add_subdirectory(tools/mosaic-macho-patch)
+if(MOSAIC_DESKTOP_HOST)
+    add_subdirectory(apps/desktop-host)
+endif()
+
+if(MOSAIC_BUILD_HOST_TOOLS)
+    if(WIN32 OR UNIX)
+        add_subdirectory(tools/mosaic-run)
+        add_subdirectory(tools/mosaic-compat)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        add_subdirectory(tools/mosaic-aot)
+        add_subdirectory(tools/mosaic-signer-test)
+        add_subdirectory(tools/mosaic-objc-oracle)
+        add_subdirectory(tools/mosaic-macho-patch)
+    endif()
 endif()
 
 if(MOSAIC_BUILD_EXAMPLES AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")

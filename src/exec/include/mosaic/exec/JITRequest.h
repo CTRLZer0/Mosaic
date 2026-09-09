@@ -1,7 +1,8 @@
 #pragma once
 
 #include <cstdint>
-#include <sys/types.h>
+
+#include <mosaic/platform/Process.h>
 
 namespace mosaic::exec {
 
@@ -9,7 +10,7 @@ inline constexpr uint32_t kMosaicJITProtocolVersion = 1;
 
 struct MosaicJITRequest {
     uint32_t protocolVersion = kMosaicJITProtocolVersion;
-    pid_t targetPID = 0;
+    mosaic::platform::ProcessId targetPID = 0;
     uint64_t requestID = 0;
 };
 

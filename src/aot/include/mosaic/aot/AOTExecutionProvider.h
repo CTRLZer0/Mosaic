@@ -31,7 +31,7 @@ public:
 
     bool isAvailable() override;
     bool prepare() override;
-    bool enableForProcess(pid_t targetPID) override;
+    bool enableForProcess(mosaic::platform::ProcessId targetPID) override;
     exec::JITCapabilities capabilities() override;
     exec::ProviderKind kind() const override { return exec::ProviderKind::AOT; }
     std::string_view name() const override { return "AOT"; }

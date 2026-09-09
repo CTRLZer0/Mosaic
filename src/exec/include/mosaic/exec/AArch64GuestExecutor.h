@@ -1,0 +1,83 @@
+/*
+ * Mosaic — AArch64 guest-call execution contract.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include <mosaic/core/Status.h>
+
+namespace mosaic::exec {
+
+enum class GuestMemoryAccess : uint8_t {
+    Read = 1,
+    Write = 2,
+    Execute = 4,
+};
+
+constexpr GuestMemoryAccess operator|(GuestMemoryAccess left, GuestMemoryAccess right) {
+    return static_cast<GuestMemoryAccess>(static_cast<uint8_t>(left) |
+                                          static_cast<uint8_t>(right));
+}
+constexpr bool hasAccess(GuestMemoryAccess value, GuestMemoryAccess required) {
+    return (static_cast<uint8_t>(value) & static_cast<uint8_t>(required)) != 0;
+}
+
+using AArch64GuestVector = std::array<uint64_t, 2>;
+
+struct AArch64GuestMemoryRegion {
+    uint64_t guestBase = 0;
+    uint8_t* hostBase = nullptr;
+    size_t size = 0;
+    GuestMemoryAccess access = GuestMemoryAccess::Read;
+};
+
+struct AArch64GuestServiceCallFrame {
+    std::array<uint64_t, 8> generalPurpose{};
+    std::array<AArch64GuestVector, 8> vectors{};
+    uint64_t scratch16 = 0;
+    uint64_t linkRegister = 0;
+    uint64_t stackPointer = 0;
+};
+
+class AArch64GuestServiceDispatcher {
+public:
+    virtual ~AArch64GuestServiceDispatcher() = default;
+    virtual core::Status dispatch(
+        uint32_t service,
+        AArch64GuestServiceCallFrame& frame) = 0;
+};
+
+struct AArch64GuestCall {
+    uint64_t entryPoint = 0;
+    uint64_t stackPointer = 0;
+    std::array<uint64_t, 8> arguments{};
+    size_t argumentCount = 0;
+    std::array<AArch64GuestVector, 8> vectorArguments{};
+    size_t vectorArgumentCount = 0;
+    AArch64GuestServiceDispatcher* serviceDispatcher = nullptr;
+};
+
+struct AArch64GuestCallResult {
+    uint64_t x0 = 0;
+    AArch64GuestVector v0{};
+};
+
+class AArch64GuestExecutor {
+public:
+    virtual ~AArch64GuestExecutor() = default;
+    virtual core::Status invoke(
+        const AArch64GuestCall& call,
+        const std::vector<AArch64GuestMemoryRegion>& memory,
+        AArch64GuestCallResult& out) = 0;
+};
+
+std::unique_ptr<AArch64GuestExecutor> makeDynarmicAArch64GuestExecutor();
+bool dynarmicAArch64GuestExecutorAvailable() noexcept;
+
+}  // namespace mosaic::exec

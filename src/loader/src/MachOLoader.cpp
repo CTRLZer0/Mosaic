@@ -664,7 +664,7 @@ core::Status MachOLoader::loadImage(const std::string& path) {
 }
 
 Architecture hostArchitecture() {
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(_M_ARM64)
 #  if defined(__ARM_FEATURE_PAC_DEFAULT)
     return Architecture::Arm64e;
 #  else

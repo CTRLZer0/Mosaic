@@ -5,10 +5,10 @@
  */
 #include <mosaic/exec/GuestStack.h>
 
+#include <mosaic/platform/Memory.h>
+
 #include <cstring>
 #include <limits>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <utility>
 
 namespace mosaic::exec {
@@ -68,33 +68,26 @@ GuestStack& GuestStack::operator=(GuestStack&& other) noexcept {
 
 core::Status GuestStack::allocate(size_t usableBytes, GuestStack& out) {
     if (usableBytes == 0) return invalid("guest stack size must be non-zero");
-    const long rawPageSize = sysconf(_SC_PAGESIZE);
-    if (rawPageSize <= 0) {
+    const size_t pageSize = platform::pageSize();
+    if (pageSize == 0) {
         return core::Status::error(core::StatusCode::InternalError,
                                    "unable to determine host page size");
     }
-    const size_t pageSize = static_cast<size_t>(rawPageSize);
     size_t roundedUsable = 0;
     if (!roundUp(usableBytes, pageSize, roundedUsable) ||
         roundedUsable > std::numeric_limits<size_t>::max() - pageSize * 2U) {
         return invalid("guest stack mapping size overflows");
     }
     const size_t mappingSize = roundedUsable + pageSize * 2U;
-#if defined(MAP_ANON)
-    constexpr int anonymousFlag = MAP_ANON;
-#else
-    constexpr int anonymousFlag = MAP_ANONYMOUS;
-#endif
-    void* mapping = mmap(nullptr, mappingSize, PROT_NONE,
-                         MAP_PRIVATE | anonymousFlag, -1, 0);
-    if (mapping == MAP_FAILED) {
+    void* mapping = platform::allocateAnonymous(mappingSize, platform::MemoryProtect::None);
+    if (mapping == nullptr) {
         return core::Status::error(core::StatusCode::InternalError,
                                    "unable to reserve guarded guest stack");
     }
 
     auto* usableBegin = static_cast<uint8_t*>(mapping) + pageSize;
-    if (mprotect(usableBegin, roundedUsable, PROT_READ | PROT_WRITE) != 0) {
-        munmap(mapping, mappingSize);
+    if (!platform::protectMemory(usableBegin, roundedUsable, platform::MemoryProtect::ReadWrite)) {
+        platform::deallocateAnonymous(mapping, mappingSize);
         return core::Status::error(core::StatusCode::InternalError,
                                    "unable to make guest stack writable");
     }
@@ -114,7 +107,7 @@ void GuestStack::reset() noexcept {
 }
 
 void GuestStack::release() noexcept {
-    if (mapping_ != nullptr) munmap(mapping_, mappingSize_);
+    if (mapping_ != nullptr) platform::deallocateAnonymous(mapping_, mappingSize_);
     mapping_ = nullptr;
     mappingSize_ = 0;
     usableBegin_ = nullptr;

@@ -52,3 +52,8 @@ ios/MosaicAOT/MosaicAOT.xcodeproj/MosaicAOT.xcodeproj/
 
 # Generated locale translation cache (developer-local)
 locales/.translation-cache/
+/.deps
+/.xcode-portable
+/.xcode-xip
+/.xcode-analysis/
+/.xcode-analysis.json

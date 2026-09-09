@@ -8,7 +8,7 @@ class InterpreterProvider final : public ExecutionProvider {
 public:
     bool isAvailable() override;
     bool prepare() override;
-    bool enableForProcess(pid_t targetPID) override;
+    bool enableForProcess(mosaic::platform::ProcessId targetPID) override;
     JITCapabilities capabilities() override;
     ProviderKind kind() const override { return ProviderKind::Interpreter; }
     std::string_view name() const override { return "Interpreter"; }

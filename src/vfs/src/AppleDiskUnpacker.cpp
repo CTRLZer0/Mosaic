@@ -17,8 +17,11 @@
  */
 
 #include <mosaic/vfs/applefs/AppleDiskUnpacker.h>
+#include <mosaic/core/Deflate.h>
 
+#if defined(MOSAIC_HAS_BZIP2)
 #include <bzlib.h>
+#endif
 
 #include <algorithm>
 #include <array>

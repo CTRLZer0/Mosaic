@@ -78,9 +78,12 @@ int main(int argc, char** argv) try {
     require(argc > 0, "test executable path is available");
 
     mosaic::loader::MachOLoader loader;
-    mosaic::loader::ImageInfo image;
     mosaic::loader::ImageInspectionStats inspection;
-    auto status = loader.inspectImage(argv[0], image, inspection);
+    auto status = mosaic::core::Status::ok();
+
+#if defined(__APPLE__)
+    mosaic::loader::ImageInfo image;
+    status = loader.inspectImage(argv[0], image, inspection);
     require(static_cast<bool>(status), status.message);
     require(image.type == mosaic::loader::ImageType::Executable,
             "test executable is recognized as MH_EXECUTE");
@@ -217,6 +220,8 @@ int main(int argc, char** argv) try {
                 "weak dependency metadata references the optional guest library");
     }
 
+#endif
+
     // x86-64 slices must be recognized (not rejected) so callers can report
     // the binary's real architecture, even though the host cannot execute it.
     {
@@ -235,6 +240,25 @@ int main(int argc, char** argv) try {
         require(static_cast<bool>(status), status.message);
         require(x86Image.architecture == mosaic::loader::Architecture::X86_64,
                 "thin x86-64 image is recognized as X86_64");
+    }
+
+    // ARM64e must remain inspectable on hosts that cannot execute PAC code.
+    {
+        std::vector<uint8_t> thinArm64e;
+        appendLittle32(thinArm64e, 0xfeedfacf);
+        appendLittle32(thinArm64e, 0x0100000c);  // CPU_TYPE_ARM64
+        appendLittle32(thinArm64e, 2);           // CPU_SUBTYPE_ARM64E
+        appendLittle32(thinArm64e, 2);           // MH_EXECUTE
+        appendLittle32(thinArm64e, 0);
+        appendLittle32(thinArm64e, 0);
+        appendLittle32(thinArm64e, 0);
+        appendLittle32(thinArm64e, 0);
+        TemporaryFile arm64eFile(thinArm64e);
+        mosaic::loader::ImageInfo arm64eImage;
+        status = loader.inspectImage(arm64eFile.path().string(), arm64eImage);
+        require(static_cast<bool>(status), status.message);
+        require(arm64eImage.architecture == mosaic::loader::Architecture::Arm64e,
+                "thin arm64e image is recognized independently of host ISA");
     }
 
     // A universal binary containing only an x86-64 slice is recognized too.

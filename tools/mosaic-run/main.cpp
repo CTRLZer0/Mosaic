@@ -1,11 +1,11 @@
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <mosaic/aot/AOTExecutionProvider.h>
-#include <mosaic/exec/NativeJITProvider.h>
 #include <mosaic/runtime/ApplicationRuntime.h>
 
 namespace {
@@ -113,7 +113,11 @@ int main(int argc, char** argv) {
     }
 
     if (initializationTrace) {
+#ifdef _WIN32
+        _putenv_s("MOSAIC_INITIALIZATION_TRACE", "1");
+#else
         setenv("MOSAIC_INITIALIZATION_TRACE", "1", 1);
+#endif
     }
 
     std::shared_ptr<mosaic::aot::AOTExecutionProvider> aotProvider;
@@ -129,12 +133,16 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    mosaic::runtime::ApplicationRuntime runtime(
-        aotProvider ? std::static_pointer_cast<mosaic::exec::ExecutionProvider>(aotProvider)
-                    : std::make_shared<mosaic::exec::NativeJITProvider>());
+    std::unique_ptr<mosaic::runtime::ApplicationRuntime> runtime;
+    if (aotProvider) {
+        runtime = std::make_unique<mosaic::runtime::ApplicationRuntime>(
+            std::static_pointer_cast<mosaic::exec::ExecutionProvider>(aotProvider));
+    } else {
+        runtime = std::make_unique<mosaic::runtime::ApplicationRuntime>();
+    }
     if (hostAppKit) {
         constexpr auto kAppKit = "/System/Library/Frameworks/AppKit.framework/AppKit";
-        runtime.addRoute(kAppKit, {kAppKit, true});
+        runtime->addRoute(kAppKit, {kAppKit, true});
     }
     mosaic::runtime::PreparedApplication prepared;
     mosaic::runtime::ExecutionResult execution;
@@ -142,20 +150,20 @@ int main(int argc, char** argv) {
     const std::string_view bundlePath = argv[bundleIndex];
     mosaic::core::Status status;
     if (initializationProbe) {
-        status = runtime.probeInitialization(std::string(bundlePath), execution);
+        status = runtime->probeInitialization(std::string(bundlePath), execution);
     } else if (execute) {
         std::vector<std::string> arguments;
         for (int index = bundleIndex + 1; index < argc; ++index) {
             arguments.emplace_back(argv[index]);
         }
         status = aotImagePath.empty()
-            ? runtime.executeMain(std::string(bundlePath), arguments, execution)
-            : runtime.executeAOTImage(std::string(bundlePath), aotImagePath,
+            ? runtime->executeMain(std::string(bundlePath), arguments, execution)
+            : runtime->executeAOTImage(std::string(bundlePath), aotImagePath,
                                       arguments, execution);
     } else if (prepare) {
-        status = runtime.prepare(std::string(bundlePath), 0, prepared);
+        status = runtime->prepare(std::string(bundlePath), 0, prepared);
     } else {
-        status = runtime.preflight(std::string(bundlePath), preflightPlan);
+        status = runtime->preflight(std::string(bundlePath), preflightPlan);
     }
     if (!status) {
         std::cerr << "mosaic-run: " << status.message << '\n';

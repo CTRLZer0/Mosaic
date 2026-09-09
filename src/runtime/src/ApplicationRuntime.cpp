@@ -1,7 +1,6 @@
 #include <mosaic/runtime/ApplicationRuntime.h>
 
 #include <dlfcn.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -17,17 +16,21 @@
 #include <unordered_map>
 #include <vector>
 
+#include <mosaic/exec/AArch64GuestExecutor.h>
+#include <mosaic/exec/DynarmicExecutionProvider.h>
+#include <mosaic/exec/GuestStack.h>
+#include <mosaic/exec/DarwinBridgeABI.h>
 #include <mosaic/exec/NativeJITProvider.h>
 #include <mosaic/exec/ScriptedRegions.h>
 #include <mosaic/aot/AOTImage.h>
 #include <mosaic/foundation/FoundationOverlay.h>
+#include <mosaic/platform/Environment.h>
+#include <mosaic/platform/Process.h>
 #include <mosaic/runtime/ServiceContractBridge.h>
 #include <mosaic/xpc/GuestIPC.h>
 
 #include "ThreadLocalVariables.h"
 #include "ApplicationRuntimeTrace.h"
-
-extern "C" char** environ;
 
 namespace mosaic::runtime {
 
@@ -173,9 +176,13 @@ core::Status registerGuestUnwindInfo(const loader::MappedImage& image,
             return core::Status::ok();
         }
     }
+#if defined(__APPLE__)
     return core::Status::error(
         core::StatusCode::Unsupported,
         "host libunwind cannot register the guest image's unwind metadata");
+#else
+    return core::Status::ok();
+#endif
 }
 
 void retainExecution(std::vector<std::shared_ptr<exec::ExecutableMemory>> memories,
@@ -191,10 +198,83 @@ std::string frameworkInstallName(std::string_view framework) {
            std::string(framework);
 }
 
-core::Status runInitializers(const loader::MappedImage& image,
-                             std::string_view imageIdentity,
-                             const GuestInitializerContext& context,
-                             size_t& initializerCount) {
+exec::GuestMemoryAccess guestAccessForProtection(int32_t protection) {
+    auto access = static_cast<exec::GuestMemoryAccess>(0);
+    if ((protection & 1) != 0) access = access | exec::GuestMemoryAccess::Read;
+    if ((protection & 2) != 0) access = access | exec::GuestMemoryAccess::Write;
+    if ((protection & 4) != 0) access = access | exec::GuestMemoryAccess::Execute;
+    return access;
+}
+
+core::Status appendImageMemoryRegions(
+    const loader::MappedImage& image,
+    std::vector<exec::AArch64GuestMemoryRegion>& regions) {
+    for (const auto& segment : image.info().segments) {
+        if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) continue;
+        if (segment.virtualSize > std::numeric_limits<size_t>::max()) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "guest segment is too large for the host address space");
+        }
+        const auto runtime = image.runtimeAddressForVMAddress(segment.virtualAddress);
+        if (!runtime.has_value()) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "guest segment has no mapped runtime address");
+        }
+        regions.push_back({*runtime, reinterpret_cast<uint8_t*>(*runtime),
+                           static_cast<size_t>(segment.virtualSize),
+                           guestAccessForProtection(segment.initialProtection)});
+    }
+    return core::Status::ok();
+}
+
+void appendReadOnlyHostRegion(const void* address, size_t size,
+                              std::vector<exec::AArch64GuestMemoryRegion>& regions) {
+    if (address == nullptr || size == 0) return;
+    const auto guestAddress = reinterpret_cast<uint64_t>(address);
+    regions.push_back({guestAddress, reinterpret_cast<uint8_t*>(const_cast<void*>(address)),
+                       size, exec::GuestMemoryAccess::Read});
+}
+
+void appendReadWriteHostRegion(
+    void* address, size_t size,
+    std::vector<exec::AArch64GuestMemoryRegion>& regions) {
+    if (address == nullptr || size == 0) return;
+    const auto guestAddress = reinterpret_cast<uint64_t>(address);
+    regions.push_back({guestAddress, static_cast<uint8_t*>(address), size,
+                       exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write});
+}
+
+void appendMutableCString(
+    char* value, std::vector<exec::AArch64GuestMemoryRegion>& regions) {
+    if (value == nullptr) return;
+    appendReadWriteHostRegion(value, std::strlen(value) + 1U, regions);
+}
+
+core::Status invokeTranslatedGuest(
+    exec::AArch64GuestExecutor& executor, uint64_t entryPoint,
+    const std::array<uint64_t, 8>& arguments, size_t argumentCount,
+    uint64_t stackPointer, const std::vector<exec::AArch64GuestMemoryRegion>& memory,
+    uint64_t& returnValue, exec::AArch64GuestServiceDispatcher* dispatcher = nullptr) {
+    exec::AArch64GuestCall call;
+    call.entryPoint = entryPoint;
+    call.stackPointer = stackPointer;
+    call.arguments = arguments;
+    call.argumentCount = argumentCount;
+    call.serviceDispatcher = dispatcher;
+    exec::AArch64GuestCallResult result;
+    auto status = executor.invoke(call, memory, result);
+    if (!status) return status;
+    returnValue = result.x0;
+    return core::Status::ok();
+}
+
+core::Status runInitializers(
+    const loader::MappedImage& image, std::string_view imageIdentity,
+    const GuestInitializerContext& context,
+    exec::AArch64GuestExecutor* translatedExecutor,
+    const std::vector<exec::AArch64GuestMemoryRegion>* translatedMemory,
+    uint64_t translatedStackPointer, exec::AArch64GuestServiceDispatcher* translatedDispatcher,
+    size_t& initializerCount) {
     initializerCount = 0;
     bool traceEntered = false;
     for (const auto& segment : image.info().segments) {
@@ -240,12 +320,31 @@ core::Status runInitializers(const loader::MappedImage& image,
                     emitInitializationTrace("initializer-enter", imageIdentity);
                     traceEntered = true;
                 }
-                using InitializerFunction = void (*)(
-                    int, const char* const*, const char* const*,
-                    const char* const*, const GuestProgramVariables*);
-                reinterpret_cast<InitializerFunction>(initializerAddress)(
-                    context.argumentCount, context.argumentValues,
-                    context.environment, context.apple, context.variables);
+                if (translatedExecutor != nullptr) {
+                    if (translatedMemory == nullptr) {
+                        return core::Status::error(core::StatusCode::InternalError,
+                                                   "translated initializer has no guest memory map");
+                    }
+                    std::array<uint64_t, 8> args{};
+                    args[0] = static_cast<uint64_t>(context.argumentCount);
+                    args[1] = reinterpret_cast<uint64_t>(context.argumentValues);
+                    args[2] = reinterpret_cast<uint64_t>(context.environment);
+                    args[3] = reinterpret_cast<uint64_t>(context.apple);
+                    args[4] = reinterpret_cast<uint64_t>(context.variables);
+                    uint64_t ignoredReturn = 0;
+                    auto callStatus = invokeTranslatedGuest(
+                        *translatedExecutor, initializerAddress, args, 5,
+                        translatedStackPointer, *translatedMemory, ignoredReturn,
+                        translatedDispatcher);
+                    if (!callStatus) return callStatus;
+                } else {
+                    using InitializerFunction = void (*)(
+                        int, const char* const*, const char* const*,
+                        const char* const*, const GuestProgramVariables*);
+                    reinterpret_cast<InitializerFunction>(initializerAddress)(
+                        context.argumentCount, context.argumentValues,
+                        context.environment, context.apple, context.variables);
+                }
                 ++initializerCount;
             }
         }
@@ -256,8 +355,9 @@ core::Status runInitializers(const loader::MappedImage& image,
     return core::Status::ok();
 }
 
-core::Status registerTerminators(const loader::MappedImage& image,
-                                 size_t& terminatorCount) {
+core::Status registerTerminators(
+    const loader::MappedImage& image,
+    std::vector<uint64_t>* translatedTerminators, size_t& terminatorCount) {
     terminatorCount = 0;
     for (const auto& segment : image.info().segments) {
         for (const auto& section : segment.sections) {
@@ -296,6 +396,11 @@ core::Status registerTerminators(const loader::MappedImage& image,
                     executableSegment == image.info().segments.end()) {
                     return core::Status::error(core::StatusCode::InvalidFormat,
                                                "terminator does not point to guest code");
+                }
+                if (translatedTerminators != nullptr) {
+                    translatedTerminators->push_back(terminatorAddress);
+                    ++terminatorCount;
+                    continue;
                 }
                 using Terminator = void (*)(void*);
                 using CxaAtExit = int (*)(Terminator, void*, void*);
@@ -341,7 +446,11 @@ bool PreparedApplication::isReadyForExecution() const {
 }
 
 ApplicationRuntime::ApplicationRuntime()
+#if MOSAIC_ENABLE_ARM64_DBT && (defined(_M_X64) || defined(__x86_64__))
+    : ApplicationRuntime(std::make_shared<exec::DynarmicExecutionProvider>()) {}
+#else
     : ApplicationRuntime(std::make_shared<exec::NativeJITProvider>()) {}
+#endif
 
 ApplicationRuntime::ApplicationRuntime(
     std::shared_ptr<exec::ExecutionProvider> executionProvider)
@@ -360,22 +469,62 @@ ApplicationRuntime::ApplicationRuntime(
         router_.addRoute(installName, {installName, true});
     }
 
-    const auto bootstrapLookup =
+    exec::TranslatedBridgeABI bootstrapABI;
+    bootstrapABI.callingConvention = exec::TranslatedBridgeCallingConvention::DarwinC;
+    bootstrapABI.result = exec::TranslatedBridgeValueClass::GPR;
+    bootstrapABI.argumentCount = 3;
+    bootstrapABI.arguments[0] = exec::TranslatedBridgeValueClass::GPR;
+    bootstrapABI.arguments[1] = exec::TranslatedBridgeValueClass::GPR;
+    bootstrapABI.arguments[2] = exec::TranslatedBridgeValueClass::GPR;
+    const exec::AArch64TypedHostCallHandler bootstrapHandler = [](auto& frame) {
+        frame.generalPurpose[0] = static_cast<uint64_t>(xpc::mosaic_bootstrap_look_up(
+            static_cast<mach_port_t>(frame.generalPurpose[0]),
+            reinterpret_cast<const char*>(frame.generalPurpose[1]),
+            reinterpret_cast<mach_port_t*>(frame.generalPurpose[2])));
+        return core::Status::ok();
+    };
+    const auto bootstrapAddress =
         reinterpret_cast<uint64_t>(&xpc::mosaic_bootstrap_look_up);
-    registerCompatibilitySymbol("bootstrap_look_up", bootstrapLookup);
-    registerCompatibilitySymbol("_bootstrap_look_up", bootstrapLookup);
+    registerCompatibilityHostCall("bootstrap_look_up", bootstrapABI, bootstrapHandler,
+                                  bootstrapAddress);
+    registerCompatibilityHostCall("_bootstrap_look_up", bootstrapABI, bootstrapHandler,
+                                  bootstrapAddress);
 
-    const auto xpcCreate =
+    exec::TranslatedBridgeABI xpcCreateABI;
+    xpcCreateABI.callingConvention = exec::TranslatedBridgeCallingConvention::DarwinC;
+    xpcCreateABI.result = exec::TranslatedBridgeValueClass::GPR;
+    xpcCreateABI.argumentCount = 2;
+    xpcCreateABI.arguments[0] = exec::TranslatedBridgeValueClass::GPR;
+    xpcCreateABI.arguments[1] = exec::TranslatedBridgeValueClass::GPR;
+    const exec::AArch64TypedHostCallHandler xpcCreateHandler = [](auto& frame) {
+        frame.generalPurpose[0] = reinterpret_cast<uint64_t>(
+            xpc::mosaic_xpc_connection_create(
+                reinterpret_cast<const char*>(frame.generalPurpose[0]),
+                reinterpret_cast<dispatch_queue_t>(frame.generalPurpose[1])));
+        return core::Status::ok();
+    };
+    const auto xpcCreateAddress =
         reinterpret_cast<uint64_t>(&xpc::mosaic_xpc_connection_create);
-    registerCompatibilitySymbol("xpc_connection_create", xpcCreate);
-    registerCompatibilitySymbol("_xpc_connection_create", xpcCreate);
+    registerCompatibilityHostCall("xpc_connection_create", xpcCreateABI, xpcCreateHandler,
+                                  xpcCreateAddress);
+    registerCompatibilityHostCall("_xpc_connection_create", xpcCreateABI, xpcCreateHandler,
+                                  xpcCreateAddress);
 
-    const auto xpcCreateMachService = reinterpret_cast<uint64_t>(
+    exec::TranslatedBridgeABI xpcMachABI = bootstrapABI;
+    const exec::AArch64TypedHostCallHandler xpcMachHandler = [](auto& frame) {
+        frame.generalPurpose[0] = reinterpret_cast<uint64_t>(
+            xpc::mosaic_xpc_connection_create_mach_service(
+                reinterpret_cast<const char*>(frame.generalPurpose[0]),
+                reinterpret_cast<dispatch_queue_t>(frame.generalPurpose[1]),
+                frame.generalPurpose[2]));
+        return core::Status::ok();
+    };
+    const auto xpcMachAddress = reinterpret_cast<uint64_t>(
         &xpc::mosaic_xpc_connection_create_mach_service);
-    registerCompatibilitySymbol("xpc_connection_create_mach_service",
-                                xpcCreateMachService);
-    registerCompatibilitySymbol("_xpc_connection_create_mach_service",
-                                xpcCreateMachService);
+    registerCompatibilityHostCall("xpc_connection_create_mach_service", xpcMachABI,
+                                  xpcMachHandler, xpcMachAddress);
+    registerCompatibilityHostCall("_xpc_connection_create_mach_service", xpcMachABI,
+                                  xpcMachHandler, xpcMachAddress);
 
     if (const char* directory = std::getenv("MOSAIC_SUPPORT_PACK_DIR");
         directory != nullptr && directory[0] != '\0') {
@@ -424,7 +573,12 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                                                  ExecutionResult& out) const {
     emitInitializationTrace("process-start", "@main");
     LaunchPlan plan;
-    auto status = preflightImpl(bundlePath, plan, !invokeMain);
+#if defined(__APPLE__)
+    const bool allowUnverifiedSignatures = !invokeMain;
+#else
+    const bool allowUnverifiedSignatures = true;
+#endif
+    auto status = preflightImpl(bundlePath, plan, allowUnverifiedSignatures);
     if (!status) {
         return status;
     }
@@ -436,7 +590,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                                    "no native execution provider is available");
     }
     if (!executionProvider_->prepare() ||
-        !executionProvider_->enableForProcess(getpid())) {
+        !executionProvider_->enableForProcess(platform::currentProcessId())) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "execution provider could not enable the current process");
     }
@@ -513,9 +667,14 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         guestLoadAddresses.emplace(guestPlan.path, guestMemory->baseAddress());
         guestMemories.push_back(std::move(guestMemory));
     }
+    std::unique_ptr<exec::AArch64HostCallBridge> translatedBridge;
+    if (executionProvider_->kind() == exec::ProviderKind::Arm64DBT) {
+        translatedBridge = std::make_unique<exec::AArch64HostCallBridge>();
+    }
     PreparedApplication prepared;
     status = prepareAtAddresses(bundlePath, executableMemory->baseAddress(),
-                                guestLoadAddresses, prepared, !invokeMain);
+                                guestLoadAddresses, prepared, allowUnverifiedSignatures,
+                                translatedBridge.get());
     if (!status) {
         return status;
     }
@@ -588,12 +747,8 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     argumentPointers.push_back(nullptr);
     initializerArgumentPointers.push_back(nullptr);
     const char** initializerArguments = initializerArgumentPointers.data();
-    std::vector<const char*> initializerEnvironmentPointers;
-    for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) {
-        initializerEnvironmentPointers.push_back(*entry);
-    }
-    initializerEnvironmentPointers.push_back(nullptr);
-    const char** initializerEnvironment = initializerEnvironmentPointers.data();
+    auto environmentEntries = platform::environmentPointers();
+    const char** initializerEnvironment = environmentEntries.data();
     std::string programName =
         std::filesystem::path(prepared.plan.application.executablePath)
             .filename()
@@ -610,6 +765,12 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     const GuestInitializerContext initializerContext{
         initializerArgumentCount, initializerArguments,
         initializerEnvironment, appleValues, &programVariables};
+    std::vector<char*> mainEnvironmentPointers;
+    mainEnvironmentPointers.reserve(environmentEntries.size());
+    for (const char* entry : environmentEntries) {
+        mainEnvironmentPointers.push_back(const_cast<char*>(entry));
+    }
+
     status = foundation::FoundationOverlay::setGuestMainBundle(
         prepared.plan.application.bundlePath);
     if (!status) {
@@ -624,47 +785,162 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                                    "prepared image has no callable entry point");
     }
 
+    std::unique_ptr<exec::AArch64GuestExecutor> translatedExecutor;
+    exec::GuestStack translatedStack;
+    std::vector<exec::AArch64GuestMemoryRegion> translatedMemory;
+    std::vector<uint64_t> translatedTerminators;
+    uint64_t translatedStackPointer = 0;
+    if (executionProvider_->kind() == exec::ProviderKind::Arm64DBT) {
+        translatedExecutor = exec::makeDynarmicAArch64GuestExecutor();
+        if (translatedExecutor == nullptr) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "ARM64 DBT provider has no guest executor");
+        }
+
+        constexpr size_t kDefaultGuestStackBytes = 8U * 1024U * 1024U;
+        constexpr uint64_t kMaximumGuestStackBytes = 64ULL * 1024ULL * 1024ULL;
+        size_t stackBytes = kDefaultGuestStackBytes;
+        if (prepared.image.info().entryPointStackSize.has_value() &&
+            *prepared.image.info().entryPointStackSize > stackBytes) {
+            if (*prepared.image.info().entryPointStackSize > kMaximumGuestStackBytes) {
+                return core::Status::error(core::StatusCode::Unsupported,
+                                           "Mach-O requests an excessively large guest stack");
+            }
+            stackBytes = static_cast<size_t>(*prepared.image.info().entryPointStackSize);
+        }
+        status = exec::GuestStack::allocate(stackBytes, translatedStack);
+        if (!status) return status;
+        status = translatedStack.alignCursor(16U);
+        if (!status) return status;
+        translatedStackPointer = reinterpret_cast<uint64_t>(translatedStack.cursor());
+
+        for (const auto& guest : prepared.guestImages) {
+            status = appendImageMemoryRegions(guest.image, translatedMemory);
+            if (!status) return status;
+        }
+        status = appendImageMemoryRegions(prepared.image, translatedMemory);
+        if (!status) return status;
+        translatedMemory.push_back({
+            reinterpret_cast<uint64_t>(translatedStack.usableBegin()),
+            translatedStack.usableBegin(),
+            static_cast<size_t>(translatedStack.usableEnd() - translatedStack.usableBegin()),
+            exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write});
+        if (translatedBridge != nullptr && !translatedBridge->empty()) {
+            translatedMemory.push_back(translatedBridge->memoryRegion());
+        }
+        for (const auto& [name, data] : compatibilityDataSymbols_) {
+            (void)name;
+            translatedMemory.push_back({
+                data.address,
+                reinterpret_cast<uint8_t*>(data.address),
+                data.size,
+                data.access});
+        }
+
+        appendReadWriteHostRegion(argumentPointers.data(),
+                                  argumentPointers.size() * sizeof(char*), translatedMemory);
+        appendReadWriteHostRegion(initializerArgumentPointers.data(),
+                                  initializerArgumentPointers.size() * sizeof(const char*),
+                                  translatedMemory);
+        appendReadWriteHostRegion(environmentEntries.data(),
+                                  environmentEntries.size() * sizeof(const char*),
+                                  translatedMemory);
+        appendReadWriteHostRegion(mainEnvironmentPointers.data(),
+                                  mainEnvironmentPointers.size() * sizeof(char*),
+                                  translatedMemory);
+        appendReadOnlyHostRegion(appleValues, sizeof(appleValues), translatedMemory);
+        appendReadWriteHostRegion(&initializerArgumentCount,
+                                  sizeof(initializerArgumentCount), translatedMemory);
+        appendReadWriteHostRegion(&initializerArguments,
+                                  sizeof(initializerArguments), translatedMemory);
+        appendReadWriteHostRegion(&initializerEnvironment,
+                                  sizeof(initializerEnvironment), translatedMemory);
+        appendReadWriteHostRegion(&programNamePointer,
+                                  sizeof(programNamePointer), translatedMemory);
+        appendReadWriteHostRegion(&programVariables, sizeof(programVariables), translatedMemory);
+        for (auto& argument : ownedArguments) {
+            appendMutableCString(argument.data(), translatedMemory);
+        }
+        for (const char* entry : environmentEntries) {
+            if (entry != nullptr) {
+                appendMutableCString(const_cast<char*>(entry), translatedMemory);
+            }
+        }
+        appendMutableCString(programName.data(), translatedMemory);
+        appendMutableCString(executableApple.data(), translatedMemory);
+    }
+
     size_t initializerCount = 0;
     size_t terminatorCount = 0;
+    auto* translatedMemoryPointer = translatedExecutor != nullptr ? &translatedMemory : nullptr;
     for (const auto& guest : prepared.guestImages) {
         size_t guestInitializerCount = 0;
-        status = runInitializers(guest.image, guest.plan.path, initializerContext,
-                                 guestInitializerCount);
-        if (!status) {
-            return status;
-        }
+        status = runInitializers(
+            guest.image, guest.plan.path, initializerContext, translatedExecutor.get(),
+            translatedMemoryPointer, translatedStackPointer, translatedBridge.get(),
+            guestInitializerCount);
+        if (!status) return status;
         initializerCount += guestInitializerCount;
         size_t guestTerminatorCount = 0;
-        status = registerTerminators(guest.image, guestTerminatorCount);
-        if (!status) {
-            return status;
-        }
+        status = registerTerminators(
+            guest.image, translatedExecutor != nullptr ? &translatedTerminators : nullptr,
+            guestTerminatorCount);
+        if (!status) return status;
         terminatorCount += guestTerminatorCount;
     }
     size_t mainInitializerCount = 0;
-    status = runInitializers(prepared.image, "@main", initializerContext,
-                             mainInitializerCount);
-    if (!status) {
-        return status;
-    }
+    status = runInitializers(
+        prepared.image, "@main", initializerContext, translatedExecutor.get(),
+        translatedMemoryPointer, translatedStackPointer, translatedBridge.get(),
+        mainInitializerCount);
+    if (!status) return status;
     initializerCount += mainInitializerCount;
     size_t mainTerminatorCount = 0;
-    status = registerTerminators(prepared.image, mainTerminatorCount);
-    if (!status) {
-        return status;
-    }
+    status = registerTerminators(
+        prepared.image, translatedExecutor != nullptr ? &translatedTerminators : nullptr,
+        mainTerminatorCount);
+    if (!status) return status;
     terminatorCount += mainTerminatorCount;
 
     int exitCode = 0;
     if (invokeMain) {
-        using MainFunction = int (*)(int, char**, char**, const char* const*);
-        const auto mainFunction =
-            reinterpret_cast<MainFunction>(*prepared.image.entryPointAddress());
         emitInitializationTrace("guest-main", "@main");
-        exitCode = mainFunction(
-            static_cast<int>(ownedArguments.size()), argumentPointers.data(),
-            environ, appleValues);
+        if (translatedExecutor != nullptr) {
+            std::array<uint64_t, 8> mainArguments{};
+            mainArguments[0] = static_cast<uint64_t>(ownedArguments.size());
+            mainArguments[1] = reinterpret_cast<uint64_t>(argumentPointers.data());
+            mainArguments[2] = reinterpret_cast<uint64_t>(mainEnvironmentPointers.data());
+            mainArguments[3] = reinterpret_cast<uint64_t>(appleValues);
+            uint64_t returnValue = 0;
+            status = invokeTranslatedGuest(
+                *translatedExecutor, *prepared.image.entryPointAddress(), mainArguments, 4,
+                translatedStackPointer, translatedMemory, returnValue,
+                translatedBridge.get());
+            if (!status) return status;
+            exitCode = static_cast<int>(static_cast<int32_t>(
+                static_cast<uint32_t>(returnValue)));
+        } else {
+            using MainFunction = int (*)(int, char**, char**, const char* const*);
+            const auto mainFunction =
+                reinterpret_cast<MainFunction>(*prepared.image.entryPointAddress());
+            exitCode = mainFunction(
+                static_cast<int>(ownedArguments.size()), argumentPointers.data(),
+                mainEnvironmentPointers.data(), appleValues);
+        }
         emitInitializationTrace("main-return", "@main");
+
+        if (translatedExecutor != nullptr) {
+            for (auto it = translatedTerminators.rbegin();
+                 it != translatedTerminators.rend(); ++it) {
+                std::array<uint64_t, 8> terminatorArguments{};
+                uint64_t ignored = 0;
+                status = invokeTranslatedGuest(
+                    *translatedExecutor, *it, terminatorArguments, 1,
+                    translatedStackPointer, translatedMemory, ignored,
+                    translatedBridge.get());
+                if (!status) return status;
+            }
+        }
     } else {
         emitInitializationTrace("probe-complete", "@main");
     }
@@ -709,6 +985,35 @@ void ApplicationRuntime::addRoute(const std::string& installName, routing::Route
 void ApplicationRuntime::registerCompatibilitySymbol(std::string_view symbolName,
                                                      uint64_t address) {
     compatibilitySymbols_[std::string(symbolName)] = address;
+}
+
+void ApplicationRuntime::registerCompatibilityDataSymbol(
+    std::string_view symbolName, uint64_t address, size_t size,
+    exec::GuestMemoryAccess access) {
+    if (symbolName.empty() || address == 0 || size == 0) return;
+    compatibilityDataSymbols_[std::string(symbolName)] =
+        CompatibilityDataSymbol{address, size, access};
+}
+
+void ApplicationRuntime::registerCompatibilityHostCall(
+    std::string_view symbolName, exec::AArch64HostCallHandler handler) {
+    if (symbolName.empty() || !handler) return;
+    CompatibilityHostCall call;
+    call.abi = exec::darwinBridgeABIForSymbol(symbolName);
+    call.legacyGprOnly = true;
+    call.handler = [handler = std::move(handler)](
+                       exec::AArch64GuestServiceCallFrame& frame) mutable {
+        return handler(frame.generalPurpose);
+    };
+    compatibilityHostCalls_[std::string(symbolName)] = std::move(call);
+}
+
+void ApplicationRuntime::registerCompatibilityHostCall(
+    std::string_view symbolName, const exec::TranslatedBridgeABI& abi,
+    exec::AArch64TypedHostCallHandler handler, uint64_t nativeAddress) {
+    if (symbolName.empty() || !handler || !exec::validTranslatedBridgeABI(abi)) return;
+    compatibilityHostCalls_[std::string(symbolName)] =
+        CompatibilityHostCall{abi, std::move(handler), nativeAddress, false};
 }
 
 }  // namespace mosaic::runtime

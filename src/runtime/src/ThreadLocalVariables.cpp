@@ -1,6 +1,8 @@
 #include "ThreadLocalVariables.h"
 
+#if defined(__aarch64__)
 #include <pthread.h>
+#endif
 
 #include <algorithm>
 #include <cstddef>
@@ -20,6 +22,7 @@ constexpr uint32_t kThreadLocalRegular = 0x11;
 constexpr uint32_t kThreadLocalZeroFill = 0x12;
 constexpr uint32_t kThreadLocalVariables = 0x13;
 
+#if defined(__aarch64__)
 struct ThreadLocalKey {
     pthread_key_t value{};
     bool initialized = false;
@@ -30,6 +33,7 @@ struct ThreadLocalKey {
         }
     }
 };
+#endif
 
 struct ThreadLocalThunkV2 {
     uint64_t function = 0;
@@ -66,8 +70,8 @@ core::Status prepareThreadLocalVariables(loader::MappedImage& image,
     }
 #if !defined(__aarch64__)
     return core::Status::error(core::StatusCode::Unsupported,
-                               "thread-local guest descriptors require the ARM64 dyld thunk ABI");
-#endif
+                               "thread-local guest descriptors require a translated TLV runtime");
+#else
     if (templateSections.empty()) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "thread-local descriptors have no storage template");
@@ -177,6 +181,7 @@ core::Status prepareThreadLocalVariables(loader::MappedImage& image,
     retainedRuntimeObjects.push_back(std::move(key));
     prepared = true;
     return core::Status::ok();
+#endif
 }
 
 } // namespace mosaic::runtime::detail

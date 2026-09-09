@@ -180,7 +180,13 @@ std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime,
         }
         if (argv.size() != 1) return failure(kUsageError, "date: unsupported format");
         std::tm local{};
+#if defined(_WIN32)
+        if (localtime_s(&local, &value) != 0) {
+            return failure(kIoError, "date: local time conversion failed");
+        }
+#else
         localtime_r(&value, &local);
+#endif
         std::ostringstream stream;
         stream << std::put_time(&local, "%a %b %d %H:%M:%S %Z %Y") << '\n';
         result.stdoutText = stream.str();

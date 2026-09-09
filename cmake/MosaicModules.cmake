@@ -28,8 +28,12 @@ function(mosaic_add_module target)
     cmake_parse_arguments(ARG "" "" "DEPS" ${ARGN})
 
     file(GLOB_RECURSE _mosaic_sources CONFIGURE_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.mm")
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
+    if(APPLE)
+        file(GLOB_RECURSE _mosaic_objc_sources CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/*.mm")
+        list(APPEND _mosaic_sources ${_mosaic_objc_sources})
+    endif()
 
     add_library(${target} STATIC ${_mosaic_sources})
 
@@ -46,4 +50,13 @@ function(mosaic_add_module target)
     endforeach()
 
     mosaic_enable_warnings(${target})
+endfunction()
+
+function(mosaic_exclude_module_sources target)
+    cmake_parse_arguments(ARG "" "" "REGEX" ${ARGN})
+    get_target_property(_mosaic_sources ${target} SOURCES)
+    foreach(_pattern IN LISTS ARG_REGEX)
+        list(FILTER _mosaic_sources EXCLUDE REGEX "${_pattern}")
+    endforeach()
+    set_property(TARGET ${target} PROPERTY SOURCES "${_mosaic_sources}")
 endfunction()

@@ -1,4 +1,4 @@
-mosaic_add_module(mosaic_core)
+mosaic_add_module(mosaic_core DEPS platform)
 
 if(MOSAIC_BUILD_TESTS)
     foreach(contract IN ITEMS guest_window_protocol surface_slot_file)

@@ -7,7 +7,11 @@
 #include <string_view>
 #include <vector>
 
+#if defined(__APPLE__)
 #include <objc/runtime.h>
+#else
+using SEL = void*;
+#endif
 
 #include <mosaic/core/Status.h>
 #include <mosaic/loader/MappedImage.h>
@@ -26,19 +30,21 @@ inline constexpr size_t kClassRONameOffset = 24;
 inline constexpr size_t kClassROMethodsOffset = 32;
 inline constexpr size_t kClassROIvarsOffset = 48;
 
-struct ClassDescriptor {
-    uint64_t address = 0;
-    uint64_t superclass = 0;
-    std::string name;
-    size_t methodCount = 0;
-    size_t ivarCount = 0;
-    uint64_t loadImplementation = 0;
-};
-
 struct MethodDescriptor {
     SEL selector = nullptr;
     std::string types;
     uint64_t implementation = 0;
+};
+
+struct ClassDescriptor {
+    uint64_t address = 0;
+    uint64_t superclass = 0;
+    std::string name;
+    std::vector<MethodDescriptor> instanceMethods;
+    std::vector<MethodDescriptor> classMethods;
+    size_t methodCount = 0;
+    size_t ivarCount = 0;
+    uint64_t loadImplementation = 0;
 };
 
 struct CategoryDescriptor {
@@ -49,6 +55,9 @@ struct CategoryDescriptor {
     std::vector<MethodDescriptor> classMethods;
     uint64_t protocolList = 0;
 };
+
+SEL registerSelectorName(std::string_view name);
+const char* selectorName(SEL selector);
 
 struct ProtocolDescriptor {
     uint64_t address = 0;

@@ -24,6 +24,21 @@ using detail::initializationTraceEnabled;
     std::abort();
 }
 
+bool legacyGprHandlerSupports(const exec::TranslatedBridgeABI& abi) {
+    if (abi.callingConvention == exec::TranslatedBridgeCallingConvention::Unspecified) {
+        return true;
+    }
+    if (abi.runtimeSignature ||
+        (abi.result != exec::TranslatedBridgeValueClass::GPR &&
+         abi.result != exec::TranslatedBridgeValueClass::Void)) {
+        return false;
+    }
+    for (size_t index = 0; index < abi.argumentCount; ++index) {
+        if (abi.arguments[index] != exec::TranslatedBridgeValueClass::GPR) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 core::Status ApplicationRuntime::prepare(const std::string& bundlePath, uint64_t loadAddress,
@@ -34,7 +49,8 @@ core::Status ApplicationRuntime::prepare(const std::string& bundlePath, uint64_t
 core::Status ApplicationRuntime::prepareAtAddresses(
     const std::string& bundlePath, uint64_t loadAddress,
     const std::unordered_map<std::string, uint64_t>& guestLoadAddresses,
-    PreparedApplication& out, bool allowUnverifiedSignatures) const {
+    PreparedApplication& out, bool allowUnverifiedSignatures,
+    exec::AArch64HostCallBridge* translatedBridge) const {
     PreparedApplication prepared;
     auto status = preflightImpl(bundlePath, prepared.plan, allowUnverifiedSignatures);
     if (!status) {
@@ -171,20 +187,81 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     }
 
     std::set<std::string> tracedProviders;
+    std::optional<core::Status> bridgeFailure;
     const auto resolverFor =
-        [this, &libraries, &guestExports, &tracedProviders](
+        [this, &libraries, &guestExports, &tracedProviders,
+         translatedBridge, &bridgeFailure](
             const std::vector<DependencyPlan>& dependencies) {
         return loader::SymbolResolver(
             [this, &libraries, &guestExports, &tracedProviders,
+             translatedBridge, &bridgeFailure,
              &dependencies](const loader::ImportedSymbol& imported)
                 -> std::optional<uint64_t> {
-                if (imported.name == "dyld_stub_binder" ||
-                    imported.name == "_dyld_stub_binder") {
-                    return reinterpret_cast<uint64_t>(&legacyDyldStubBinderSentinel);
-                }
-                if (const auto registered = compatibilitySymbols_.find(imported.name);
-                    registered != compatibilitySymbols_.end()) {
-                    return registered->second;
+                if (translatedBridge != nullptr) {
+                    if (imported.name == "dyld_stub_binder" ||
+                        imported.name == "_dyld_stub_binder") {
+                        uint64_t guestAddress = 0;
+                        const auto bridgeStatus = translatedBridge->bind(
+                            imported.name,
+                            [](auto&) {
+                                return core::Status::error(
+                                    core::StatusCode::Unsupported,
+                                    "legacy dyld stub binder executed under ARM64 DBT");
+                            },
+                            guestAddress);
+                        if (!bridgeStatus) bridgeFailure = bridgeStatus;
+                        return bridgeStatus ? std::optional<uint64_t>(guestAddress)
+                                            : std::nullopt;
+                    }
+                    if (const auto hostCall = compatibilityHostCalls_.find(imported.name);
+                        hostCall != compatibilityHostCalls_.end()) {
+                        if (hostCall->second.legacyGprOnly &&
+                            !legacyGprHandlerSupports(hostCall->second.abi)) {
+                            bridgeFailure = core::Status::error(
+                                core::StatusCode::Unsupported,
+                                "translated host symbol requires a typed ABI adapter: " +
+                                    imported.name);
+                            return std::nullopt;
+                        }
+                        uint64_t guestAddress = 0;
+                        const auto bridgeStatus = translatedBridge->bind(
+                            imported.name, hostCall->second.abi,
+                            hostCall->second.handler, guestAddress);
+                        if (!bridgeStatus) bridgeFailure = bridgeStatus;
+                        return bridgeStatus ? std::optional<uint64_t>(guestAddress)
+                                            : std::nullopt;
+                    }
+                    if (const auto data = compatibilityDataSymbols_.find(imported.name);
+                        data != compatibilityDataSymbols_.end()) {
+                        return data->second.address;
+                    }
+                    if (compatibilitySymbols_.contains(imported.name)) {
+                        if (!imported.weakImport) {
+                            bridgeFailure = core::Status::error(
+                                core::StatusCode::Unsupported,
+                                "translated host symbol is untyped; register it as data or a host call: " +
+                                    imported.name);
+                        }
+                        return std::nullopt;
+                    }
+                } else {
+                    if (imported.name == "dyld_stub_binder" ||
+                        imported.name == "_dyld_stub_binder") {
+                        return reinterpret_cast<uint64_t>(&legacyDyldStubBinderSentinel);
+                    }
+                    if (const auto hostCall = compatibilityHostCalls_.find(imported.name);
+                        hostCall != compatibilityHostCalls_.end() &&
+                        hostCall->second.nativeAddress != 0) {
+                        return hostCall->second.nativeAddress;
+                    }
+                    if (const auto data = compatibilityDataSymbols_.find(imported.name);
+                        data != compatibilityDataSymbols_.end()) {
+                        return data->second.address;
+                    }
+                    if (const auto registered = compatibilitySymbols_.find(imported.name);
+                        registered != compatibilitySymbols_.end()) {
+                        return registered->second;
+                    }
                 }
 
                 void* handle = RTLD_DEFAULT;
@@ -215,6 +292,17 @@ core::Status ApplicationRuntime::prepareAtAddresses(
                         return symbol == image->second.end()
                                    ? std::nullopt
                                    : std::optional<uint64_t>(symbol->second);
+                    }
+                    if (translatedBridge != nullptr &&
+                        (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward)) {
+                        if (!imported.weakImport) {
+                            bridgeFailure = core::Status::error(
+                                core::StatusCode::Unsupported,
+                                "ARM64 DBT host/compatibility import requires a typed bridge: " +
+                                    imported.name);
+                        }
+                        return std::nullopt;
                     }
                     if (dependency.disposition ==
                         DependencyDisposition::CompatibilityLayer) {
@@ -268,6 +356,15 @@ core::Status ApplicationRuntime::prepareAtAddresses(
                             return symbol->second;
                         }
                     }
+                    if (translatedBridge != nullptr) {
+                        if (!imported.weakImport) {
+                            bridgeFailure = core::Status::error(
+                                core::StatusCode::Unsupported,
+                                "ARM64 DBT flat host import requires a typed bridge: " +
+                                    imported.name);
+                        }
+                        return std::nullopt;
+                    }
                     if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
                         appKitSymbol.has_value()) {
                         return appKitSymbol;
@@ -308,6 +405,7 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         const auto resolver = resolverFor(guest.plan.dependencies);
         status = applyFixups(guest.plan.path, guest.image, resolver, guest.fixups);
         if (!status) {
+            if (bridgeFailure.has_value()) return *bridgeFailure;
             return status;
         }
         bool threadLocalsPrepared = false;
@@ -326,6 +424,7 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     status = applyFixups(prepared.plan.application.executablePath, prepared.image,
                          mainResolver, prepared.fixups);
     if (!status) {
+        if (bridgeFailure.has_value()) return *bridgeFailure;
         return status;
     }
     bool mainThreadLocalsPrepared = false;

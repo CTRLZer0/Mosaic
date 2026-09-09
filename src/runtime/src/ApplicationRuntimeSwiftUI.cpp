@@ -167,7 +167,16 @@ core::Status ApplicationRuntime::configureSwiftUISemantics(
 
 std::optional<uint64_t> ApplicationRuntime::compatibilitySymbolAddressFor(
     std::string_view symbolName) const {
-    const auto found = compatibilitySymbols_.find(std::string(symbolName));
+    const std::string key(symbolName);
+    if (const auto hostCall = compatibilityHostCalls_.find(key);
+        hostCall != compatibilityHostCalls_.end() && hostCall->second.nativeAddress != 0) {
+        return hostCall->second.nativeAddress;
+    }
+    if (const auto data = compatibilityDataSymbols_.find(key);
+        data != compatibilityDataSymbols_.end()) {
+        return data->second.address;
+    }
+    const auto found = compatibilitySymbols_.find(key);
     return found == compatibilitySymbols_.end()
         ? std::nullopt : std::optional<uint64_t>(found->second);
 }

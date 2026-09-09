@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 #include <mosaic/loader/MachODependencyGraph.h>
+#include <mosaic/platform/Path.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -19,9 +20,11 @@ constexpr size_t kMaximumDependencyEdges = 65536;
 
 std::filesystem::path canonicalExisting(const std::filesystem::path& path) {
     std::error_code error;
-    if (!std::filesystem::exists(path, error) || error) return {};
-    auto canonical = std::filesystem::weakly_canonical(path, error);
-    return error ? path.lexically_normal() : canonical;
+    const auto hostPath = mosaic::platform::hostFilesystemPath(path);
+    if (!std::filesystem::exists(hostPath, error) || error) return {};
+    auto canonical = std::filesystem::weakly_canonical(hostPath, error);
+    if (error) return hostPath.lexically_normal();
+    return mosaic::platform::hostFilesystemPath(canonical);
 }
 
 bool hasPrefix(const std::string& value, const char* prefix) {

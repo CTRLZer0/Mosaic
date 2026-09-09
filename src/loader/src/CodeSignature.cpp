@@ -1,6 +1,6 @@
 #include <mosaic/loader/CodeSignature.h>
 
-#include <CommonCrypto/CommonDigest.h>
+#include <mosaic/platform/Crypto.h>
 
 #include <algorithm>
 #include <array>
@@ -76,12 +76,6 @@ std::string nullTerminatedString(std::span<const uint8_t> blob, uint32_t offset)
     return end == nullptr ? std::string() : std::string(begin, end);
 }
 
-std::array<uint8_t, CC_SHA256_DIGEST_LENGTH> sha256(std::span<const uint8_t> bytes) {
-    std::array<uint8_t, CC_SHA256_DIGEST_LENGTH> digest{};
-    CC_SHA256(bytes.data(), static_cast<CC_LONG>(bytes.size()), digest.data());
-    return digest;
-}
-
 std::string hexadecimal(std::span<const uint8_t> bytes) {
     std::ostringstream stream;
     stream << std::hex << std::setfill('0');
@@ -150,7 +144,7 @@ core::Status parseCodeDirectory(std::span<const uint8_t> fileSlice,
                                    "CodeDirectory uses an unsupported hash algorithm");
     }
     const uint8_t expectedHashSize =
-        directory.hashType == kSHA256 ? CC_SHA256_DIGEST_LENGTH : 20;
+        directory.hashType == kSHA256 ? 32 : 20;
     if (directory.hashSize != expectedHashSize) {
         return invalid("CodeDirectory hash size does not match SHA-256 hash type");
     }
@@ -178,7 +172,7 @@ core::Status parseCodeDirectory(std::span<const uint8_t> fileSlice,
         const uint64_t pageOffset = static_cast<uint64_t>(slot) * effectivePageSize;
         const uint64_t pageLength =
             std::min<uint64_t>(effectivePageSize, directory.codeLimit - pageOffset);
-        const auto digest = sha256(fileSlice.subspan(pageOffset, pageLength));
+        const auto digest = mosaic::platform::sha256(fileSlice.subspan(pageOffset, pageLength));
         const auto expected = blob.subspan(hashOffset + static_cast<uint64_t>(slot) *
                                                             directory.hashSize,
                                            directory.hashSize);
@@ -189,7 +183,7 @@ core::Status parseCodeDirectory(std::span<const uint8_t> fileSlice,
         }
     }
 
-    const auto directoryDigest = sha256(blob);
+    const auto directoryDigest = mosaic::platform::sha256(blob);
     directory.cdHash = hexadecimal(std::span(directoryDigest).first(20));
     directory.codeSlotsValid = true;
     out = std::move(directory);

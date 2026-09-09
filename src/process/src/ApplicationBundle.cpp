@@ -1,12 +1,18 @@
 #include <mosaic/process/ApplicationBundle.h>
 
+#include <mosaic/core/PropertyList.h>
+
+#if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
+#endif
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -14,6 +20,7 @@ namespace mosaic::process {
 
 namespace {
 
+#if defined(__APPLE__)
 template <typename T>
 struct CFReleaser {
     void operator()(T value) const {
@@ -42,6 +49,7 @@ std::string stringValue(CFDictionaryRef dictionary, CFStringRef key) {
     }
     return buffer.data();
 }
+#endif
 
 core::Status readFile(const std::filesystem::path& path, std::vector<uint8_t>& bytes) {
     std::ifstream stream(path, std::ios::binary | std::ios::ate);
@@ -74,6 +82,71 @@ bool isWithin(const std::filesystem::path& parent, const std::filesystem::path& 
     return parentEnd == parent.end();
 }
 
+std::string xmlPlistString(std::string_view plist, std::string_view key) {
+    const std::string needle = "<key>" + std::string(key) + "</key>";
+    const auto keyOffset = plist.find(needle);
+    if (keyOffset == std::string_view::npos) return {};
+    const auto afterKey = plist.substr(keyOffset + needle.size());
+    const auto stringTag = afterKey.find("<string>");
+    if (stringTag == std::string_view::npos) return {};
+    const auto valueStart = afterKey.substr(stringTag + 8);
+    const auto valueEnd = valueStart.find("</string>");
+    if (valueEnd == std::string_view::npos) return {};
+    return std::string(valueStart.substr(0, valueEnd));
+}
+
+core::Status parseInfoPlist(const std::vector<uint8_t>& bytes, ApplicationInfo& parsed) {
+    if (bytes.size() >= 8 &&
+        std::string_view(reinterpret_cast<const char*>(bytes.data()), 8) == "bplist00") {
+        core::PropertyListValue root;
+        auto status = core::parseBinaryPropertyList(bytes, root);
+        if (!status) return status;
+        const auto* dictionary = root.dictionary();
+        if (!dictionary) return invalid("Info.plist is not a property-list dictionary");
+        parsed.bundleIdentifier = core::propertyListString(*dictionary, "CFBundleIdentifier");
+        parsed.executableName = core::propertyListString(*dictionary, "CFBundleExecutable");
+        parsed.displayName = core::propertyListString(*dictionary, "CFBundleDisplayName");
+        if (parsed.displayName.empty())
+            parsed.displayName = core::propertyListString(*dictionary, "CFBundleName");
+        parsed.version = core::propertyListString(*dictionary, "CFBundleShortVersionString");
+        return core::Status::ok();
+    }
+    const std::string_view plist(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+
+#if defined(__APPLE__)
+    CFPointer<CFDataRef> data(CFDataCreate(kCFAllocatorDefault, bytes.data(),
+                                           static_cast<CFIndex>(bytes.size())));
+    if (!data) {
+        return invalid("unable to allocate property list data");
+    }
+    CFErrorRef propertyListError = nullptr;
+    CFPointer<CFPropertyListRef> propertyList(CFPropertyListCreateWithData(
+        kCFAllocatorDefault, data.get(), kCFPropertyListImmutable, nullptr, &propertyListError));
+    CFPointer<CFErrorRef> retainedError(propertyListError);
+    if (!propertyList || CFGetTypeID(propertyList.get()) != CFDictionaryGetTypeID()) {
+        return invalid("Info.plist is not a valid property list dictionary");
+    }
+    const auto dictionary = static_cast<CFDictionaryRef>(propertyList.get());
+    parsed.bundleIdentifier = stringValue(dictionary, CFSTR("CFBundleIdentifier"));
+    parsed.executableName = stringValue(dictionary, CFSTR("CFBundleExecutable"));
+    parsed.displayName = stringValue(dictionary, CFSTR("CFBundleDisplayName"));
+    if (parsed.displayName.empty()) {
+        parsed.displayName = stringValue(dictionary, CFSTR("CFBundleName"));
+    }
+    parsed.version = stringValue(dictionary, CFSTR("CFBundleShortVersionString"));
+#else
+    parsed.bundleIdentifier = xmlPlistString(plist, "CFBundleIdentifier");
+    parsed.executableName = xmlPlistString(plist, "CFBundleExecutable");
+    parsed.displayName = xmlPlistString(plist, "CFBundleDisplayName");
+    if (parsed.displayName.empty()) {
+        parsed.displayName = xmlPlistString(plist, "CFBundleName");
+    }
+    parsed.version = xmlPlistString(plist, "CFBundleShortVersionString");
+#endif
+    (void)plist;
+    return core::Status::ok();
+}
+
 }  // namespace
 
 core::Status ApplicationBundle::inspect(const std::string& bundlePath, ApplicationInfo& out) const {
@@ -100,32 +173,17 @@ core::Status ApplicationBundle::inspect(const std::string& bundlePath, Applicati
     if (!status) {
         return status;
     }
-    CFPointer<CFDataRef> data(CFDataCreate(kCFAllocatorDefault, bytes.data(), bytes.size()));
-    if (!data) {
-        return invalid("unable to allocate property list data");
-    }
-    CFErrorRef propertyListError = nullptr;
-    CFPointer<CFPropertyListRef> propertyList(CFPropertyListCreateWithData(
-        kCFAllocatorDefault, data.get(), kCFPropertyListImmutable, nullptr, &propertyListError));
-    CFPointer<CFErrorRef> retainedError(propertyListError);
-    if (!propertyList || CFGetTypeID(propertyList.get()) != CFDictionaryGetTypeID()) {
-        return invalid("Info.plist is not a valid property list dictionary");
-    }
-    const auto dictionary = static_cast<CFDictionaryRef>(propertyList.get());
 
     ApplicationInfo parsed;
     parsed.bundlePath = std::filesystem::absolute(bundle).lexically_normal().string();
     parsed.infoPlistPath = std::filesystem::absolute(infoPlist).lexically_normal().string();
-    parsed.bundleIdentifier = stringValue(dictionary, CFSTR("CFBundleIdentifier"));
-    parsed.executableName = stringValue(dictionary, CFSTR("CFBundleExecutable"));
-    parsed.displayName = stringValue(dictionary, CFSTR("CFBundleDisplayName"));
-    if (parsed.displayName.empty()) {
-        parsed.displayName = stringValue(dictionary, CFSTR("CFBundleName"));
+    status = parseInfoPlist(bytes, parsed);
+    if (!status) {
+        return status;
     }
     if (parsed.displayName.empty()) {
         parsed.displayName = bundle.stem().string();
     }
-    parsed.version = stringValue(dictionary, CFSTR("CFBundleShortVersionString"));
 
     if (parsed.bundleIdentifier.empty()) {
         return invalid("Info.plist is missing CFBundleIdentifier");

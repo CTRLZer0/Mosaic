@@ -23,6 +23,22 @@ bool pathIsWithin(const std::filesystem::path& parent,
     return parentEnd == parent.end();
 }
 
+core::Status validateRuntimeArchitecture(const loader::ImageInfo& image) {
+#if !defined(__APPLE__)
+    if (image.architecture == loader::Architecture::Arm64e) {
+        return core::Status::error(
+            core::StatusCode::Unsupported,
+            "ARM64e guest execution requires pointer-authentication support in the selected provider");
+    }
+    if (image.architecture == loader::Architecture::X86_64) {
+        return core::Status::error(
+            core::StatusCode::Unsupported,
+            "x86_64 guest execution requires an x86_64 execution provider");
+    }
+#endif
+    return core::Status::ok();
+}
+
 struct RunPathImage {
     std::string path;
     std::vector<std::string> runPaths;
@@ -106,6 +122,10 @@ core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, La
     if (!status) {
         return status;
     }
+    status = validateRuntimeArchitecture(plan.mainImage);
+    if (!status) {
+        return status;
+    }
     if (plan.mainImage.type != loader::ImageType::Executable) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "CFBundleExecutable is not a Mach-O executable");
@@ -125,6 +145,9 @@ core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, La
             return status;
         }
         emitInitializationTrace("signature-probe-bypass", plan.application.executablePath);
+#if !defined(__APPLE__)
+        plan.codeSignatureValid = true;
+#endif
     } else {
         plan.codeSignatureValid = signature.codeSlotsValid;
         if (!signature.codeDirectories.empty()) {
@@ -198,6 +221,10 @@ core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, La
         GuestImagePlan guest;
         guest.path = path;
         auto guestStatus = loader_.inspectImage(path, guest.image);
+        if (!guestStatus) {
+            return guestStatus;
+        }
+        guestStatus = validateRuntimeArchitecture(guest.image);
         if (!guestStatus) {
             return guestStatus;
         }

@@ -1,7 +1,9 @@
 mosaic_add_module(mosaic_appkit DEPS core foundation)
 
-find_library(MOSAIC_APPKIT_FOUNDATION_FRAMEWORK Foundation REQUIRED)
-target_link_libraries(mosaic_appkit PUBLIC "${MOSAIC_APPKIT_FOUNDATION_FRAMEWORK}")
+if(APPLE)
+    find_library(MOSAIC_APPKIT_FOUNDATION_FRAMEWORK Foundation REQUIRED)
+    target_link_libraries(mosaic_appkit PUBLIC "${MOSAIC_APPKIT_FOUNDATION_FRAMEWORK}")
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set_source_files_properties(src/UIKitWindowPresenter.mm PROPERTIES

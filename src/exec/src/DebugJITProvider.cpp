@@ -13,17 +13,16 @@
 
 #include <limits>
 
+#include <mosaic/platform/Process.h>
+
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <TargetConditionals.h>
-#include <unistd.h>
 
 extern "C" {
 void* SecTaskCreateFromSelf(CFAllocatorRef allocator);
 CFTypeRef SecTaskCopyValueForEntitlement(void* task, CFStringRef entitlement, CFErrorRef* error);
 }
-#else
-#include <unistd.h>
 #endif
 
 namespace mosaic::exec {
@@ -82,7 +81,7 @@ bool DebugJITProvider::prepare() {
     return prepared_;
 }
 
-bool DebugJITProvider::enableForProcess(pid_t targetPID) {
+bool DebugJITProvider::enableForProcess(mosaic::platform::ProcessId targetPID) {
     if (!prepared_) {
         enabled_ = false;
         setScriptedRegionsActive(false);
@@ -92,7 +91,7 @@ bool DebugJITProvider::enableForProcess(pid_t targetPID) {
     if (activationHook_) {
         enabled_ = activationHook_(targetPID);
     } else {
-        const pid_t currentProcess = getpid();
+        const mosaic::platform::ProcessId currentProcess = mosaic::platform::currentProcessId();
         enabled_ = targetPID == 0 || targetPID == currentProcess;
     }
     setScriptedRegionsActive(enabled_);

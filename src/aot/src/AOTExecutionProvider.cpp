@@ -61,7 +61,7 @@ bool AOTExecutionProvider::prepare() {
     return loaded_;
 }
 
-bool AOTExecutionProvider::enableForProcess(pid_t targetPID) {
+bool AOTExecutionProvider::enableForProcess(mosaic::platform::ProcessId targetPID) {
     if (!loaded_) {
         return false;
     }

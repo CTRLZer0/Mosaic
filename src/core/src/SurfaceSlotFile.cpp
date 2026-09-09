@@ -11,6 +11,7 @@
 
 #include <mosaic/core/SurfaceSlot.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstring>
 #include <limits>
@@ -18,10 +19,20 @@
 #include <system_error>
 #include <utility>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 namespace mosaic::core {
 namespace {
@@ -31,9 +42,25 @@ core::Status invalid(std::string_view message) {
 }
 
 core::Status ioError(std::string_view operation) {
+#if defined(_WIN32)
+    const std::error_code error(static_cast<int>(GetLastError()), std::system_category());
+#else
     const std::error_code error(errno, std::generic_category());
+#endif
     return core::Status::error(core::StatusCode::InternalError,
                                std::string(operation) + ": " + error.message());
+}
+
+void storeGeneration(uint32_t& slot, uint32_t value) {
+    std::atomic_ref<uint32_t>(slot).store(value, std::memory_order_release);
+}
+
+uint32_t loadGeneration(const uint32_t& slot) {
+    return std::atomic_ref<uint32_t>(const_cast<uint32_t&>(slot)).load(std::memory_order_acquire);
+}
+
+uint32_t loadGenerationRelaxed(const uint32_t& slot) {
+    return std::atomic_ref<uint32_t>(const_cast<uint32_t&>(slot)).load(std::memory_order_relaxed);
 }
 
 bool validDimensions(uint32_t width, uint32_t height, uint32_t stride) noexcept {
@@ -74,6 +101,7 @@ SurfaceSlotFile& SurfaceSlotFile::operator=(SurfaceSlotFile&& other) noexcept {
 void SurfaceSlotFile::moveFrom(SurfaceSlotFile&& other) noexcept {
     path_ = std::move(other.path_);
     fd_ = std::exchange(other.fd_, -1);
+    mappingObject_ = std::exchange(other.mappingObject_, nullptr);
     mapping_ = std::exchange(other.mapping_, nullptr);
     mappedLength_ = std::exchange(other.mappedLength_, 0);
     windowKey_ = std::exchange(other.windowKey_, 0);
@@ -112,6 +140,14 @@ core::Status SurfaceSlotFile::open(std::filesystem::path path,
 
     close();
 
+#if defined(_WIN32)
+    HANDLE file = CreateFileA(path.string().c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return ioError("surface slot open failed");
+    path_ = std::move(path);
+    fd_ = reinterpret_cast<intptr_t>(file);
+#else
     int flags = O_RDWR | O_CREAT | O_CLOEXEC;
 #ifdef O_NOFOLLOW
     flags |= O_NOFOLLOW;
@@ -133,6 +169,7 @@ core::Status SurfaceSlotFile::open(std::filesystem::path path,
 
     path_ = std::move(path);
     fd_ = fd;
+#endif
     windowKey_ = windowKey;
     const auto status = remap(width, height, stride);
     if (!status) {
@@ -145,7 +182,7 @@ core::Status SurfaceSlotFile::open(std::filesystem::path path,
 core::Status SurfaceSlotFile::remap(uint32_t width,
                                     uint32_t height,
                                     uint32_t stride) {
-    if (fd_ < 0 || windowKey_ == 0) {
+    if (fd_ == -1 || windowKey_ == 0) {
         return invalid("surface slot must be open before mapping");
     }
     stride = normalizedStride(width, stride);
@@ -154,23 +191,56 @@ core::Status SurfaceSlotFile::remap(uint32_t width,
     }
 
     const size_t byteCount = MosaicSurfaceSlotDoubleByteCount(height, stride);
+#if defined(_WIN32)
+    if (byteCount == 0) {
+        return invalid("surface slot byte count is not representable");
+    }
+#else
     if (byteCount == 0 || byteCount > static_cast<size_t>(std::numeric_limits<off_t>::max())) {
         return invalid("surface slot byte count is not representable");
     }
+#endif
 
     if (mapping_ != nullptr) {
+#if defined(_WIN32)
+        UnmapViewOfFile(mapping_);
+        if (mappingObject_ != nullptr) {
+            CloseHandle(static_cast<HANDLE>(mappingObject_));
+            mappingObject_ = nullptr;
+        }
+#else
         munmap(mapping_, mappedLength_);
+#endif
         mapping_ = nullptr;
         mappedLength_ = 0;
     }
 
-    if (ftruncate(fd_, static_cast<off_t>(byteCount)) != 0) {
+#if defined(_WIN32)
+    HANDLE file = reinterpret_cast<HANDLE>(fd_);
+    LARGE_INTEGER size;
+    size.QuadPart = static_cast<LONGLONG>(byteCount);
+    if (!SetFilePointerEx(file, size, nullptr, FILE_BEGIN) || !SetEndOfFile(file)) {
         return ioError("surface slot resize failed");
     }
-    void* address = mmap(nullptr, byteCount, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+    HANDLE mapping = CreateFileMappingA(file, nullptr, PAGE_READWRITE, size.HighPart,
+                                        size.LowPart, nullptr);
+    if (mapping == nullptr) return ioError("surface slot mmap failed");
+    void* address = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, byteCount);
+    if (address == nullptr) {
+        CloseHandle(mapping);
+        return ioError("surface slot mmap failed");
+    }
+    mappingObject_ = mapping;
+#else
+    if (ftruncate(static_cast<int>(fd_), static_cast<off_t>(byteCount)) != 0) {
+        return ioError("surface slot resize failed");
+    }
+    void* address = mmap(nullptr, byteCount, PROT_READ | PROT_WRITE, MAP_SHARED,
+                         static_cast<int>(fd_), 0);
     if (address == MAP_FAILED) {
         return ioError("surface slot mmap failed");
     }
+#endif
 
     mapping_ = address;
     mappedLength_ = byteCount;
@@ -186,7 +256,7 @@ core::Status SurfaceSlotFile::remap(uint32_t width,
     header->height = height_;
     header->stride = stride_;
     header->window_key = windowKey_;
-    __atomic_store_n(&header->generation, 0u, __ATOMIC_RELEASE);
+    storeGeneration(header->generation, 0u);
     return core::Status::ok();
 }
 
@@ -222,7 +292,7 @@ core::Status SurfaceSlotFile::publishBGRA(std::span<const uint8_t> pixels,
                                    "surface slot header changed unexpectedly");
     }
 
-    uint32_t nextGeneration = __atomic_load_n(&header->generation, __ATOMIC_RELAXED) + 1u;
+    uint32_t nextGeneration = loadGenerationRelaxed(header->generation) + 1u;
     if (nextGeneration == 0) nextGeneration = 1;
     const size_t destinationOffset = MosaicSurfaceSlotPixelOffsetForGeneration(
         nextGeneration, height_, stride_, mappedLength_);
@@ -242,20 +312,37 @@ core::Status SurfaceSlotFile::publishBGRA(std::span<const uint8_t> pixels,
         if (stride_ > copyBytes) std::memset(target + copyBytes, 0, stride_ - copyBytes);
     }
 
-    __atomic_store_n(&header->generation, nextGeneration, __ATOMIC_RELEASE);
+    storeGeneration(header->generation, nextGeneration);
     return core::Status::ok();
 }
 
 uint32_t SurfaceSlotFile::generation() const noexcept {
     if (!valid()) return 0;
     const auto* header = static_cast<const MosaicSurfaceSlotHeader*>(mapping_);
-    return __atomic_load_n(const_cast<uint32_t*>(&header->generation), __ATOMIC_ACQUIRE);
+    return loadGeneration(header->generation);
 }
 
 void SurfaceSlotFile::close() noexcept {
-    if (mapping_ != nullptr && mappedLength_ != 0) munmap(mapping_, mappedLength_);
-    if (fd_ >= 0) ::close(fd_);
+    if (mapping_ != nullptr && mappedLength_ != 0) {
+#if defined(_WIN32)
+        UnmapViewOfFile(mapping_);
+        if (mappingObject_ != nullptr) {
+            CloseHandle(static_cast<HANDLE>(mappingObject_));
+            mappingObject_ = nullptr;
+        }
+#else
+        munmap(mapping_, mappedLength_);
+#endif
+    }
+    if (fd_ != -1) {
+#if defined(_WIN32)
+        CloseHandle(reinterpret_cast<HANDLE>(fd_));
+#else
+        ::close(static_cast<int>(fd_));
+#endif
+    }
     fd_ = -1;
+    mappingObject_ = nullptr;
     mapping_ = nullptr;
     mappedLength_ = 0;
     windowKey_ = 0;

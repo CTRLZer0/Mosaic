@@ -17,7 +17,7 @@ struct ProviderSnapshot {
     bool available = false;
     bool prepared = false;
     JITCapabilities capabilities;
-    pid_t capabilitiesPID = 0;
+    mosaic::platform::ProcessId capabilitiesPID = 0;
 };
 
 /// Owns provider registration and exposes stable diagnostics for the planner

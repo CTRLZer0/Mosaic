@@ -5,9 +5,33 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <optional>
+#include <unordered_set>
 
 namespace mosaic::objc::detail {
+
+SEL registerSelectorName(std::string_view value) {
+#if defined(__APPLE__)
+    const std::string name(value);
+    return sel_registerName(name.c_str());
+#else
+    static std::mutex mutex;
+    static auto* selectors = new std::unordered_set<std::string>;
+    std::lock_guard lock(mutex);
+    const auto [entry, inserted] = selectors->emplace(value);
+    (void)inserted;
+    return reinterpret_cast<SEL>(const_cast<char*>(entry->c_str()));
+#endif
+}
+
+const char* selectorName(SEL selector) {
+#if defined(__APPLE__)
+    return selector != nullptr ? sel_getName(selector) : "";
+#else
+    return selector != nullptr ? reinterpret_cast<const char*>(selector) : "";
+#endif
+}
 
 uint32_t readLittle32(std::span<const uint8_t> bytes, size_t offset) {
     uint32_t value = 0;
@@ -132,7 +156,7 @@ core::Status parseMethodList(const loader::MappedImage& image, uint64_t listAddr
                 if (!status) {
                     return status;
                 }
-                method.selector = sel_registerName(selectorName.c_str());
+                method.selector = registerSelectorName(selectorName.c_str());
             } else {
                 size_t selectorOffset = 0;
                 status = runtimeOffset(image, *nameAddress, sizeof(uint64_t), selectorOffset,
@@ -158,7 +182,7 @@ core::Status parseMethodList(const loader::MappedImage& image, uint64_t listAddr
                 if (!status) {
                     return status;
                 }
-                method.selector = sel_registerName(selectorName.c_str());
+                method.selector = registerSelectorName(selectorName.c_str());
             } else {
                 method.selector = reinterpret_cast<SEL>(selector);
             }
@@ -260,6 +284,20 @@ core::Status parseClass(const loader::MappedImage& image, uint64_t classAddress,
     if (!status) {
         return status;
     }
+    const uint64_t classData =
+        readLittle64(image.bytes(), classOffset + kClassDataOffset) & kClassDataPointerMask;
+    size_t classROOffset = 0;
+    status = runtimeOffset(image, classData, kClassROSize, classROOffset,
+                           "Objective-C class metadata");
+    if (!status) {
+        return status;
+    }
+    status = parseMethodList(
+        image, readLittle64(image.bytes(), classROOffset + kClassROMethodsOffset),
+        descriptor.instanceMethods);
+    if (!status) {
+        return status;
+    }
     size_t classMethodCount = 0;
     status = parseClassRO(image, metaClassAddress, nullptr, classMethodCount, nullptr);
     if (!status) {
@@ -281,19 +319,19 @@ core::Status parseClass(const loader::MappedImage& image, uint64_t classAddress,
     if (!status) {
         return status;
     }
-    std::vector<MethodDescriptor> classMethods;
     status = parseMethodList(
         image,
         readLittle64(image.bytes(), metaClassROOffset + kClassROMethodsOffset),
-        classMethods);
+        descriptor.classMethods);
     if (!status) {
         return status;
     }
-    const auto loadMethod = std::find_if(classMethods.begin(), classMethods.end(),
+    const auto loadMethod = std::find_if(descriptor.classMethods.begin(),
+                                         descriptor.classMethods.end(),
                                          [](const auto& method) {
-        return std::string_view(sel_getName(method.selector)) == "load";
+        return std::string_view(selectorName(method.selector)) == "load";
     });
-    if (loadMethod != classMethods.end()) {
+    if (loadMethod != descriptor.classMethods.end()) {
         descriptor.loadImplementation = loadMethod->implementation;
     }
     if (descriptor.name.empty() || descriptor.superclass == 0) {

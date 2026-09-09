@@ -1,4 +1,11 @@
 mosaic_add_module(mosaic_vfs DEPS core)
 
-find_library(MOSAIC_BZ2_LIBRARY bz2 REQUIRED)
-target_link_libraries(mosaic_vfs PUBLIC "${MOSAIC_BZ2_LIBRARY}")
+find_package(BZip2 QUIET)
+if(BZip2_FOUND)
+    target_link_libraries(mosaic_vfs PUBLIC BZip2::BZip2)
+    target_compile_definitions(mosaic_vfs PRIVATE MOSAIC_HAS_BZIP2=1)
+elseif(APPLE)
+    find_library(MOSAIC_BZ2_LIBRARY bz2 REQUIRED)
+    target_link_libraries(mosaic_vfs PUBLIC "${MOSAIC_BZ2_LIBRARY}")
+    target_compile_definitions(mosaic_vfs PRIVATE MOSAIC_HAS_BZIP2=1)
+endif()

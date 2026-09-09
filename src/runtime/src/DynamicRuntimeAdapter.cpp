@@ -16,8 +16,7 @@
 #include <mosaic/runtime/DynamicRuntimeAdapter.h>
 #include <mosaic/runtime/RuntimeProviderABI.h>
 #include <mosaic/process/CommandBroker.h>
-
-#include <dlfcn.h>
+#include <mosaic/platform/DynamicLoader.h>
 
 #if defined(__APPLE__)
 extern "C" int mosaic_embedded_exit_run(int (*fn)(void* context), void* context)
@@ -189,7 +188,7 @@ private:
 struct DynamicRuntimeAdapter::ProviderLibrary {
     void* handle = nullptr;
     const MosaicRuntimeProviderV1* provider = nullptr;
-    ~ProviderLibrary() { if (handle != nullptr) dlclose(handle); }
+    ~ProviderLibrary() { if (handle != nullptr) platform::closeLibrary(handle); }
 };
 
 namespace {
@@ -278,7 +277,8 @@ core::Status DynamicRuntimeAdapter::load(const RuntimePackageManifest& manifest,
     if (ec || libraryPath.empty() || !pathWithin(root, libraryPath)) {
         return core::Status::error(core::StatusCode::IntegrityFailure, "provider entry escapes package root");
     }
-    void* handle = dlopen(libraryPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+    const std::string libraryPathString = libraryPath.string();
+    void* handle = platform::openLibrary(libraryPathString.c_str());
     RuntimePackageManifest effectiveManifest = manifest;
     bool usedEmbeddedFallback = false;
     std::filesystem::path embeddedRoot;
@@ -299,24 +299,26 @@ core::Status DynamicRuntimeAdapter::load(const RuntimePackageManifest& manifest,
                 embeddedRoot / artifact.entryLibrary, bundleEc);
             if (!bundleEc && !embeddedPath.empty() &&
                 std::filesystem::exists(embeddedPath, bundleEc) && !bundleEc) {
-                handle = dlopen(embeddedPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+                const std::string embeddedPathString = embeddedPath.string();
+                handle = platform::openLibrary(embeddedPathString.c_str());
                 usedEmbeddedFallback = handle != nullptr;
             }
         }
     }
     if (handle == nullptr) {
-        const char* reason = dlerror();
+        const char* reason = platform::lastLoaderError();
         return core::Status::error(core::StatusCode::NotFound, reason != nullptr ? reason : "dlopen failed");
     }
-    auto query = reinterpret_cast<MosaicRuntimeProviderQueryV1>(dlsym(handle, artifact.providerSymbol.c_str()));
+    auto query = reinterpret_cast<MosaicRuntimeProviderQueryV1>(
+        platform::lookupSymbol(handle, artifact.providerSymbol.c_str()));
     if (query == nullptr) {
-        dlclose(handle);
+        platform::closeLibrary(handle);
         return core::Status::error(core::StatusCode::InvalidFormat, "runtime provider query symbol missing");
     }
     const MosaicRuntimeProviderV1* provider = query();
     if (provider == nullptr || provider->abi_version != MOSAIC_RUNTIME_PROVIDER_ABI_V1 ||
         provider->provider_id == nullptr || provider->runtime_version == nullptr || provider->run == nullptr) {
-        dlclose(handle);
+        platform::closeLibrary(handle);
         return core::Status::error(core::StatusCode::Unsupported, "runtime provider ABI mismatch");
     }
     if (usedEmbeddedFallback) {
@@ -324,14 +326,14 @@ core::Status DynamicRuntimeAdapter::load(const RuntimePackageManifest& manifest,
         std::ifstream manifestStream(embeddedManifestPath, std::ios::binary);
         std::ostringstream manifestBuffer;
         if (!manifestStream || !(manifestBuffer << manifestStream.rdbuf())) {
-            dlclose(handle);
+            platform::closeLibrary(handle);
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "embedded runtime manifest missing");
         }
         RuntimePackageManifest embeddedManifest;
         const auto embeddedStatus = parseRuntimePackageManifest(manifestBuffer.str(), embeddedManifest);
         if (!embeddedStatus || embeddedManifest.packageID != manifest.packageID) {
-            dlclose(handle);
+            platform::closeLibrary(handle);
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "embedded runtime manifest identity mismatch");
         }
@@ -339,7 +341,7 @@ core::Status DynamicRuntimeAdapter::load(const RuntimePackageManifest& manifest,
     }
     if (effectiveManifest.packageID != provider->provider_id ||
         effectiveManifest.version != provider->runtime_version) {
-        dlclose(handle);
+        platform::closeLibrary(handle);
         return core::Status::error(core::StatusCode::IntegrityFailure,
                                    "runtime provider identity/version mismatch");
     }

@@ -299,6 +299,28 @@ if(APPLE)
         "$<TARGET_FILE:mosaic_process_clone_fixture>")
 endif()
 
+if(MOSAIC_ENABLE_ARM64_DBT AND NOT APPLE)
+    add_executable(mosaic_arm64_dbt_runtime_test arm64_dbt_runtime_test.cpp)
+    target_link_libraries(mosaic_arm64_dbt_runtime_test PRIVATE mosaic::runtime)
+    mosaic_enable_warnings(mosaic_arm64_dbt_runtime_test)
+    add_test(NAME arm64_dbt_runtime_end_to_end COMMAND mosaic_arm64_dbt_runtime_test)
+    add_test(NAME arm64_dbt_runtime_import_bridge COMMAND mosaic_arm64_dbt_runtime_test --imported)
+    add_test(NAME arm64_dbt_runtime_data_bridge COMMAND mosaic_arm64_dbt_runtime_test --data)
+    add_test(NAME arm64_dbt_runtime_rejects_raw_host COMMAND mosaic_arm64_dbt_runtime_test --raw-host)
+    set_tests_properties(arm64_dbt_runtime_end_to_end arm64_dbt_runtime_import_bridge
+        arm64_dbt_runtime_data_bridge arm64_dbt_runtime_rejects_raw_host
+        PROPERTIES LABELS "unit;host;exec;desktop" TIMEOUT 10)
+endif()
+
+add_executable(mosaic_apple_archive_probe apple_archive_probe.cpp)
+target_link_libraries(mosaic_apple_archive_probe PRIVATE mosaic::packaging)
+mosaic_enable_warnings(mosaic_apple_archive_probe)
+
+add_executable(mosaic_windows_path_codec_test windows_path_codec_test.cpp)
+target_link_libraries(mosaic_windows_path_codec_test PRIVATE mosaic::vfs)
+mosaic_enable_warnings(mosaic_windows_path_codec_test)
+add_test(NAME windows_path_codec_contracts COMMAND mosaic_windows_path_codec_test)
+
 mosaic_label_current_directory_tests(BASE_LABELS unit host)
 
 if(UNIX)

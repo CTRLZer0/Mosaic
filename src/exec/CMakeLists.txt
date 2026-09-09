@@ -1,4 +1,4 @@
-mosaic_add_module(mosaic_exec DEPS core loader)
+mosaic_add_module(mosaic_exec DEPS core loader platform codegen)
 
 # Device JIT is not part of Mosaic's supported execution path. Keep the
 # implementation available only for explicit research builds while preserving
@@ -11,7 +11,12 @@ if(NOT MOSAIC_ENABLE_EXPERIMENTAL_JIT)
 endif()
 
 target_compile_definitions(mosaic_exec PUBLIC
-    MOSAIC_ENABLE_EXPERIMENTAL_JIT=$<BOOL:${MOSAIC_ENABLE_EXPERIMENTAL_JIT}>)
+    MOSAIC_ENABLE_EXPERIMENTAL_JIT=$<BOOL:${MOSAIC_ENABLE_EXPERIMENTAL_JIT}>
+    MOSAIC_ENABLE_ARM64_DBT=$<BOOL:${MOSAIC_ENABLE_ARM64_DBT}>)
+
+if(MOSAIC_ENABLE_ARM64_DBT)
+    target_link_libraries(mosaic_exec PRIVATE dynarmic)
+endif()
 
 if(APPLE AND MOSAIC_ENABLE_EXPERIMENTAL_JIT)
     find_library(MOSAIC_EXEC_SECURITY_LIBRARY Security REQUIRED)
@@ -39,4 +44,13 @@ if(MOSAIC_BUILD_TESTS)
     mosaic_enable_warnings(mosaic_guest_address_space_test)
     add_test(NAME guest_address_space_contracts
              COMMAND mosaic_guest_address_space_test)
+
+    if(MOSAIC_ENABLE_ARM64_DBT)
+        add_executable(mosaic_dynarmic_a64_smoke_test
+            tests/dynarmic_a64_smoke_test.cpp)
+        target_link_libraries(mosaic_dynarmic_a64_smoke_test PRIVATE mosaic::exec)
+        mosaic_enable_warnings(mosaic_dynarmic_a64_smoke_test)
+        add_test(NAME dynarmic_a64_smoke COMMAND mosaic_dynarmic_a64_smoke_test)
+        set_tests_properties(dynarmic_a64_smoke PROPERTIES LABELS "exec;desktop")
+    endif()
 endif()

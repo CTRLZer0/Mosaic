@@ -23,6 +23,8 @@
 
 #if defined(__APPLE__)
 #include <crt_externs.h>
+#elif defined(_WIN32)
+#include <stdlib.h>
 #else
 extern char** environ;
 #endif
@@ -83,6 +85,8 @@ char** processEnvironment() {
 #if defined(__APPLE__)
     char*** environment = _NSGetEnviron();
     return environment == nullptr ? nullptr : *environment;
+#elif defined(_WIN32)
+    return _environ;
 #else
     return environ;
 #endif
