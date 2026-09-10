@@ -175,6 +175,14 @@ core::Status initializeWin32AppKitRuntime(
     return core::Status::ok();
 }
 
+core::Status runWin32ApplicationMain(int argc, uint64_t argv, int& exitCode) {
+    (void)argc;
+    (void)argv;
+    platformWindowPresenter().runEventLoop();
+    exitCode = 0;
+    return core::Status::ok();
+}
+
 bool allocateWin32AppKitObject(uint64_t classToken, uint64_t& objectToken) {
     const auto kind = classKindForToken(classToken);
     if (!kind.has_value()) return false;

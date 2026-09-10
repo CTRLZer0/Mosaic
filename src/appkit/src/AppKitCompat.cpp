@@ -551,6 +551,21 @@ core::Status AppKitCompat::initializeRuntime() const {
     return gInitializationStatus;
 }
 
+core::Status AppKitCompat::runApplicationMain(
+    int argc, uint64_t argv, int& exitCode) const {
+#if defined(_WIN32)
+    const auto status = initializeRuntime();
+    if (!status) return status;
+    return detail::runWin32ApplicationMain(argc, argv, exitCode);
+#else
+    (void)argc;
+    (void)argv;
+    exitCode = 0;
+    return core::Status::error(core::StatusCode::Unsupported,
+                               "translated NSApplicationMain is unavailable on this host");
+#endif
+}
+
 std::optional<uint64_t> AppKitCompat::symbolAddressFor(std::string_view symbolName) const {
     const auto symbol = gSymbols.find(std::string(symbolName));
     if (symbol == gSymbols.end()) {

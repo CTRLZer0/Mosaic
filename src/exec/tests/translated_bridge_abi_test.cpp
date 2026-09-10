@@ -33,6 +33,17 @@ int main() {
             "strlen preserves integer/pointer ABI classes");
     require(validTranslatedBridgeABI(strlenABI), "strlen ABI validates");
 
+    const auto appMainABI = darwinBridgeABIForSymbol("_NSApplicationMain");
+    require(appMainABI.callingConvention ==
+                TranslatedBridgeCallingConvention::DarwinC &&
+                appMainABI.result == TranslatedBridgeValueClass::GPR &&
+                appMainABI.argumentCount == 2 &&
+                appMainABI.arguments[0] == TranslatedBridgeValueClass::GPR &&
+                appMainABI.arguments[1] == TranslatedBridgeValueClass::GPR,
+            "NSApplicationMain preserves argc/argv Darwin C ABI");
+    require(validTranslatedBridgeABI(appMainABI),
+            "NSApplicationMain ABI validates");
+
     const auto openABI = darwinBridgeABIForSymbol("_open");
     require(openABI.variadic && openABI.argumentCount == 2,
             "open remains explicitly variadic");

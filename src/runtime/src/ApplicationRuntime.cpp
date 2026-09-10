@@ -511,6 +511,23 @@ ApplicationRuntime::ApplicationRuntime(
             exec::GuestMemoryAccess::Read);
     }
 #endif
+    const auto applicationMainABI =
+        exec::darwinBridgeABIForSymbol("_NSApplicationMain");
+    const exec::AArch64TypedHostCallHandler applicationMainHandler =
+        [this](auto& frame) {
+            int exitCode = 0;
+            const auto status = appKit_.runApplicationMain(
+                static_cast<int>(frame.generalPurpose[0]),
+                frame.generalPurpose[1], exitCode);
+            frame.generalPurpose[0] = static_cast<uint64_t>(
+                static_cast<int64_t>(exitCode));
+            return status;
+        };
+    compatibilityHostCalls_["NSApplicationMain"] =
+        CompatibilityHostCall{applicationMainABI, applicationMainHandler, 0, false, false};
+    compatibilityHostCalls_["_NSApplicationMain"] =
+        CompatibilityHostCall{applicationMainABI, applicationMainHandler, 0, false, false};
+
     const auto objcMessageABI = exec::darwinBridgeABIForSymbol("_objc_msgSend");
     const exec::AArch64TypedHostCallHandler objcMessageHandler = [this](auto& frame) {
         bool compatibilityHandled = false;

@@ -31,6 +31,7 @@ public:
     void registerMapping(std::string_view macClass, std::string_view iOSClass);
     std::optional<ClassMapping> mappingFor(std::string_view macClass) const;
     core::Status initializeRuntime() const;
+    core::Status runApplicationMain(int argc, uint64_t argv, int& exitCode) const;
     std::optional<uint64_t> symbolAddressFor(std::string_view symbolName) const;
     bool allocateCompatibilityObject(uint64_t classToken, uint64_t& objectToken) const;
     core::Status dispatchCompatibilityMessage(

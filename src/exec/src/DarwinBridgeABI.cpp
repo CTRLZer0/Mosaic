@@ -64,6 +64,10 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return objcMessageABI();
     }
 
+    if (symbol == "NSApplicationMain") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+
     if (symbol == "strlen") return cABI(Value::GPR, {Value::GPR});
     if (symbolIsAny(symbol, {"strcmp", "strchr", "strrchr", "strstr", "strcpy",
                              "strcat"})) {

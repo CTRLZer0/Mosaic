@@ -16,6 +16,7 @@ namespace mosaic::appkit::detail {
 
 core::Status initializeWin32AppKitRuntime(
     std::map<std::string, uint64_t>& symbols);
+core::Status runWin32ApplicationMain(int argc, uint64_t argv, int& exitCode);
 bool allocateWin32AppKitObject(uint64_t classToken, uint64_t& objectToken);
 core::Status dispatchWin32AppKitMessage(
     exec::AArch64GuestServiceCallFrame& frame, bool& handled);
