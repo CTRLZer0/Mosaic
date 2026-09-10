@@ -25,7 +25,8 @@ public:
                         const loader::MachOLoader& loader,
                         const loader::CodeSignatureVerifier& verifier,
                         FrameworkRouteLookup routeLookup,
-                        bool allowUnverifiedSignatures);
+                        bool allowUnverifiedSignatures,
+                        std::string systemRuntimeRoot = {});
 
     core::Status classifyDependencies(
         const std::string& requesterPath, const loader::ImageInfo& requester,
@@ -50,6 +51,8 @@ private:
         const RunPathStack& inheritedRunPaths);
     core::Status inspectGuestImage(
         const std::string& path, const RunPathStack& inheritedRunPaths);
+    std::optional<std::string> resolveSystemRuntimePath(
+        std::string_view installName) const;
     std::optional<std::string> resolvePath(
         const std::string& requesterPath, const RunPathStack& runPathStack,
         std::string_view installName) const;
@@ -59,6 +62,7 @@ private:
     const loader::CodeSignatureVerifier& verifier_;
     FrameworkRouteLookup routeLookup_;
     bool allowUnverifiedSignatures_ = false;
+    std::string systemRuntimeRoot_;
     std::set<std::string> visiting_;
     std::set<std::string> completed_;
     std::vector<GuestImagePlan> images_;

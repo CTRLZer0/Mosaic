@@ -52,7 +52,8 @@ std::string_view fixupEncodingName(mosaic::loader::FixupEncoding encoding) {
 
 void printUsage(std::ostream& stream) {
     stream << "Usage: mosaic-run [--host-appkit] [--initialization-trace] "
-              "[--prepare|--execute|--initialization-probe] [--aot FILE] <application.app> [arguments...]\n"
+              "[--darwin-runtime-root DIR] [--prepare|--execute|--initialization-probe] "
+              "[--aot FILE] <application.app> [arguments...]\n"
               "\n"
               "Validate a macOS application bundle and print Mosaic's launch preflight.\n"
               "With --prepare, resolve native symbols and apply Mach-O fixups.\n"
@@ -60,7 +61,8 @@ void printUsage(std::ostream& stream) {
               "With --initialization-probe, execute initializers and stop before LC_MAIN.\n"
               "With --aot FILE, execute the matching file-backed AOT v2 image.\n"
               "With --host-appkit, forward AppKit to macOS instead of the headless shim.\n"
-              "With --initialization-trace, emit compatibility-centric first-use events for model learning.\n";
+              "With --initialization-trace, emit compatibility-centric first-use events for model learning.\n"
+              "With --darwin-runtime-root DIR, resolve Darwin system guest dylibs from DIR before host providers.\n";
 }
 
 }  // namespace
@@ -72,6 +74,7 @@ int main(int argc, char** argv) {
     bool hostAppKit = false;
     bool initializationTrace = false;
     std::string aotImagePath;
+    std::string darwinRuntimeRoot;
     int bundleIndex = 1;
     for (; bundleIndex < argc; ++bundleIndex) {
         const std::string_view option(argv[bundleIndex]);
@@ -104,6 +107,11 @@ int main(int argc, char** argv) {
             aotImagePath = argv[++bundleIndex];
             continue;
         }
+        if (option == "--darwin-runtime-root" && darwinRuntimeRoot.empty() &&
+            bundleIndex + 1 < argc) {
+            darwinRuntimeRoot = argv[++bundleIndex];
+            continue;
+        }
         break;
     }
     if (bundleIndex >= argc || ((!execute && !initializationProbe) && bundleIndex + 1 != argc) ||
@@ -117,6 +125,14 @@ int main(int argc, char** argv) {
         _putenv_s("MOSAIC_INITIALIZATION_TRACE", "1");
 #else
         setenv("MOSAIC_INITIALIZATION_TRACE", "1", 1);
+#endif
+    }
+
+    if (!darwinRuntimeRoot.empty()) {
+#ifdef _WIN32
+        _putenv_s("MOSAIC_DARWIN_RUNTIME_ROOT", darwinRuntimeRoot.c_str());
+#else
+        setenv("MOSAIC_DARWIN_RUNTIME_ROOT", darwinRuntimeRoot.c_str(), 1);
 #endif
     }
 

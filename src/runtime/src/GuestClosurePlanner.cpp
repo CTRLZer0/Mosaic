@@ -3,6 +3,7 @@
 #include "GuestClosurePlanner.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <system_error>
 #include <utility>
@@ -41,12 +42,42 @@ GuestClosurePlanner::GuestClosurePlanner(
     const loader::MachOLoader& loader,
     const loader::CodeSignatureVerifier& verifier,
     FrameworkRouteLookup routeLookup,
-    bool allowUnverifiedSignatures)
+    bool allowUnverifiedSignatures,
+    std::string systemRuntimeRoot)
     : application_(application),
       loader_(loader),
       verifier_(verifier),
       routeLookup_(std::move(routeLookup)),
-      allowUnverifiedSignatures_(allowUnverifiedSignatures) {}
+      allowUnverifiedSignatures_(allowUnverifiedSignatures),
+      systemRuntimeRoot_(std::move(systemRuntimeRoot)) {
+    if (systemRuntimeRoot_.empty()) {
+        if (const char* root = std::getenv("MOSAIC_DARWIN_RUNTIME_ROOT");
+            root != nullptr && root[0] != '\0') {
+            systemRuntimeRoot_ = root;
+        }
+    }
+}
+
+std::optional<std::string> GuestClosurePlanner::resolveSystemRuntimePath(
+    std::string_view installName) const {
+    if (systemRuntimeRoot_.empty() || installName.empty() ||
+        installName.front() != '/') return std::nullopt;
+
+    while (!installName.empty() && installName.front() == '/')
+        installName.remove_prefix(1);
+    if (installName.empty()) return std::nullopt;
+
+    std::error_code error;
+    const auto root = std::filesystem::weakly_canonical(systemRuntimeRoot_, error);
+    if (error || !std::filesystem::is_directory(root, error) || error)
+        return std::nullopt;
+    const auto candidate = std::filesystem::weakly_canonical(
+        root / std::filesystem::path(installName), error);
+    if (error || !pathIsWithin(root, candidate) ||
+        !std::filesystem::is_regular_file(candidate, error) || error)
+        return std::nullopt;
+    return candidate.string();
+}
 
 std::optional<std::string> GuestClosurePlanner::resolvePath(
     const std::string& requesterPath,
@@ -127,7 +158,12 @@ core::Status GuestClosurePlanner::classifyDependenciesImpl(
         DependencyPlan dependency;
         dependency.installName = installName;
 
-        if (const auto route = routeLookup_(installName)) {
+        if (const auto systemGuestPath = resolveSystemRuntimePath(installName)) {
+            dependency.targetInstallName = *systemGuestPath;
+            dependency.disposition = DependencyDisposition::GuestImage;
+            auto status = inspectGuestImage(*systemGuestPath, activeRunPaths);
+            if (!status) return status;
+        } else if (const auto route = routeLookup_(installName)) {
             dependency.targetInstallName = route->targetInstallName;
             dependency.disposition = route->forwardsToHost
                 ? DependencyDisposition::HostForward
@@ -199,8 +235,10 @@ core::Status GuestClosurePlanner::planDynamic(
     std::string_view requestedInstallName,
     std::vector<GuestImagePlan>& out) {
     RunPathStack activeRunPaths{{requesterPath, requester.runPaths}};
-    const auto path = resolvePath(requesterPath, activeRunPaths,
-                                  requestedInstallName);
+    auto path = resolveSystemRuntimePath(requestedInstallName);
+    if (!path.has_value()) {
+        path = resolvePath(requesterPath, activeRunPaths, requestedInstallName);
+    }
     if (!path.has_value()) {
         return core::Status::error(core::StatusCode::NotFound,
                                    "dynamic guest image could not be resolved inside the application bundle");

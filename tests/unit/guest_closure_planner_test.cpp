@@ -150,9 +150,49 @@ int main() {
                       escapeStatus.code == mosaic::core::StatusCode::NotFound,
                   "dynamic closure rejects images outside the application bundle");
 
+    const auto systemRoot = root.parent_path() /
+        ("mosaic-system-runtime-" + std::to_string(nonce));
+    const auto systemLib = systemRoot / "usr" / "lib";
+    writeDylib(systemLib / "libc++abi.dylib", "/usr/lib/libc++abi.dylib",
+               {"/usr/lib/libSystem.B.dylib"});
+    writeDylib(systemLib / "libc++.1.dylib", "/usr/lib/libc++.1.dylib",
+               {"/usr/lib/libc++abi.dylib", "/usr/lib/libSystem.B.dylib"});
+    auto systemRequester = requester;
+    systemRequester.dependencies = {"/usr/lib/libc++.1.dylib"};
+    mosaic::runtime::detail::FrameworkRouteLookup systemRoutes =
+        [](std::string_view installName) -> std::optional<mosaic::routing::Route> {
+        if (installName.starts_with("/usr/lib/"))
+            return mosaic::routing::Route{std::string(installName), true};
+        return std::nullopt;
+    };
+    mosaic::runtime::detail::GuestClosurePlanner systemPlanner(
+        application, loader, verifier, systemRoutes, true, systemRoot.string());
+    std::vector<mosaic::runtime::DependencyPlan> systemDependencies;
+    const auto systemStatus = systemPlanner.classifyDependencies(
+        executable.string(), systemRequester, systemDependencies);
+    auto systemClosure = systemPlanner.takeImages();
+    ok &= require(static_cast<bool>(systemStatus), systemStatus.message.c_str());
+    ok &= require(systemDependencies.size() == 1 &&
+                      systemDependencies[0].disposition ==
+                          mosaic::runtime::DependencyDisposition::GuestImage,
+                  "Darwin runtime image wins over generic host forwarding");
+    ok &= require(systemClosure.size() == 2,
+                  "system runtime expands libc++ and libc++abi as guest images");
+    if (systemClosure.size() == 2) {
+        ok &= require(systemClosure[0].path.find("libc++abi.dylib") != std::string::npos,
+                      "libc++abi is ordered before libc++");
+        ok &= require(systemClosure[1].path.find("libc++.1.dylib") != std::string::npos,
+                      "libc++ closes after its ABI dependency");
+        ok &= require(systemClosure[0].dependencies.size() == 1 &&
+                          systemClosure[0].dependencies[0].disposition ==
+                              mosaic::runtime::DependencyDisposition::HostForward,
+                      "libSystem still falls through to the host provider");
+    }
+
     std::error_code ignored;
     std::filesystem::remove_all(root, ignored);
     std::filesystem::remove(outside, ignored);
+    std::filesystem::remove_all(systemRoot, ignored);
     if (!ok) return 1;
     std::cout << "Guest closure planner contracts passed\n";
     return 0;
