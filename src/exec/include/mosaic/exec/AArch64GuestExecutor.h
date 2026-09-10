@@ -38,6 +38,12 @@ struct AArch64GuestMemoryRegion {
     GuestMemoryAccess access = GuestMemoryAccess::Read;
 };
 
+class AArch64GuestMemoryMapper {
+public:
+    virtual ~AArch64GuestMemoryMapper() = default;
+    virtual core::Status mapRegion(AArch64GuestMemoryRegion region) = 0;
+};
+
 struct AArch64GuestServiceCallFrame {
     std::array<uint64_t, 8> generalPurpose{};
     std::array<AArch64GuestVector, 8> vectors{};
@@ -45,6 +51,7 @@ struct AArch64GuestServiceCallFrame {
     uint64_t linkRegister = 0;
     uint64_t stackPointer = 0;
     std::span<const AArch64GuestMemoryRegion> memory{};
+    AArch64GuestMemoryMapper* memoryMapper = nullptr;
 };
 
 class AArch64GuestServiceDispatcher {

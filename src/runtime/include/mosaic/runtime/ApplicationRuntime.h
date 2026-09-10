@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -183,8 +184,30 @@ private:
         bool tailCall = false;
     };
 
+    using GuestExportTable =
+        std::unordered_map<std::string,
+            std::unordered_map<std::string, uint64_t>>;
+
+    struct SymbolResolverContext {
+        std::unordered_map<std::string, std::shared_ptr<void>> libraries;
+        GuestExportTable guestExports;
+        std::set<std::string> tracedProviders;
+        std::optional<core::Status> bridgeFailure;
+        exec::AArch64HostCallBridge* translatedBridge = nullptr;
+    };
+
     core::Status preflightImpl(const std::string& bundlePath, LaunchPlan& out,
                                bool allowUnverifiedSignatures) const;
+    core::Status populateGuestExports(
+        const std::vector<PreparedGuestImage>& images,
+        SymbolResolverContext& context) const;
+    loader::SymbolResolver makeSymbolResolver(
+        const std::vector<DependencyPlan>& dependencies,
+        SymbolResolverContext& context) const;
+    core::Status applyImageFixups(
+        const std::string& path, loader::MappedImage& image,
+        const loader::SymbolResolver& resolver,
+        loader::ChainedFixupsInfo& fixups) const;
     core::Status prepareAtAddresses(
         const std::string& bundlePath, uint64_t loadAddress,
         const std::unordered_map<std::string, uint64_t>& guestLoadAddresses,

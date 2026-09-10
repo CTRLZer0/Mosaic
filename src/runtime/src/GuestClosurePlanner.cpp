@@ -1,0 +1,218 @@
+// Mosaic — reusable private guest dependency-closure planner.
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "GuestClosurePlanner.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <system_error>
+#include <utility>
+
+#include "ApplicationRuntimeTrace.h"
+
+namespace mosaic::runtime::detail {
+namespace {
+
+bool pathIsWithin(const std::filesystem::path& parent,
+                  const std::filesystem::path& child) {
+    const auto [parentEnd, childEnd] =
+        std::mismatch(parent.begin(), parent.end(), child.begin(), child.end());
+    (void)childEnd;
+    return parentEnd == parent.end();
+}
+
+}  // namespace
+
+core::Status validateRuntimeArchitecture(const loader::ImageInfo& image) {
+#if !defined(__APPLE__)
+    if (image.architecture == loader::Architecture::Arm64e) {
+        return core::Status::error(core::StatusCode::Unsupported,
+            "ARM64e guest execution requires pointer-authentication support in the selected provider");
+    }
+    if (image.architecture == loader::Architecture::X86_64) {
+        return core::Status::error(core::StatusCode::Unsupported,
+            "x86_64 guest execution requires an x86_64 execution provider");
+    }
+#endif
+    return core::Status::ok();
+}
+
+GuestClosurePlanner::GuestClosurePlanner(
+    const process::ApplicationInfo& application,
+    const loader::MachOLoader& loader,
+    const loader::CodeSignatureVerifier& verifier,
+    FrameworkRouteLookup routeLookup,
+    bool allowUnverifiedSignatures)
+    : application_(application),
+      loader_(loader),
+      verifier_(verifier),
+      routeLookup_(std::move(routeLookup)),
+      allowUnverifiedSignatures_(allowUnverifiedSignatures) {}
+
+std::optional<std::string> GuestClosurePlanner::resolvePath(
+    const std::string& requesterPath,
+    const RunPathStack& runPathStack,
+    std::string_view installName) const {
+    const std::filesystem::path bundle(application_.bundlePath);
+    std::vector<std::filesystem::path> candidates;
+    constexpr std::string_view kRPath = "@rpath/";
+    constexpr std::string_view kLoaderPath = "@loader_path/";
+    constexpr std::string_view kExecutablePath = "@executable_path/";
+    if (installName.starts_with(kRPath)) {
+        const std::filesystem::path suffix(installName.substr(kRPath.size()));
+        for (const auto& runPathImage : runPathStack) {
+            for (const auto& runPath : runPathImage.runPaths) {
+                if (runPath.starts_with(kLoaderPath)) {
+                    candidates.push_back(
+                        std::filesystem::path(runPathImage.path).parent_path() /
+                        runPath.substr(kLoaderPath.size()) / suffix);
+                } else if (runPath.starts_with(kExecutablePath)) {
+                    candidates.push_back(
+                        std::filesystem::path(application_.executablePath).parent_path() /
+                        runPath.substr(kExecutablePath.size()) / suffix);
+                } else if (std::filesystem::path(runPath).is_absolute()) {
+                    candidates.push_back(std::filesystem::path(runPath) / suffix);
+                }
+            }
+        }
+        candidates.push_back(bundle / "Contents" / "Frameworks" / suffix);
+        candidates.push_back(bundle / "Frameworks" / suffix);
+    } else if (installName.starts_with(kLoaderPath)) {
+        candidates.push_back(std::filesystem::path(requesterPath).parent_path() /
+                             installName.substr(kLoaderPath.size()));
+    } else if (installName.starts_with(kExecutablePath)) {
+        candidates.push_back(std::filesystem::path(application_.executablePath).parent_path() /
+                             installName.substr(kExecutablePath.size()));
+    } else if (std::filesystem::path(installName).is_absolute()) {
+        candidates.emplace_back(installName);
+    } else {
+        return std::nullopt;
+    }
+    std::error_code error;
+    const auto canonicalBundle = std::filesystem::weakly_canonical(bundle, error);
+    if (error) return std::nullopt;
+
+    for (const auto& candidate : candidates) {
+        if (!std::filesystem::is_regular_file(candidate, error) || error) {
+            error.clear();
+            continue;
+        }
+        const auto canonical = std::filesystem::weakly_canonical(candidate, error);
+        if (!error && pathIsWithin(canonicalBundle, canonical)) {
+            return canonical.string();
+        }
+        error.clear();
+    }
+    return std::nullopt;
+}
+
+core::Status GuestClosurePlanner::classifyDependencies(
+    const std::string& requesterPath,
+    const loader::ImageInfo& requester,
+    std::vector<DependencyPlan>& dependencies) {
+    return classifyDependenciesImpl(requesterPath, requester, dependencies, {});
+}
+
+core::Status GuestClosurePlanner::classifyDependenciesImpl(
+    const std::string& requesterPath,
+    const loader::ImageInfo& requester,
+    std::vector<DependencyPlan>& dependencies,
+    const RunPathStack& inheritedRunPaths) {
+    RunPathStack activeRunPaths = inheritedRunPaths;
+    activeRunPaths.insert(activeRunPaths.begin(),
+                          {requesterPath, requester.runPaths});
+
+    for (size_t dependencyIndex = 0;
+         dependencyIndex < requester.dependencies.size(); ++dependencyIndex) {
+        const auto& installName = requester.dependencies[dependencyIndex];
+        DependencyPlan dependency;
+        dependency.installName = installName;
+
+        if (const auto route = routeLookup_(installName)) {
+            dependency.targetInstallName = route->targetInstallName;
+            dependency.disposition = route->forwardsToHost
+                ? DependencyDisposition::HostForward
+                : DependencyDisposition::CompatibilityLayer;
+        } else if (const auto guestPath =
+                       resolvePath(requesterPath, activeRunPaths, installName)) {
+            dependency.targetInstallName = *guestPath;
+            dependency.disposition = DependencyDisposition::GuestImage;
+            auto status = inspectGuestImage(*guestPath, activeRunPaths);
+            if (!status) return status;
+        } else if (std::find(requester.weakDependencyIndexes.begin(),
+                             requester.weakDependencyIndexes.end(),
+                             dependencyIndex) != requester.weakDependencyIndexes.end()) {
+            dependency.disposition = DependencyDisposition::WeakMissing;
+        }
+        dependencies.push_back(std::move(dependency));
+    }
+    return core::Status::ok();
+}
+core::Status GuestClosurePlanner::inspectGuestImage(
+    const std::string& path,
+    const RunPathStack& inheritedRunPaths) {
+    if (completed_.contains(path)) return core::Status::ok();
+    if (!visiting_.insert(path).second) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "cyclic guest dylib dependencies are not supported");
+    }
+
+    GuestImagePlan guest;
+    guest.path = path;
+    auto status = loader_.inspectImage(path, guest.image);
+    if (!status) return status;
+    status = validateRuntimeArchitecture(guest.image);
+    if (!status) return status;
+    if (guest.image.type != loader::ImageType::DynamicLibrary) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "private bundle dependency is not a Mach-O dylib");
+    }
+
+    loader::CodeSignatureInfo signature;
+    status = verifier_.verify(path, guest.image, signature);
+    if (!status) {
+        const bool probeSafeFailure =
+            status.code == core::StatusCode::Unsupported ||
+            status.code == core::StatusCode::IntegrityFailure;
+        if (!allowUnverifiedSignatures_ || !probeSafeFailure) return status;
+        emitInitializationTrace("signature-probe-bypass", path);
+    } else {
+        guest.codeSignatureValid = signature.codeSlotsValid;
+    }
+    loader::MappedImage mapping;
+    status = loader_.materializeImage(path, 0, mapping);
+    if (!status) return status;
+    guest.mappedImageSize = mapping.bytes().size();
+
+    status = classifyDependenciesImpl(path, guest.image, guest.dependencies,
+                                      inheritedRunPaths);
+    if (!status) return status;
+
+    visiting_.erase(path);
+    completed_.insert(path);
+    images_.push_back(std::move(guest));
+    return core::Status::ok();
+}
+
+core::Status GuestClosurePlanner::planDynamic(
+    const std::string& requesterPath,
+    const loader::ImageInfo& requester,
+    std::string_view requestedInstallName,
+    std::vector<GuestImagePlan>& out) {
+    RunPathStack activeRunPaths{{requesterPath, requester.runPaths}};
+    const auto path = resolvePath(requesterPath, activeRunPaths,
+                                  requestedInstallName);
+    if (!path.has_value()) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "dynamic guest image could not be resolved inside the application bundle");
+    }
+    auto status = inspectGuestImage(*path, activeRunPaths);
+    if (!status) return status;
+    out = images_;
+    return core::Status::ok();
+}
+
+std::vector<GuestImagePlan> GuestClosurePlanner::takeImages() {
+    return std::move(images_);
+}
+
+}  // namespace mosaic::runtime::detail

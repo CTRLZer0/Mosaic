@@ -49,6 +49,321 @@ core::Status ApplicationRuntime::prepare(const std::string& bundlePath, uint64_t
     return prepareAtAddresses(bundlePath, loadAddress, {}, out);
 }
 
+core::Status ApplicationRuntime::populateGuestExports(
+    const std::vector<PreparedGuestImage>& images,
+    SymbolResolverContext& context) const {
+    for (const auto& guest : images) {
+        auto& exports = context.guestExports[guest.plan.path];
+        for (const auto& symbol : guest.plan.image.exports) {
+            if (symbol.isReexport()) {
+                continue;
+            }
+            const uint64_t address = symbol.isAbsolute()
+                                         ? symbol.imageOffset
+                                         : guest.image.loadAddress() + symbol.imageOffset;
+            if (!symbol.isAbsolute() &&
+                !guest.image.offsetForRuntimeAddress(address).has_value()) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "guest dylib export points outside its image");
+            }
+            exports.emplace(symbol.name, address);
+        }
+    }
+    bool madeReexportProgress = true;
+    while (madeReexportProgress) {
+        madeReexportProgress = false;
+        for (const auto& guest : images) {
+            auto& exports = context.guestExports.at(guest.plan.path);
+            for (const size_t dependencyIndex :
+                 guest.plan.image.reexportedDependencyIndexes) {
+                if (dependencyIndex >= guest.plan.dependencies.size()) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "guest dylib LC_REEXPORT_DYLIB ordinal is invalid");
+                }
+                const auto& dependency = guest.plan.dependencies[dependencyIndex];
+                if (dependency.disposition != DependencyDisposition::GuestImage) {
+                    continue;
+                }
+                const auto targetImage = context.guestExports.find(dependency.targetInstallName);
+                if (targetImage == context.guestExports.end()) {
+                    continue;
+                }
+                for (const auto& [name, address] : targetImage->second) {
+                    const auto [position, inserted] = exports.emplace(name, address);
+                    (void)position;
+                    madeReexportProgress = madeReexportProgress || inserted;
+                }
+            }
+            for (const auto& symbol : guest.plan.image.exports) {
+                if (!symbol.isReexport() || exports.contains(symbol.name)) {
+                    continue;
+                }
+                if (symbol.reexportOrdinal == 0 ||
+                    symbol.reexportOrdinal > guest.plan.dependencies.size()) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "guest dylib re-export ordinal is invalid");
+                }
+                const auto& dependency =
+                    guest.plan.dependencies[static_cast<size_t>(symbol.reexportOrdinal - 1)];
+                if (dependency.disposition != DependencyDisposition::GuestImage) {
+                    continue;
+                }
+                const auto targetImage = context.guestExports.find(dependency.targetInstallName);
+                if (targetImage == context.guestExports.end()) {
+                    continue;
+                }
+                const auto targetSymbol = targetImage->second.find(symbol.importName);
+                if (targetSymbol == targetImage->second.end()) {
+                    continue;
+                }
+                exports.emplace(symbol.name, targetSymbol->second);
+                madeReexportProgress = true;
+            }
+        }
+    }
+
+    return core::Status::ok();
+}
+
+loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
+    const std::vector<DependencyPlan>& dependencies,
+    SymbolResolverContext& context) const {
+        return loader::SymbolResolver(
+            [this, &context, &dependencies](const loader::ImportedSymbol& imported)
+                -> std::optional<uint64_t> {
+                if (context.translatedBridge != nullptr) {
+                    if (imported.name == "dyld_stub_binder" ||
+                        imported.name == "_dyld_stub_binder") {
+                        uint64_t guestAddress = 0;
+                        const auto bridgeStatus = context.translatedBridge->bind(
+                            imported.name,
+                            [](auto&) {
+                                return core::Status::error(
+                                    core::StatusCode::Unsupported,
+                                    "legacy dyld stub binder executed under ARM64 DBT");
+                            },
+                            guestAddress);
+                        if (!bridgeStatus) context.bridgeFailure = bridgeStatus;
+                        return bridgeStatus ? std::optional<uint64_t>(guestAddress)
+                                            : std::nullopt;
+                    }
+                    if (const auto hostCall = compatibilityHostCalls_.find(imported.name);
+                        hostCall != compatibilityHostCalls_.end()) {
+                        if (hostCall->second.legacyGprOnly &&
+                            !legacyGprHandlerSupports(hostCall->second.abi)) {
+                            context.bridgeFailure = core::Status::error(
+                                core::StatusCode::Unsupported,
+                                "translated host symbol requires a typed ABI adapter: " +
+                                    imported.name);
+                            return std::nullopt;
+                        }
+                        uint64_t guestAddress = 0;
+                        const auto bridgeStatus = hostCall->second.tailCall
+                            ? context.translatedBridge->bindTailCall(
+                                  imported.name, hostCall->second.abi,
+                                  hostCall->second.handler, guestAddress)
+                            : context.translatedBridge->bind(
+                                  imported.name, hostCall->second.abi,
+                                  hostCall->second.handler, guestAddress);
+                        if (!bridgeStatus) context.bridgeFailure = bridgeStatus;
+                        return bridgeStatus ? std::optional<uint64_t>(guestAddress)
+                                            : std::nullopt;
+                    }
+                    if (const auto data = compatibilityDataSymbols_.find(imported.name);
+                        data != compatibilityDataSymbols_.end()) {
+                        return data->second.address;
+                    }
+                    if (compatibilitySymbols_.contains(imported.name)) {
+                        if (!imported.weakImport) {
+                            context.bridgeFailure = core::Status::error(
+                                core::StatusCode::Unsupported,
+                                "translated host symbol is untyped; register it as data or a host call: " +
+                                    imported.name);
+                        }
+                        return std::nullopt;
+                    }
+                } else {
+                    if (imported.name == "dyld_stub_binder" ||
+                        imported.name == "_dyld_stub_binder") {
+                        return reinterpret_cast<uint64_t>(&legacyDyldStubBinderSentinel);
+                    }
+                    if (const auto hostCall = compatibilityHostCalls_.find(imported.name);
+                        hostCall != compatibilityHostCalls_.end() &&
+                        hostCall->second.nativeAddress != 0) {
+                        return hostCall->second.nativeAddress;
+                    }
+                    if (const auto data = compatibilityDataSymbols_.find(imported.name);
+                        data != compatibilityDataSymbols_.end()) {
+                        return data->second.address;
+                    }
+                    if (const auto registered = compatibilitySymbols_.find(imported.name);
+                        registered != compatibilitySymbols_.end()) {
+                        return registered->second;
+                    }
+                }
+
+                void* handle = RTLD_DEFAULT;
+                if (imported.libraryOrdinal > 0) {
+                    const auto dependencyIndex =
+                        static_cast<size_t>(imported.libraryOrdinal - 1);
+                    if (dependencyIndex >= dependencies.size()) {
+                        return std::nullopt;
+                    }
+                    const auto& dependency = dependencies[dependencyIndex];
+                    if (initializationTraceEnabled() &&
+                        (dependency.disposition == DependencyDisposition::GuestImage ||
+                         dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward)) {
+                        const std::string& provider = dependency.targetInstallName.empty()
+                            ? dependency.installName : dependency.targetInstallName;
+                        if (!provider.empty() && context.tracedProviders.emplace(provider).second) {
+                            emitInitializationTrace(
+                                "provider-first-bind", {}, provider, imported.name);
+                        }
+                    }
+                    if (dependency.disposition == DependencyDisposition::GuestImage) {
+                        const auto image = context.guestExports.find(dependency.targetInstallName);
+                        if (image == context.guestExports.end()) {
+                            return std::nullopt;
+                        }
+                        const auto symbol = image->second.find(imported.name);
+                        return symbol == image->second.end()
+                                   ? std::nullopt
+                                   : std::optional<uint64_t>(symbol->second);
+                    }
+                    if (dependency.disposition == DependencyDisposition::CompatibilityLayer) {
+                        bool appKitProvider = dependency.targetInstallName == "@mosaic/AppKit";
+#if defined(_WIN32)
+                        if (!appKitProvider) {
+                            const auto* descriptor = shimRegistry_.resolve("AppKit");
+                            appKitProvider = descriptor != nullptr &&
+                                dependency.targetInstallName == descriptor->runtimeInstallName;
+                        }
+#endif
+                        if (appKitProvider) {
+                            if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
+                                appKitSymbol.has_value()) {
+                                return appKitSymbol;
+                            }
+                        }
+                    }
+#if defined(_WIN32)
+                    if (context.translatedBridge != nullptr &&
+                        dependency.disposition == DependencyDisposition::HostForward &&
+                        detail::isWin32LibObjCInstallName(dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = detail::bindWin32LibObjCProviderCall(
+                            imported.name, *context.translatedBridge, appKit_, providerAddress, handled);
+                        if (!providerStatus) {
+                            context.bridgeFailure = providerStatus;
+                            return std::nullopt;
+                        }
+                        if (handled) return providerAddress;
+                    }
+#endif
+                    if (context.translatedBridge != nullptr &&
+                        (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward)) {
+                        if (!imported.weakImport) {
+                            context.bridgeFailure = core::Status::error(
+                                core::StatusCode::Unsupported,
+                                "ARM64 DBT host/compatibility import requires a typed bridge: " +
+                                    imported.name);
+                        }
+                        return std::nullopt;
+                    }
+                    if (dependency.disposition ==
+                        DependencyDisposition::CompatibilityLayer) {
+                        std::string_view lookupName = imported.name;
+                        if (!lookupName.empty() && lookupName.front() == '_') {
+                            lookupName.remove_prefix(1);
+                        }
+                        const std::string terminatedName(lookupName);
+                        if (void* symbol = dlsym(RTLD_DEFAULT, terminatedName.c_str())) {
+                            return reinterpret_cast<uint64_t>(symbol);
+                        }
+                        if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
+                            appKitSymbol.has_value()) {
+                            return appKitSymbol;
+                        }
+                        return std::nullopt;
+                    }
+                    if (dependency.disposition != DependencyDisposition::HostForward) {
+                        return std::nullopt;
+                    }
+                    auto library = context.libraries.find(dependency.targetInstallName);
+                    if (library == context.libraries.end()) {
+                        void* opened = dlopen(dependency.targetInstallName.c_str(),
+                                              RTLD_LAZY | RTLD_LOCAL);
+                        if (opened == nullptr) {
+                            return std::nullopt;
+                        }
+                        auto retained = std::shared_ptr<void>(opened, [](void* value) {
+                            if (value != nullptr) {
+                                dlclose(value);
+                            }
+                        });
+                        library = context.libraries
+                                      .emplace(dependency.targetInstallName,
+                                               std::move(retained))
+                                      .first;
+                    }
+                    handle = library->second.get();
+                } else {
+                    for (const auto& [path, exports] : context.guestExports) {
+                        (void)path;
+                        if (const auto symbol = exports.find(imported.name);
+                            symbol != exports.end()) {
+                            return symbol->second;
+                        }
+                    }
+                    if (context.translatedBridge != nullptr) {
+                        if (!imported.weakImport) {
+                            context.bridgeFailure = core::Status::error(
+                                core::StatusCode::Unsupported,
+                                "ARM64 DBT flat host import requires a typed bridge: " +
+                                    imported.name);
+                        }
+                        return std::nullopt;
+                    }
+                    if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
+                        appKitSymbol.has_value()) {
+                        return appKitSymbol;
+                    }
+                }
+
+                std::string_view lookupName = imported.name;
+                if (!lookupName.empty() && lookupName.front() == '_') {
+                    lookupName.remove_prefix(1);
+                }
+                const std::string terminatedName(lookupName);
+                if (void* symbol = dlsym(handle, terminatedName.c_str())) {
+                    return reinterpret_cast<uint64_t>(symbol);
+                }
+                return std::nullopt;
+            });
+}
+
+core::Status ApplicationRuntime::applyImageFixups(
+    const std::string& path, loader::MappedImage& image,
+    const loader::SymbolResolver& resolver,
+    loader::ChainedFixupsInfo& fixups) const {
+    const bool chained = image.info().chainedFixups.has_value();
+    emitInitializationTrace("fixup-enter", path,
+                            chained ? "chained" : "legacy-dyld");
+    const auto status = chained
+        ? chainedFixups_.apply(path, image, resolver, fixups)
+        : legacyDyldFixups_.apply(path, image, resolver, fixups);
+    if (status) {
+        emitInitializationTrace("fixup-complete", path,
+                                chained ? "chained" : "legacy-dyld", {},
+                                fixups.fixups.size());
+    }
+    return status;
+}
+
 core::Status ApplicationRuntime::prepareAtAddresses(
     const std::string& bundlePath, uint64_t loadAddress,
     const std::unordered_map<std::string, uint64_t>& guestLoadAddresses,
@@ -116,327 +431,16 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         }
     }
 
-    std::unordered_map<std::string, std::shared_ptr<void>> libraries;
-    std::unordered_map<std::string, std::unordered_map<std::string, uint64_t>> guestExports;
-    for (const auto& guest : prepared.guestImages) {
-        auto& exports = guestExports[guest.plan.path];
-        for (const auto& symbol : guest.plan.image.exports) {
-            if (symbol.isReexport()) {
-                continue;
-            }
-            const uint64_t address = symbol.isAbsolute()
-                                         ? symbol.imageOffset
-                                         : guest.image.loadAddress() + symbol.imageOffset;
-            if (!symbol.isAbsolute() &&
-                !guest.image.offsetForRuntimeAddress(address).has_value()) {
-                return core::Status::error(core::StatusCode::InvalidFormat,
-                                           "guest dylib export points outside its image");
-            }
-            exports.emplace(symbol.name, address);
-        }
-    }
-    bool madeReexportProgress = true;
-    while (madeReexportProgress) {
-        madeReexportProgress = false;
-        for (const auto& guest : prepared.guestImages) {
-            auto& exports = guestExports.at(guest.plan.path);
-            for (const size_t dependencyIndex :
-                 guest.plan.image.reexportedDependencyIndexes) {
-                if (dependencyIndex >= guest.plan.dependencies.size()) {
-                    return core::Status::error(
-                        core::StatusCode::InvalidFormat,
-                        "guest dylib LC_REEXPORT_DYLIB ordinal is invalid");
-                }
-                const auto& dependency = guest.plan.dependencies[dependencyIndex];
-                if (dependency.disposition != DependencyDisposition::GuestImage) {
-                    continue;
-                }
-                const auto targetImage = guestExports.find(dependency.targetInstallName);
-                if (targetImage == guestExports.end()) {
-                    continue;
-                }
-                for (const auto& [name, address] : targetImage->second) {
-                    const auto [position, inserted] = exports.emplace(name, address);
-                    (void)position;
-                    madeReexportProgress = madeReexportProgress || inserted;
-                }
-            }
-            for (const auto& symbol : guest.plan.image.exports) {
-                if (!symbol.isReexport() || exports.contains(symbol.name)) {
-                    continue;
-                }
-                if (symbol.reexportOrdinal == 0 ||
-                    symbol.reexportOrdinal > guest.plan.dependencies.size()) {
-                    return core::Status::error(core::StatusCode::InvalidFormat,
-                                               "guest dylib re-export ordinal is invalid");
-                }
-                const auto& dependency =
-                    guest.plan.dependencies[static_cast<size_t>(symbol.reexportOrdinal - 1)];
-                if (dependency.disposition != DependencyDisposition::GuestImage) {
-                    continue;
-                }
-                const auto targetImage = guestExports.find(dependency.targetInstallName);
-                if (targetImage == guestExports.end()) {
-                    continue;
-                }
-                const auto targetSymbol = targetImage->second.find(symbol.importName);
-                if (targetSymbol == targetImage->second.end()) {
-                    continue;
-                }
-                exports.emplace(symbol.name, targetSymbol->second);
-                madeReexportProgress = true;
-            }
-        }
-    }
-
-    std::set<std::string> tracedProviders;
-    std::optional<core::Status> bridgeFailure;
-    const auto resolverFor =
-        [this, &libraries, &guestExports, &tracedProviders,
-         translatedBridge, &bridgeFailure](
-            const std::vector<DependencyPlan>& dependencies) {
-        return loader::SymbolResolver(
-            [this, &libraries, &guestExports, &tracedProviders,
-             translatedBridge, &bridgeFailure,
-             &dependencies](const loader::ImportedSymbol& imported)
-                -> std::optional<uint64_t> {
-                if (translatedBridge != nullptr) {
-                    if (imported.name == "dyld_stub_binder" ||
-                        imported.name == "_dyld_stub_binder") {
-                        uint64_t guestAddress = 0;
-                        const auto bridgeStatus = translatedBridge->bind(
-                            imported.name,
-                            [](auto&) {
-                                return core::Status::error(
-                                    core::StatusCode::Unsupported,
-                                    "legacy dyld stub binder executed under ARM64 DBT");
-                            },
-                            guestAddress);
-                        if (!bridgeStatus) bridgeFailure = bridgeStatus;
-                        return bridgeStatus ? std::optional<uint64_t>(guestAddress)
-                                            : std::nullopt;
-                    }
-                    if (const auto hostCall = compatibilityHostCalls_.find(imported.name);
-                        hostCall != compatibilityHostCalls_.end()) {
-                        if (hostCall->second.legacyGprOnly &&
-                            !legacyGprHandlerSupports(hostCall->second.abi)) {
-                            bridgeFailure = core::Status::error(
-                                core::StatusCode::Unsupported,
-                                "translated host symbol requires a typed ABI adapter: " +
-                                    imported.name);
-                            return std::nullopt;
-                        }
-                        uint64_t guestAddress = 0;
-                        const auto bridgeStatus = hostCall->second.tailCall
-                            ? translatedBridge->bindTailCall(
-                                  imported.name, hostCall->second.abi,
-                                  hostCall->second.handler, guestAddress)
-                            : translatedBridge->bind(
-                                  imported.name, hostCall->second.abi,
-                                  hostCall->second.handler, guestAddress);
-                        if (!bridgeStatus) bridgeFailure = bridgeStatus;
-                        return bridgeStatus ? std::optional<uint64_t>(guestAddress)
-                                            : std::nullopt;
-                    }
-                    if (const auto data = compatibilityDataSymbols_.find(imported.name);
-                        data != compatibilityDataSymbols_.end()) {
-                        return data->second.address;
-                    }
-                    if (compatibilitySymbols_.contains(imported.name)) {
-                        if (!imported.weakImport) {
-                            bridgeFailure = core::Status::error(
-                                core::StatusCode::Unsupported,
-                                "translated host symbol is untyped; register it as data or a host call: " +
-                                    imported.name);
-                        }
-                        return std::nullopt;
-                    }
-                } else {
-                    if (imported.name == "dyld_stub_binder" ||
-                        imported.name == "_dyld_stub_binder") {
-                        return reinterpret_cast<uint64_t>(&legacyDyldStubBinderSentinel);
-                    }
-                    if (const auto hostCall = compatibilityHostCalls_.find(imported.name);
-                        hostCall != compatibilityHostCalls_.end() &&
-                        hostCall->second.nativeAddress != 0) {
-                        return hostCall->second.nativeAddress;
-                    }
-                    if (const auto data = compatibilityDataSymbols_.find(imported.name);
-                        data != compatibilityDataSymbols_.end()) {
-                        return data->second.address;
-                    }
-                    if (const auto registered = compatibilitySymbols_.find(imported.name);
-                        registered != compatibilitySymbols_.end()) {
-                        return registered->second;
-                    }
-                }
-
-                void* handle = RTLD_DEFAULT;
-                if (imported.libraryOrdinal > 0) {
-                    const auto dependencyIndex =
-                        static_cast<size_t>(imported.libraryOrdinal - 1);
-                    if (dependencyIndex >= dependencies.size()) {
-                        return std::nullopt;
-                    }
-                    const auto& dependency = dependencies[dependencyIndex];
-                    if (initializationTraceEnabled() &&
-                        (dependency.disposition == DependencyDisposition::GuestImage ||
-                         dependency.disposition == DependencyDisposition::CompatibilityLayer ||
-                         dependency.disposition == DependencyDisposition::HostForward)) {
-                        const std::string& provider = dependency.targetInstallName.empty()
-                            ? dependency.installName : dependency.targetInstallName;
-                        if (!provider.empty() && tracedProviders.emplace(provider).second) {
-                            emitInitializationTrace(
-                                "provider-first-bind", {}, provider, imported.name);
-                        }
-                    }
-                    if (dependency.disposition == DependencyDisposition::GuestImage) {
-                        const auto image = guestExports.find(dependency.targetInstallName);
-                        if (image == guestExports.end()) {
-                            return std::nullopt;
-                        }
-                        const auto symbol = image->second.find(imported.name);
-                        return symbol == image->second.end()
-                                   ? std::nullopt
-                                   : std::optional<uint64_t>(symbol->second);
-                    }
-                    if (dependency.disposition == DependencyDisposition::CompatibilityLayer) {
-                        bool appKitProvider = dependency.targetInstallName == "@mosaic/AppKit";
-#if defined(_WIN32)
-                        if (!appKitProvider) {
-                            const auto* descriptor = shimRegistry_.resolve("AppKit");
-                            appKitProvider = descriptor != nullptr &&
-                                dependency.targetInstallName == descriptor->runtimeInstallName;
-                        }
-#endif
-                        if (appKitProvider) {
-                            if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
-                                appKitSymbol.has_value()) {
-                                return appKitSymbol;
-                            }
-                        }
-                    }
-#if defined(_WIN32)
-                    if (translatedBridge != nullptr &&
-                        dependency.disposition == DependencyDisposition::HostForward &&
-                        detail::isWin32LibObjCInstallName(dependency.targetInstallName)) {
-                        uint64_t providerAddress = 0;
-                        bool handled = false;
-                        const auto providerStatus = detail::bindWin32LibObjCProviderCall(
-                            imported.name, *translatedBridge, appKit_, providerAddress, handled);
-                        if (!providerStatus) {
-                            bridgeFailure = providerStatus;
-                            return std::nullopt;
-                        }
-                        if (handled) return providerAddress;
-                    }
-#endif
-                    if (translatedBridge != nullptr &&
-                        (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
-                         dependency.disposition == DependencyDisposition::HostForward)) {
-                        if (!imported.weakImport) {
-                            bridgeFailure = core::Status::error(
-                                core::StatusCode::Unsupported,
-                                "ARM64 DBT host/compatibility import requires a typed bridge: " +
-                                    imported.name);
-                        }
-                        return std::nullopt;
-                    }
-                    if (dependency.disposition ==
-                        DependencyDisposition::CompatibilityLayer) {
-                        std::string_view lookupName = imported.name;
-                        if (!lookupName.empty() && lookupName.front() == '_') {
-                            lookupName.remove_prefix(1);
-                        }
-                        const std::string terminatedName(lookupName);
-                        if (void* symbol = dlsym(RTLD_DEFAULT, terminatedName.c_str())) {
-                            return reinterpret_cast<uint64_t>(symbol);
-                        }
-                        if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
-                            appKitSymbol.has_value()) {
-                            return appKitSymbol;
-                        }
-                        return std::nullopt;
-                    }
-                    if (dependency.disposition != DependencyDisposition::HostForward) {
-                        return std::nullopt;
-                    }
-                    auto library = libraries.find(dependency.targetInstallName);
-                    if (library == libraries.end()) {
-                        void* opened = dlopen(dependency.targetInstallName.c_str(),
-                                              RTLD_LAZY | RTLD_LOCAL);
-                        if (opened == nullptr) {
-                            return std::nullopt;
-                        }
-                        auto retained = std::shared_ptr<void>(opened, [](void* value) {
-                            if (value != nullptr) {
-                                dlclose(value);
-                            }
-                        });
-                        library = libraries
-                                      .emplace(dependency.targetInstallName,
-                                               std::move(retained))
-                                      .first;
-                    }
-                    handle = library->second.get();
-                } else {
-                    for (const auto& [path, exports] : guestExports) {
-                        (void)path;
-                        if (const auto symbol = exports.find(imported.name);
-                            symbol != exports.end()) {
-                            return symbol->second;
-                        }
-                    }
-                    if (translatedBridge != nullptr) {
-                        if (!imported.weakImport) {
-                            bridgeFailure = core::Status::error(
-                                core::StatusCode::Unsupported,
-                                "ARM64 DBT flat host import requires a typed bridge: " +
-                                    imported.name);
-                        }
-                        return std::nullopt;
-                    }
-                    if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
-                        appKitSymbol.has_value()) {
-                        return appKitSymbol;
-                    }
-                }
-
-                std::string_view lookupName = imported.name;
-                if (!lookupName.empty() && lookupName.front() == '_') {
-                    lookupName.remove_prefix(1);
-                }
-                const std::string terminatedName(lookupName);
-                if (void* symbol = dlsym(handle, terminatedName.c_str())) {
-                    return reinterpret_cast<uint64_t>(symbol);
-                }
-                return std::nullopt;
-            });
-    };
-
-    const auto applyFixups =
-        [this](const std::string& path, loader::MappedImage& image,
-               const loader::SymbolResolver& resolver,
-               loader::ChainedFixupsInfo& fixups) -> core::Status {
-        const bool chained = image.info().chainedFixups.has_value();
-        emitInitializationTrace("fixup-enter", path,
-                                chained ? "chained" : "legacy-dyld");
-        const auto fixupStatus = chained
-            ? chainedFixups_.apply(path, image, resolver, fixups)
-            : legacyDyldFixups_.apply(path, image, resolver, fixups);
-        if (fixupStatus) {
-            emitInitializationTrace("fixup-complete", path,
-                                    chained ? "chained" : "legacy-dyld", {},
-                                    fixups.fixups.size());
-        }
-        return fixupStatus;
-    };
+    SymbolResolverContext linkContext;
+    linkContext.translatedBridge = translatedBridge;
+    status = populateGuestExports(prepared.guestImages, linkContext);
+    if (!status) return status;
 
     for (auto& guest : prepared.guestImages) {
-        const auto resolver = resolverFor(guest.plan.dependencies);
-        status = applyFixups(guest.plan.path, guest.image, resolver, guest.fixups);
+        const auto resolver = makeSymbolResolver(guest.plan.dependencies, linkContext);
+        status = applyImageFixups(guest.plan.path, guest.image, resolver, guest.fixups);
         if (!status) {
-            if (bridgeFailure.has_value()) return *bridgeFailure;
+            if (linkContext.bridgeFailure.has_value()) return *linkContext.bridgeFailure;
             return status;
         }
         bool threadLocalsPrepared = false;
@@ -451,11 +455,11 @@ core::Status ApplicationRuntime::prepareAtAddresses(
             return status;
         }
     }
-    const auto mainResolver = resolverFor(prepared.plan.dependencies);
-    status = applyFixups(prepared.plan.application.executablePath, prepared.image,
+    const auto mainResolver = makeSymbolResolver(prepared.plan.dependencies, linkContext);
+    status = applyImageFixups(prepared.plan.application.executablePath, prepared.image,
                          mainResolver, prepared.fixups);
     if (!status) {
-        if (bridgeFailure.has_value()) return *bridgeFailure;
+        if (linkContext.bridgeFailure.has_value()) return *linkContext.bridgeFailure;
         return status;
     }
     bool mainThreadLocalsPrepared = false;
@@ -469,7 +473,7 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     if (!status) {
         return status;
     }
-    for (auto& [installName, library] : libraries) {
+    for (auto& [installName, library] : linkContext.libraries) {
         (void)installName;
         prepared.retainedRuntimeObjects.push_back(std::move(library));
     }

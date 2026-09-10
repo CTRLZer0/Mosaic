@@ -54,15 +54,34 @@ uint8_t* hostAddress(const AArch64GuestMemoryRegion& region, uint64_t address) {
 #if MOSAIC_ENABLE_ARM64_DBT
 constexpr uint32_t kReturnSVC = 0x4D53;
 constexpr uint32_t kReturnInstruction = 0xD4000001U | (kReturnSVC << 5U);
-class DynarmicCallbacks final : public Dynarmic::A64::UserCallbacks {
+class DynarmicCallbacks final : public Dynarmic::A64::UserCallbacks,
+                               public AArch64GuestMemoryMapper {
 public:
-    DynarmicCallbacks(const std::vector<AArch64GuestMemoryRegion>& regions,
+    DynarmicCallbacks(std::vector<AArch64GuestMemoryRegion>& regions,
                       AArch64GuestServiceDispatcher* dispatcher)
         : regions_(regions), dispatcher_(dispatcher) {}
 
     void attach(Dynarmic::A64::Jit* jit) noexcept { jit_ = jit; }
     bool returned() const noexcept { return returned_; }
     const std::string& fault() const noexcept { return fault_; }
+
+    core::Status mapRegion(AArch64GuestMemoryRegion region) override {
+        if (region.hostBase == nullptr || region.size == 0 ||
+            region.guestBase > std::numeric_limits<uint64_t>::max() - region.size) {
+            return invalid("dynamic guest mapping is empty or overflows");
+        }
+        const uint64_t end = region.guestBase + region.size;
+        for (const auto& existing : regions_) {
+            if (existing.size == 0 ||
+                existing.guestBase > std::numeric_limits<uint64_t>::max() - existing.size) continue;
+            const uint64_t existingEnd = existing.guestBase + existing.size;
+            if (region.guestBase < existingEnd && existing.guestBase < end) {
+                return invalid("dynamic guest mapping overlaps an existing region");
+            }
+        }
+        regions_.push_back(region);
+        return core::Status::ok();
+    }
 
     std::optional<uint32_t> MemoryReadCode(uint64_t address) override {
         const auto* region = findRegion(regions_, address, sizeof(uint32_t),
@@ -113,6 +132,7 @@ public:
             frame.stackPointer = jit_->GetSP();
             frame.memory = std::span<const AArch64GuestMemoryRegion>(
                 regions_.data(), regions_.size());
+            frame.memoryMapper = this;
             const auto status = dispatcher_->dispatch(swi, frame);
             if (!status) {
                 fail("guest service dispatch failed: " + status.message, 0);
@@ -176,7 +196,7 @@ private:
         return result;
     }
 
-    const std::vector<AArch64GuestMemoryRegion>& regions_;
+    std::vector<AArch64GuestMemoryRegion>& regions_;
     AArch64GuestServiceDispatcher* dispatcher_ = nullptr;
     Dynarmic::A64::Jit* jit_ = nullptr;
     bool returned_ = false;

@@ -282,6 +282,14 @@ add_executable(mosaic_application_runtime_plan_test application_runtime_plan_tes
 target_link_libraries(mosaic_application_runtime_plan_test PRIVATE mosaic::runtime)
 add_test(NAME application_runtime_plan_contracts COMMAND mosaic_application_runtime_plan_test)
 
+add_executable(mosaic_guest_closure_planner_test guest_closure_planner_test.cpp)
+target_link_libraries(mosaic_guest_closure_planner_test PRIVATE mosaic::runtime)
+target_include_directories(mosaic_guest_closure_planner_test PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/runtime/src")
+mosaic_enable_warnings(mosaic_guest_closure_planner_test)
+add_test(NAME guest_closure_planner_contracts COMMAND mosaic_guest_closure_planner_test)
+set_tests_properties(guest_closure_planner_contracts PROPERTIES LABELS "runtime;loader;unit;host")
+
 if(APPLE)
     add_executable(mosaic_darwin_main_abi_test darwin_main_abi_test.cpp)
     target_link_libraries(mosaic_darwin_main_abi_test PRIVATE mosaic::runtime)
