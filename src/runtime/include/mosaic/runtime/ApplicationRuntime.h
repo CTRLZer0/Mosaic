@@ -10,6 +10,7 @@
 #include <mosaic/appkit/AppKitCompat.h>
 #include <mosaic/compatibility/CompatibilityAnalyzer.h>
 #include <mosaic/compatibility/SemanticContract.h>
+#include <mosaic/compatibility/ShimRegistry.h>
 #include <mosaic/core/Status.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
 #include <mosaic/exec/ExecutableMemory.h>
@@ -200,6 +201,9 @@ private:
     loader::CodeSignatureVerifier signatureVerifier_;
     loader::ChainedFixups chainedFixups_;
     loader::LegacyDyldFixups legacyDyldFixups_;
+#if defined(_WIN32)
+    compatibility::ShimRegistry shimRegistry_;
+#endif
     routing::FrameworkRouter router_;
     appkit::AppKitCompat appKit_;
     std::shared_ptr<exec::ExecutionProvider> executionProvider_;

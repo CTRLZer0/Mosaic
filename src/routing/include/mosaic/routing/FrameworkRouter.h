@@ -58,6 +58,10 @@ class FrameworkRouter {
 public:
     void addRoute(const std::string& installName, Route route);
 
+    /// Returns only a route explicitly registered by policy or caller.
+    /// Unlike resolve(), this never falls back to generic Apple host forwarding.
+    ResolvedRoute resolveExplicit(std::string_view installName) const;
+
     /// Returns a stable view into the routing table. The view remains valid
     /// until a later addRoute() potentially rehashes the table.
     ResolvedRoute resolve(std::string_view installName) const;

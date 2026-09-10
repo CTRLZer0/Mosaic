@@ -43,6 +43,7 @@ namespace {
 
 using detail::emitInitializationTrace;
 
+#if !defined(_WIN32)
 constexpr std::array<std::string_view, 9> kForwardedFrameworks{
     "Foundation", "CoreFoundation", "CoreGraphics", "QuartzCore", "Metal",
     "Security",   "Network",        "CFNetwork",     "AVFoundation",
@@ -50,6 +51,7 @@ constexpr std::array<std::string_view, 9> kForwardedFrameworks{
 constexpr std::array<std::string_view, 4> kCompatibilityFrameworks{
     "Cocoa", "IOKit", "OpenGL", "CoreServices",
 };
+#endif
 constexpr uint32_t kSectionTypeMask = 0xff;
 constexpr uint32_t kModuleInitializerPointers = 0x9;
 constexpr uint32_t kModuleTerminatorPointers = 0xa;
@@ -216,10 +218,13 @@ void retainExecution(std::vector<std::shared_ptr<exec::ExecutableMemory>> memori
     executions->push_back({std::move(memories), std::move(runtimeObjects)});
 }
 
+
+#if !defined(_WIN32)
 std::string frameworkInstallName(std::string_view framework) {
     return "/System/Library/Frameworks/" + std::string(framework) + ".framework/" +
            std::string(framework);
 }
+#endif
 
 exec::GuestMemoryAccess guestAccessForProtection(int32_t protection) {
     auto access = static_cast<exec::GuestMemoryAccess>(0);
@@ -478,6 +483,9 @@ ApplicationRuntime::ApplicationRuntime()
 ApplicationRuntime::ApplicationRuntime(
     std::shared_ptr<exec::ExecutionProvider> executionProvider)
     : executionProvider_(std::move(executionProvider)) {
+#if defined(_WIN32)
+    shimRegistry_ = compatibility::ShimRegistry::makeDefault();
+#else
     router_.addRoute("/usr/lib/libSystem.B.dylib", {"/usr/lib/libSystem.B.dylib", true});
     router_.addRoute("/usr/lib/libc++.1.dylib", {"/usr/lib/libc++.1.dylib", true});
     router_.addRoute("/usr/lib/libobjc.A.dylib", {"/usr/lib/libobjc.A.dylib", true});
@@ -493,6 +501,7 @@ ApplicationRuntime::ApplicationRuntime(
         const auto installName = frameworkInstallName(framework);
         router_.addRoute(installName, {installName, true});
     }
+#endif
 
     objc::initializeRuntimeBridge();
 #if defined(_WIN32)

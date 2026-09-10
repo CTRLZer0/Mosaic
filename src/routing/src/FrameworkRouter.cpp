@@ -90,20 +90,26 @@ void FrameworkRouter::addRoute(const std::string& installName, Route route) {
     routes_[installName] = std::move(route);
 }
 
-ResolvedRoute FrameworkRouter::resolve(std::string_view installName) const {
-    // Explicit routes have strict precedence over generic host forwarding.
+ResolvedRoute FrameworkRouter::resolveExplicit(std::string_view installName) const {
     if (const auto direct = routes_.find(installName); direct != routes_.end()) {
         return ResolvedRoute(&direct->second);
     }
-
-    // Canonicalize versioned framework paths before both explicit lookup and
-    // dynamic host probing so macOS '/Versions/A/' names resolve to the same
-    // provider as their canonical install name.
     if (const auto canonical = canonicalizedVersionedInstallName(installName);
         canonical.has_value()) {
         if (const auto found = routes_.find(*canonical); found != routes_.end()) {
             return ResolvedRoute(&found->second);
         }
+    }
+    return {};
+}
+
+ResolvedRoute FrameworkRouter::resolve(std::string_view installName) const {
+    if (const auto explicitRoute = resolveExplicit(installName)) return explicitRoute;
+
+    // Canonicalize versioned framework paths before generic host probing so
+    // macOS '/Versions/A/' names reach the equivalent platform install name.
+    if (const auto canonical = canonicalizedVersionedInstallName(installName);
+        canonical.has_value()) {
         if (isAppleSystemInstallName(*canonical)) {
             return ResolvedRoute(dynamicHostRoute(*canonical));
         }

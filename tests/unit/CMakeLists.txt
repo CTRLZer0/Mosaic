@@ -61,6 +61,11 @@ add_executable(mosaic_framework_router_test framework_router_test.cpp)
 target_link_libraries(mosaic_framework_router_test PRIVATE mosaic::routing)
 add_test(NAME framework_router_contracts COMMAND mosaic_framework_router_test)
 
+add_executable(mosaic_framework_route_resolver_test framework_route_resolver_test.cpp)
+target_link_libraries(mosaic_framework_route_resolver_test PRIVATE mosaic::runtime)
+add_test(NAME framework_route_resolver_contracts COMMAND mosaic_framework_route_resolver_test)
+set_tests_properties(framework_route_resolver_contracts PROPERTIES LABELS "routing;compatibility;runtime;unit")
+
 add_executable(mosaic_command_runtime_test command_runtime_test.cpp)
 target_link_libraries(mosaic_command_runtime_test PRIVATE mosaic::process)
 add_test(NAME command_runtime_contracts COMMAND mosaic_command_runtime_test)

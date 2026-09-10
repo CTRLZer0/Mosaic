@@ -1,5 +1,6 @@
 // Mosaic — application preflight and private dependency closure planning.
 // SPDX-License-Identifier: AGPL-3.0-only
+#include <mosaic/runtime/FrameworkRouteResolver.h>
 #include <mosaic/runtime/ApplicationRuntime.h>
 
 #include <algorithm>
@@ -184,9 +185,16 @@ core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, La
             const auto& installName = requester.dependencies[dependencyIndex];
             DependencyPlan dependency;
             dependency.installName = installName;
-            if (const auto route = router_.resolve(installName)) {
-                dependency.targetInstallName = route->targetInstallName;
-                dependency.disposition = route->forwardsToHost
+#if defined(_WIN32)
+            const auto resolvedRoute =
+                resolveFrameworkRoute(router_, shimRegistry_, installName);
+#else
+            std::optional<routing::Route> resolvedRoute;
+            if (const auto route = router_.resolve(installName)) resolvedRoute = *route;
+#endif
+            if (resolvedRoute) {
+                dependency.targetInstallName = resolvedRoute->targetInstallName;
+                dependency.disposition = resolvedRoute->forwardsToHost
                                              ? DependencyDisposition::HostForward
                                              : DependencyDisposition::CompatibilityLayer;
             } else if (const auto guestPath = resolveGuestDependencyPath(
