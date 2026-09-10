@@ -334,6 +334,14 @@ if(WIN32)
     target_link_libraries(mosaic_win32_appkit_runtime_test PRIVATE mosaic::appkit mosaic::exec mosaic::objc)
     mosaic_enable_warnings(mosaic_win32_appkit_runtime_test)
     add_test(NAME win32_appkit_runtime_contracts COMMAND mosaic_win32_appkit_runtime_test)
+
+    add_executable(mosaic_win32_libobjc_provider_test win32_libobjc_provider_test.cpp)
+    target_link_libraries(mosaic_win32_libobjc_provider_test PRIVATE
+        mosaic::runtime mosaic::appkit mosaic::exec mosaic::objc)
+    target_include_directories(mosaic_win32_libobjc_provider_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/runtime/src")
+    mosaic_enable_warnings(mosaic_win32_libobjc_provider_test)
+    add_test(NAME win32_libobjc_provider_contracts COMMAND mosaic_win32_libobjc_provider_test)
 endif()
 
 mosaic_label_current_directory_tests(BASE_LABELS unit host)

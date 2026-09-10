@@ -553,6 +553,13 @@ ApplicationRuntime::ApplicationRuntime(
             frame.scratch16 = frame.linkRegister;
             return core::Status::ok();
         }
+#if defined(_WIN32)
+        if (const auto hostMethod = objc::resolveWindowsHostMethod(receiver, selector);
+            hostMethod.has_value()) {
+            frame.scratch16 = hostMethod->implementation;
+            return core::Status::ok();
+        }
+#endif
 
         auto method = objc::resolveMethod(receiver, selector, true);
         if (!method.has_value()) {

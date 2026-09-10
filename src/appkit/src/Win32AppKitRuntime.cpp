@@ -56,22 +56,26 @@ Win32AppKitState& state() {
 
 std::optional<HostClassKind> classKindForToken(uint64_t token) {
     auto& value = state();
-    if (token == reinterpret_cast<uint64_t>(value.applicationClass)) {
+    const auto matches = [token](void* baseClass) {
+        return token == reinterpret_cast<uint64_t>(baseClass) ||
+            objc::isWindowsHostSubclassOf(reinterpret_cast<void*>(token), baseClass);
+    };
+    if (matches(value.applicationClass)) {
         return HostClassKind::Application;
     }
-    if (token == reinterpret_cast<uint64_t>(value.windowClass)) {
+    if (matches(value.windowClass)) {
         return HostClassKind::Window;
     }
-    if (token == reinterpret_cast<uint64_t>(value.viewClass)) {
+    if (matches(value.viewClass)) {
         return HostClassKind::View;
     }
-    if (token == reinterpret_cast<uint64_t>(value.textFieldClass)) {
+    if (matches(value.textFieldClass)) {
         return HostClassKind::TextField;
     }
-    if (token == reinterpret_cast<uint64_t>(value.buttonClass)) {
+    if (matches(value.buttonClass)) {
         return HostClassKind::Button;
     }
-    if (token == reinterpret_cast<uint64_t>(value.eventClass)) {
+    if (matches(value.eventClass)) {
         return HostClassKind::Event;
     }
     return std::nullopt;

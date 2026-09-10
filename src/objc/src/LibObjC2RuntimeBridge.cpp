@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -35,6 +36,8 @@ struct BridgeState {
     std::unordered_map<std::string, uint64_t> guestByName;
     std::unordered_map<uint64_t, uint64_t> pendingSuperclassByGuest;
     std::unordered_map<runtime::Method, GuestMethodPayload> guestMethods;
+    std::unordered_set<runtime::Class> hostClasses;
+    std::unordered_set<runtime::Object> hostObjects;
     std::vector<detail::CategoryDescriptor> pendingCategories;
 };
 
@@ -296,7 +299,16 @@ core::Status ensureWindowsHostClass(std::string_view className,
     const std::string name(className);
     const std::string superName(superclassName);
     if (auto existing = runtime::objc_getClass(name.c_str()); existing != nullptr) {
-        outClass = static_cast<void*>(runtime::classFromObject(existing));
+        const auto cls = runtime::classFromObject(existing);
+        {
+            auto& state = bridgeState();
+            std::lock_guard lock(state.mutex);
+            state.hostClasses.insert(cls);
+            if (auto meta = runtime::object_getClass(runtime::objectFromClass(cls)); meta != nullptr) {
+                state.hostClasses.insert(meta);
+            }
+        }
+        outClass = static_cast<void*>(cls);
         return core::Status::ok();
     }
 
@@ -316,6 +328,14 @@ core::Status ensureWindowsHostClass(std::string_view className,
                                    "libobjc2 could not allocate host compatibility class");
     }
     runtime::objc_registerClassPair(cls);
+    {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        state.hostClasses.insert(cls);
+        if (auto meta = runtime::object_getClass(runtime::objectFromClass(cls)); meta != nullptr) {
+            state.hostClasses.insert(meta);
+        }
+    }
     outClass = static_cast<void*>(cls);
     return core::Status::ok();
 }
@@ -323,8 +343,208 @@ core::Status ensureWindowsHostClass(std::string_view className,
 void* createWindowsHostObject(void* hostClass) {
     if (hostClass == nullptr) return nullptr;
     runtime::ensureRuntimeInitialized();
-    return static_cast<void*>(runtime::class_createInstance(
-        static_cast<runtime::Class>(hostClass), 0));
+    auto& state = bridgeState();
+    {
+        std::lock_guard lock(state.mutex);
+        if (!state.hostClasses.contains(static_cast<runtime::Class>(hostClass))) return nullptr;
+    }
+    auto object = runtime::class_createInstance(
+        static_cast<runtime::Class>(hostClass), 0);
+    if (object != nullptr) {
+        std::lock_guard lock(state.mutex);
+        state.hostObjects.insert(object);
+    }
+    return static_cast<void*>(object);
+}
+
+core::Status allocateWindowsHostClass(void* superclass,
+                                      std::string_view className,
+                                      size_t extraBytes,
+                                      void*& outClass) {
+    runtime::ensureRuntimeInitialized();
+    const std::string name(className);
+    auto& state = bridgeState();
+    if (superclass != nullptr) {
+        std::lock_guard lock(state.mutex);
+        if (!state.hostClasses.contains(static_cast<runtime::Class>(superclass))) {
+            return core::Status::error(core::StatusCode::InvalidArgument,
+                                       "libobjc2 superclass is not a tracked host class");
+        }
+    }
+    auto cls = runtime::objc_allocateClassPair(
+        static_cast<runtime::Class>(superclass), name.c_str(), extraBytes);
+    if (cls == nullptr) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "libobjc2 could not allocate host class");
+    }
+    {
+        std::lock_guard lock(state.mutex);
+        state.hostClasses.insert(cls);
+        if (auto meta = runtime::object_getClass(runtime::objectFromClass(cls)); meta != nullptr) {
+            state.hostClasses.insert(meta);
+        }
+    }
+    outClass = static_cast<void*>(cls);
+    return core::Status::ok();
+}
+
+void registerWindowsHostClass(void* hostClass) {
+    if (hostClass == nullptr) return;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    {
+        std::lock_guard lock(state.mutex);
+        if (!state.hostClasses.contains(static_cast<runtime::Class>(hostClass))) return;
+    }
+    runtime::objc_registerClassPair(static_cast<runtime::Class>(hostClass));
+}
+
+core::Status addWindowsGuestMethod(void* hostClass, uint64_t selector,
+                                   uint64_t guestImplementation,
+                                   std::string_view typeEncoding,
+                                   bool& added) {
+    added = false;
+    if (hostClass == nullptr || selector == 0 || guestImplementation == 0) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "invalid libobjc2 class_addMethod arguments");
+    }
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    auto cls = static_cast<runtime::Class>(hostClass);
+    {
+        std::lock_guard lock(state.mutex);
+        if (!state.hostClasses.contains(cls)) {
+            return core::Status::error(core::StatusCode::InvalidArgument,
+                                       "libobjc2 class_addMethod target is not tracked");
+        }
+    }
+    auto sel = reinterpret_cast<runtime::Selector>(selector);
+    const std::string types(typeEncoding);
+    added = runtime::class_addMethod(cls, sel, &guestMethodSentinel,
+                                     types.c_str()) != 0;
+    if (!added) return core::Status::ok();
+    const auto method = runtime::class_getInstanceMethod(cls, sel);
+    if (method == nullptr) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "libobjc2 lost the newly-added guest method");
+    }
+    std::lock_guard lock(state.mutex);
+    state.guestMethods.insert_or_assign(
+        method, GuestMethodPayload{guestImplementation,
+            reinterpret_cast<uint64_t>(hostClass), types, false});
+    return core::Status::ok();
+}
+
+bool isWindowsHostClass(void* hostClass) {
+    if (hostClass == nullptr) return false;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    return state.hostClasses.contains(static_cast<runtime::Class>(hostClass));
+}
+
+bool isWindowsHostSubclassOf(void* hostClass, void* superclass) {
+    if (hostClass == nullptr || superclass == nullptr) return false;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    auto cls = static_cast<runtime::Class>(hostClass);
+    const auto target = static_cast<runtime::Class>(superclass);
+    if (!state.hostClasses.contains(cls) ||
+        !state.hostClasses.contains(target)) return false;
+    for (; cls != nullptr; cls = runtime::class_getSuperclass(cls)) {
+        if (cls == target) return true;
+    }
+    return false;
+}
+
+std::optional<ObjectiveCMethodResolution> resolveWindowsHostMethod(
+    uint64_t receiver, uint64_t selector) {
+    if (receiver == 0 || selector == 0) return std::nullopt;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    const auto sel = reinterpret_cast<runtime::Selector>(selector);
+    runtime::Method method = nullptr;
+    const auto cls = reinterpret_cast<runtime::Class>(receiver);
+    if (state.hostClasses.contains(cls)) {
+        method = runtime::class_getClassMethod(cls, sel);
+    } else {
+        const auto object = reinterpret_cast<runtime::Object>(receiver);
+        if (!state.hostObjects.contains(object)) return std::nullopt;
+        method = runtime::class_getInstanceMethod(runtime::object_getClass(object), sel);
+    }
+    if (method == nullptr) return std::nullopt;
+    const auto payload = state.guestMethods.find(method);
+    if (payload == state.guestMethods.end()) return std::nullopt;
+    ObjectiveCMethodResolution result;
+    result.implementation = payload->second.implementation;
+    result.ownerClass = payload->second.ownerClass;
+    result.typeEncoding = payload->second.types;
+    result.classMethod = payload->second.classMethod;
+    return result;
+}
+
+bool retainWindowsHostObject(uint64_t object, uint64_t& result) {
+    if (object == 0) { result = 0; return true; }
+    runtime::ensureRuntimeInitialized();
+    const auto value = reinterpret_cast<runtime::Object>(object);
+    {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(object))) {
+            result = object;
+            return true;
+        }
+        if (!state.hostObjects.contains(value)) return false;
+    }
+    result = reinterpret_cast<uint64_t>(runtime::objc_retain(value));
+    return true;
+}
+
+bool retainAutoreleaseWindowsHostObject(uint64_t object, uint64_t& result) {
+    if (object == 0) { result = 0; return true; }
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(object)) ||
+        state.hostObjects.contains(reinterpret_cast<runtime::Object>(object))) {
+        result = object;
+        return true;
+    }
+    return false;
+}
+
+bool autoreleaseReturnWindowsHostObject(uint64_t object, uint64_t& result) {
+    return retainAutoreleaseWindowsHostObject(object, result);
+}
+
+bool releaseWindowsHostObject(uint64_t object) {
+    if (object == 0) return true;
+    runtime::ensureRuntimeInitialized();
+    const auto value = reinterpret_cast<runtime::Object>(object);
+    {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(object))) return true;
+        if (!state.hostObjects.contains(value)) return false;
+        if (runtime::object_getRetainCount_np(value) <= 1) state.hostObjects.erase(value);
+    }
+    runtime::objc_release(value);
+    return true;
+}
+
+bool handleWindowsEnumerationMutation(uint64_t object) {
+    if (object == 0) return false;
+    runtime::ensureRuntimeInitialized();
+    const auto value = reinterpret_cast<runtime::Object>(object);
+    {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        if (!state.hostObjects.contains(value)) return false;
+    }
+    runtime::objc_enumerationMutation(value);
+    return true;
 }
 
 core::Status prepareImage(loader::MappedImage& image, ObjectiveCImageInfo& out) {

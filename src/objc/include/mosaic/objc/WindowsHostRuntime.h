@@ -4,9 +4,13 @@
 
 #if defined(_WIN32)
 
+#include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string_view>
 
 #include <mosaic/core/Status.h>
+#include <mosaic/objc/RuntimeBridge.h>
 
 namespace mosaic::objc {
 
@@ -14,6 +18,21 @@ core::Status ensureWindowsHostClass(std::string_view className,
                                     std::string_view superclassName,
                                     void*& outClass);
 void* createWindowsHostObject(void* hostClass);
+core::Status allocateWindowsHostClass(void* superclass, std::string_view className,
+                                      size_t extraBytes, void*& outClass);
+void registerWindowsHostClass(void* hostClass);
+core::Status addWindowsGuestMethod(void* hostClass, uint64_t selector,
+                                   uint64_t guestImplementation,
+                                   std::string_view typeEncoding, bool& added);
+bool isWindowsHostClass(void* hostClass);
+bool isWindowsHostSubclassOf(void* hostClass, void* superclass);
+std::optional<ObjectiveCMethodResolution> resolveWindowsHostMethod(
+    uint64_t receiver, uint64_t selector);
+bool retainWindowsHostObject(uint64_t object, uint64_t& result);
+bool retainAutoreleaseWindowsHostObject(uint64_t object, uint64_t& result);
+bool autoreleaseReturnWindowsHostObject(uint64_t object, uint64_t& result);
+bool releaseWindowsHostObject(uint64_t object);
+bool handleWindowsEnumerationMutation(uint64_t object);
 
 }  // namespace mosaic::objc
 

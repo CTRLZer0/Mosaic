@@ -27,6 +27,13 @@ Class objc_allocateClassPair(Class superclass, const char* name, size_t extraByt
 void objc_registerClassPair(Class cls);
 void objc_disposeClassPair(Class cls);
 Object class_createInstance(Class cls, size_t extraBytes);
+Object objc_alloc(Class cls);
+size_t object_getRetainCount_np(Object object);
+Object objc_retain(Object object);
+void objc_release(Object object);
+Object objc_retainAutorelease(Object object);
+Object objc_autoreleaseReturnValue(Object object);
+void objc_enumerationMutation(Object object);
 Class object_getClass(Object object);
 Class class_getSuperclass(Class cls);
 Class class_setSuperclass(Class cls, Class superclass);

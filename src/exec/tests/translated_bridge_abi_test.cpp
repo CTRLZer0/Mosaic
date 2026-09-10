@@ -57,6 +57,37 @@ int main() {
             "objc_msgSend requires selector-derived runtime signature");
     require(validTranslatedBridgeABI(messageABI), "Objective-C ABI validates");
 
+    for (const auto symbol : {"_objc_alloc_init", "_objc_claimAutoreleasedReturnValue",
+                              "_objc_opt_class"}) {
+        const auto abi = darwinBridgeABIForSymbol(symbol);
+        require(abi.callingConvention == TranslatedBridgeCallingConvention::DarwinC &&
+                    abi.result == TranslatedBridgeValueClass::GPR &&
+                    abi.argumentCount == 1 &&
+                    abi.arguments[0] == TranslatedBridgeValueClass::GPR,
+                "modern Objective-C unary ABI is preserved");
+        require(validTranslatedBridgeABI(abi), "modern Objective-C ABI validates");
+    }
+    const auto stackFailABI = darwinBridgeABIForSymbol("___stack_chk_fail");
+    require(stackFailABI.result == TranslatedBridgeValueClass::Void &&
+                stackFailABI.argumentCount == 0,
+            "Darwin stack protector failure ABI is preserved");
+    require(validTranslatedBridgeABI(stackFailABI), "stack protector ABI validates");
+    const auto fwriteABI = darwinBridgeABIForSymbol("_fwrite");
+    require(fwriteABI.result == TranslatedBridgeValueClass::GPR &&
+                fwriteABI.argumentCount == 4,
+            "fwrite preserves its four GPR arguments");
+    require(validTranslatedBridgeABI(fwriteABI), "fwrite ABI validates");
+    const auto fprintfABI = darwinBridgeABIForSymbol("_fprintf");
+    require(fprintfABI.variadic && fprintfABI.argumentCount == 2,
+            "fprintf remains explicitly variadic");
+    require(validTranslatedBridgeABI(fprintfABI), "fprintf ABI validates");
+
+    const auto mutationABI = darwinBridgeABIForSymbol("_objc_enumerationMutation");
+    require(mutationABI.result == TranslatedBridgeValueClass::Void &&
+                mutationABI.argumentCount == 1,
+            "Objective-C enumeration mutation ABI is preserved");
+    require(validTranslatedBridgeABI(mutationABI), "enumeration mutation ABI validates");
+
     const auto unknown = darwinBridgeABIForSymbol("_mosaic_unknown_symbol");
     require(unknown.callingConvention ==
                 TranslatedBridgeCallingConvention::Unspecified,

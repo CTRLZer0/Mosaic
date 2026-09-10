@@ -13,6 +13,9 @@
 
 #include "ApplicationRuntimeTrace.h"
 #include "ThreadLocalVariables.h"
+#if defined(_WIN32)
+#include "Win32LibObjCProvider.h"
+#endif
 
 namespace mosaic::runtime {
 namespace {
@@ -313,6 +316,21 @@ core::Status ApplicationRuntime::prepareAtAddresses(
                             }
                         }
                     }
+#if defined(_WIN32)
+                    if (translatedBridge != nullptr &&
+                        dependency.disposition == DependencyDisposition::HostForward &&
+                        detail::isWin32LibObjCInstallName(dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = detail::bindWin32LibObjCProviderCall(
+                            imported.name, *translatedBridge, appKit_, providerAddress, handled);
+                        if (!providerStatus) {
+                            bridgeFailure = providerStatus;
+                            return std::nullopt;
+                        }
+                        if (handled) return providerAddress;
+                    }
+#endif
                     if (translatedBridge != nullptr &&
                         (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
                          dependency.disposition == DependencyDisposition::HostForward)) {

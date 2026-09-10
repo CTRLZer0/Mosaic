@@ -95,6 +95,22 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     }
     if (symbol == "free") return cABI(Value::Void, {Value::GPR});
     if (symbol == "abort") return cABI(Value::Void, {});
+    if (symbol == "__stack_chk_fail") return cABI(Value::Void, {});
+    if (symbol == "_exit") return cABI(Value::Void, {Value::GPR});
+    if (symbol == "abort_report_np") {
+        return cABI(Value::Void, {Value::GPR}, true);
+    }
+    if (symbol == "fprintf") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR}, true);
+    }
+    if (symbol == "fwrite") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "signal") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "sleep") return cABI(Value::GPR, {Value::GPR});
 
     if (symbolIsAny(symbol, {"getpid", "getppid", "getuid", "geteuid", "getgid",
                              "getegid", "arc4random", "mach_absolute_time",
@@ -185,12 +201,13 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
                              "objc_retainAutorelease", "objc_autoreleaseReturnValue",
                              "objc_retainAutoreleaseReturnValue",
                              "objc_retainAutoreleasedReturnValue",
-                             "objc_unsafeClaimAutoreleasedReturnValue"})) {
+                             "objc_claimAutoreleasedReturnValue",
+                             "objc_unsafeClaimAutoreleasedReturnValue", "objc_opt_class"})) {
         return cABI(Value::GPR, {Value::GPR});
     }
     if (symbolIsAny(symbol, {"objc_release", "objc_destroyWeak", "objc_autoreleasePoolPop",
                              "objc_registerClassPair", "objc_disposeClassPair",
-                             "_Block_release"})) {
+                             "objc_enumerationMutation", "_Block_release"})) {
         return cABI(Value::Void, {Value::GPR});
     }
     if (symbolIsAny(symbol, {"objc_storeWeak", "objc_initWeak"})) {
@@ -203,7 +220,9 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::GPR, {Value::GPR});
     }
     if (symbol == "objc_autoreleasePoolPush") return cABI(Value::GPR, {});
-    if (symbol == "objc_alloc") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "objc_alloc" || symbol == "objc_alloc_init") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
     if (symbol == "_Block_object_assign") {
         return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
     }
