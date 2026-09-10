@@ -113,6 +113,21 @@ int main() {
     require(appKit.attachedViewCount() >= 2,
             "Win32 presenter tracks the attached AppKit view hierarchy");
 
+    const auto alertClass = appKit.symbolAddressFor("_OBJC_CLASS_$_NSAlert");
+    require(alertClass.has_value() && *alertClass != 0,
+            "NSAlert compatibility class token is exported");
+    uint64_t alert = 0;
+    require(appKit.allocateCompatibilityObject(*alertClass, alert) && alert != 0,
+            "objc_alloc creates a Win32 NSAlert compatibility object");
+    frame = {};
+    frame.generalPurpose[0] = alert;
+    frame.generalPurpose[1] = mosaic::objc::internSelector("runModal");
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "NSAlert runModal is translated");
+    require(frame.generalPurpose[0] == 1000,
+            "NSAlert runModal returns NSAlertFirstButtonReturn");
+
     uint64_t invalid = 0;
     require(!appKit.allocateCompatibilityObject(0xdeadbeefULL, invalid),
             "unknown AppKit class tokens are rejected");

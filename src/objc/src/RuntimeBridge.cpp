@@ -420,6 +420,12 @@ void* nativeClass(std::string_view className) {
     return static_cast<void*>(objc_getClass(name.c_str()));
 }
 
+void* nativeMetaClass(std::string_view className) {
+    const std::string name(className);
+    Class cls = objc_getClass(name.c_str());
+    return cls == nullptr ? nullptr : static_cast<void*>(object_getClass(cls));
+}
+
 core::Status prepareImage(loader::MappedImage& image, ObjectiveCImageInfo& out) {
     ObjectiveCImageInfo prepared;
     for (const auto& segment : image.info().segments) {
@@ -680,6 +686,10 @@ bool hasNativeClass(std::string_view) {
 }
 
 void* nativeClass(std::string_view) {
+    return nullptr;
+}
+
+void* nativeMetaClass(std::string_view) {
     return nullptr;
 }
 

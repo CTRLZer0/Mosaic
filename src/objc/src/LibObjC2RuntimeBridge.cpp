@@ -292,6 +292,13 @@ void* nativeClass(std::string_view className) {
         runtime::objc_getClass(terminated.c_str())));
 }
 
+void* nativeMetaClass(std::string_view className) {
+    const auto cls = static_cast<runtime::Class>(nativeClass(className));
+    if (cls == nullptr) return nullptr;
+    return static_cast<void*>(
+        runtime::object_getClass(runtime::objectFromClass(cls)));
+}
+
 core::Status ensureWindowsHostClass(std::string_view className,
                                     std::string_view superclassName,
                                     void*& outClass) {

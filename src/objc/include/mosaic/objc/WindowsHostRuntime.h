@@ -12,6 +12,8 @@
 #include <mosaic/core/Status.h>
 #include <mosaic/objc/RuntimeBridge.h>
 
+namespace mosaic::exec { struct AArch64GuestServiceCallFrame; }
+
 namespace mosaic::objc {
 
 core::Status ensureWindowsHostClass(std::string_view className,
@@ -28,6 +30,8 @@ bool isWindowsHostClass(void* hostClass);
 bool isWindowsHostSubclassOf(void* hostClass, void* superclass);
 std::optional<ObjectiveCMethodResolution> resolveWindowsHostMethod(
     uint64_t receiver, uint64_t selector);
+core::Status dispatchWindowsHostRuntimeMessage(
+    exec::AArch64GuestServiceCallFrame& frame, bool& handled);
 bool retainWindowsHostObject(uint64_t object, uint64_t& result);
 bool retainAutoreleaseWindowsHostObject(uint64_t object, uint64_t& result);
 bool autoreleaseReturnWindowsHostObject(uint64_t object, uint64_t& result);

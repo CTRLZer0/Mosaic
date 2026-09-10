@@ -48,6 +48,25 @@ core::Status bindWin32LibObjCProviderCall(
     handled = true;
     const auto symbol = bareSymbol(symbolName);
 
+    constexpr std::string_view kClassPrefix = "OBJC_CLASS_$_";
+    if (symbol.starts_with(kClassPrefix)) {
+        if (void* cls = objc::nativeClass(symbol.substr(kClassPrefix.size())); cls != nullptr) {
+            guestAddress = reinterpret_cast<uint64_t>(cls);
+            return core::Status::ok();
+        }
+        handled = false;
+        return core::Status::ok();
+    }
+    constexpr std::string_view kMetaClassPrefix = "OBJC_METACLASS_$_";
+    if (symbol.starts_with(kMetaClassPrefix)) {
+        if (void* cls = objc::nativeMetaClass(symbol.substr(kMetaClassPrefix.size())); cls != nullptr) {
+            guestAddress = reinterpret_cast<uint64_t>(cls);
+            return core::Status::ok();
+        }
+        handled = false;
+        return core::Status::ok();
+    }
+
     if (symbol == "objc_allocateClassPair") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
             std::string name;

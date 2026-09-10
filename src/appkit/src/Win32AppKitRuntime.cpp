@@ -28,12 +28,15 @@ enum class HostClassKind : uint8_t {
     TextField,
     Button,
     Event,
+    Alert,
 };
 struct HostObject {
     HostClassKind kind;
     void* platformWindow = nullptr;
     void* platformView = nullptr;
     uint64_t contentViewObject = 0;
+    uint64_t messageTextObject = 0;
+    uint64_t informativeTextObject = 0;
 };
 
 struct Win32AppKitState {
@@ -44,6 +47,7 @@ struct Win32AppKitState {
     void* textFieldClass = nullptr;
     void* buttonClass = nullptr;
     void* eventClass = nullptr;
+    void* alertClass = nullptr;
     uint64_t applicationObject = 0;
     std::mutex mutex;
     std::unordered_map<uint64_t, std::unique_ptr<HostObject>> objects;
@@ -77,6 +81,9 @@ std::optional<HostClassKind> classKindForToken(uint64_t token) {
     }
     if (matches(value.eventClass)) {
         return HostClassKind::Event;
+    }
+    if (matches(value.alertClass)) {
+        return HostClassKind::Alert;
     }
     return std::nullopt;
 }
@@ -159,6 +166,8 @@ core::Status initializeWin32AppKitRuntime(
     if (!status) return status;
     status = ensureClass("NSEvent", "NSObject", value.eventClass);
     if (!status) return status;
+    status = ensureClass("NSAlert", "NSObject", value.alertClass);
+    if (!status) return status;
 
     void* application = objc::createWindowsHostObject(value.applicationClass);
     value.applicationObject = reinterpret_cast<uint64_t>(application);
@@ -176,6 +185,8 @@ core::Status initializeWin32AppKitRuntime(
                     reinterpret_cast<uint64_t>(value.buttonClass));
     symbols.emplace("_OBJC_CLASS_$_NSEvent",
                     reinterpret_cast<uint64_t>(value.eventClass));
+    symbols.emplace("_OBJC_CLASS_$_NSAlert",
+                    reinterpret_cast<uint64_t>(value.alertClass));
     return core::Status::ok();
 }
 
@@ -227,6 +238,14 @@ core::Status dispatchWin32AppKitMessage(
             handled = true;
             return core::Status::ok();
         }
+        if (*kind == HostClassKind::Alert && selector == "alertWithError:") {
+            uint64_t objectToken = 0;
+            if (!allocateWin32AppKitObject(receiver, objectToken))
+                return core::Status::error(core::StatusCode::InternalError, "could not allocate NSAlert");
+            frame.generalPurpose[0] = objectToken;
+            handled = true;
+            return core::Status::ok();
+        }
         if (*kind == HostClassKind::Button && selector == "buttonWithTitle:target:action:") {
             uint64_t objectToken = 0;
             if (!allocateWin32AppKitObject(receiver, objectToken))
@@ -247,6 +266,21 @@ core::Status dispatchWin32AppKitMessage(
     handled = true;
     if (selector == "init") {
         frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (object->kind == HostClassKind::Alert) {
+        if (selector == "setMessageText:") object->messageTextObject = frame.generalPurpose[2];
+        else if (selector == "messageText") frame.generalPurpose[0] = object->messageTextObject;
+        else if (selector == "setInformativeText:") object->informativeTextObject = frame.generalPurpose[2];
+        else if (selector == "informativeText") frame.generalPurpose[0] = object->informativeTextObject;
+        else if (selector == "runModal") frame.generalPurpose[0] = 1000;
+        else if (selector == "addButtonWithTitle:") {
+            uint64_t button = 0;
+            if (!allocateWin32AppKitObject(
+                    reinterpret_cast<uint64_t>(state().buttonClass), button))
+                return core::Status::error(core::StatusCode::InternalError, "could not allocate NSAlert button");
+            frame.generalPurpose[0] = button;
+        } else handled = false;
         return core::Status::ok();
     }
     if (object->kind == HostClassKind::Application) {

@@ -59,6 +59,22 @@ int main() {
     uint64_t guestAddress = 0;
     bool handled = false;
     Status status = runtime::bindWin32LibObjCProviderCall(
+        "_OBJC_CLASS_$_NSObject", bridge, appKit, guestAddress, handled);
+    require(status && handled && guestAddress == reinterpret_cast<uint64_t>(nsObject),
+            "NSObject class import resolves to the shared libobjc2 class object");
+
+    void* nsObjectMeta = objc::nativeMetaClass("NSObject");
+    require(nsObjectMeta != nullptr, "NSObject libobjc2 metaclass is available");
+    guestAddress = 0;
+    handled = false;
+    status = runtime::bindWin32LibObjCProviderCall(
+        "_OBJC_METACLASS_$_NSObject", bridge, appKit, guestAddress, handled);
+    require(status && handled && guestAddress == reinterpret_cast<uint64_t>(nsObjectMeta),
+            "NSObject metaclass import resolves to the shared libobjc2 metaclass");
+
+    guestAddress = 0;
+    handled = false;
+    status = runtime::bindWin32LibObjCProviderCall(
         "_objc_allocateClassPair", bridge, appKit, guestAddress, handled);
     require(status && handled && guestAddress != 0,
             "objc_allocateClassPair binds through libobjc provider");

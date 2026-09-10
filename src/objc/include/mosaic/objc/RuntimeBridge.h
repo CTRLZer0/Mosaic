@@ -39,6 +39,7 @@ std::optional<ObjectiveCMethodResolution> resolveMethod(
 void initializeRuntimeBridge();
 bool hasNativeClass(std::string_view className);
 void* nativeClass(std::string_view className);
+void* nativeMetaClass(std::string_view className);
 core::Status prepareImage(loader::MappedImage& image, ObjectiveCImageInfo& out);
 core::Status registerImage(const loader::MappedImage& image, ObjectiveCImageInfo& info);
 
