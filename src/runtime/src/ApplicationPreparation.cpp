@@ -297,11 +297,20 @@ core::Status ApplicationRuntime::prepareAtAddresses(
                                    ? std::nullopt
                                    : std::optional<uint64_t>(symbol->second);
                     }
-                    if (dependency.disposition == DependencyDisposition::CompatibilityLayer &&
-                        dependency.targetInstallName == "@mosaic/AppKit") {
-                        if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
-                            appKitSymbol.has_value()) {
-                            return appKitSymbol;
+                    if (dependency.disposition == DependencyDisposition::CompatibilityLayer) {
+                        bool appKitProvider = dependency.targetInstallName == "@mosaic/AppKit";
+#if defined(_WIN32)
+                        if (!appKitProvider) {
+                            const auto* descriptor = shimRegistry_.resolve("AppKit");
+                            appKitProvider = descriptor != nullptr &&
+                                dependency.targetInstallName == descriptor->runtimeInstallName;
+                        }
+#endif
+                        if (appKitProvider) {
+                            if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
+                                appKitSymbol.has_value()) {
+                                return appKitSymbol;
+                            }
                         }
                     }
                     if (translatedBridge != nullptr &&
