@@ -6,12 +6,21 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
 
 #ifndef MOSAIC_ENABLE_ARM64_DBT
 #define MOSAIC_ENABLE_ARM64_DBT 0
@@ -51,15 +60,42 @@ uint8_t* hostAddress(const AArch64GuestMemoryRegion& region, uint64_t address) {
     return region.hostBase + static_cast<size_t>(address - region.guestBase);
 }
 
+bool hostBackingAccessible(const uint8_t* address, size_t size, bool write) {
+    if (address == nullptr || size == 0) return false;
+#if defined(_WIN32)
+    const uintptr_t start = reinterpret_cast<uintptr_t>(address);
+    if (start > (std::numeric_limits<uintptr_t>::max)() - size) return false;
+    const uintptr_t end = start + size;
+    uintptr_t cursor = start;
+    while (cursor < end) {
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &info, sizeof(info)) == 0 ||
+            info.State != MEM_COMMIT || (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return false;
+        const bool writable = info.Protect == PAGE_READWRITE || info.Protect == PAGE_WRITECOPY ||
+                              info.Protect == PAGE_EXECUTE_READWRITE || info.Protect == PAGE_EXECUTE_WRITECOPY;
+        if (write && !writable) return false;
+        const uintptr_t regionEnd = reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
+        if (regionEnd <= cursor) return false;
+        cursor = (std::min)(end, regionEnd);
+    }
+#else
+    (void)write;
+#endif
+    return true;
+}
+
 #if MOSAIC_ENABLE_ARM64_DBT
 constexpr uint32_t kReturnSVC = 0x4D53;
 constexpr uint32_t kReturnInstruction = 0xD4000001U | (kReturnSVC << 5U);
+std::mutex gFallbackAtomicMutex;
 class DynarmicCallbacks final : public Dynarmic::A64::UserCallbacks,
                                public AArch64GuestMemoryMapper {
 public:
     DynarmicCallbacks(std::vector<AArch64GuestMemoryRegion>& regions,
-                      AArch64GuestServiceDispatcher* dispatcher)
-        : regions_(regions), dispatcher_(dispatcher) {}
+                      AArch64GuestServiceDispatcher* dispatcher,
+                      uint64_t invocationReturnAddress)
+        : regions_(regions), dispatcher_(dispatcher),
+          invocationReturnAddress_(invocationReturnAddress) {}
 
     void attach(Dynarmic::A64::Jit* jit) noexcept { jit_ = jit; }
     bool returned() const noexcept { return returned_; }
@@ -90,8 +126,13 @@ public:
             fail("execute from unmapped/non-executable guest address", address);
             return std::nullopt;
         }
+        const auto* backing = hostAddress(*region, address);
+        if (!hostBackingAccessible(backing, sizeof(uint32_t), false)) {
+            fail("execute from inaccessible host backing", address);
+            return std::nullopt;
+        }
         uint32_t value = 0;
-        std::memcpy(&value, hostAddress(*region, address), sizeof(value));
+        std::memcpy(&value, backing, sizeof(value));
         return value;
     }
 
@@ -111,10 +152,93 @@ public:
         write(address, value);
     }
 
-    void InterpreterFallback(uint64_t pc, size_t) override {
-        fail("Dynarmic requested an interpreter fallback at guest PC", pc);
-    }
+    void InterpreterFallback(uint64_t pc, size_t numInstructions) override {
+        if (jit_ == nullptr || numInstructions == 0) {
+            fail("Dynarmic requested an invalid interpreter fallback", pc);
+            return;
+        }
+        auto readWidth = [this](uint64_t address, size_t width) -> uint64_t {
+            switch (width) {
+                case 1: return MemoryRead8(address);
+                case 2: return MemoryRead16(address);
+                case 4: return MemoryRead32(address);
+                case 8: return MemoryRead64(address);
+                default: return 0;
+            }
+        };
+        auto writeWidth = [this](uint64_t address, size_t width, uint64_t value) {
+            switch (width) {
+                case 1: MemoryWrite8(address, static_cast<uint8_t>(value)); break;
+                case 2: MemoryWrite16(address, static_cast<uint16_t>(value)); break;
+                case 4: MemoryWrite32(address, static_cast<uint32_t>(value)); break;
+                case 8: MemoryWrite64(address, value); break;
+            }
+        };
+        for (size_t index = 0; index < numInstructions; ++index) {
+            const uint64_t currentPC = pc + index * sizeof(uint32_t);
+            const auto instruction = MemoryReadCode(currentPC);
+            if (!instruction.has_value()) return;
+            const uint32_t opcode = *instruction & 0xfffffc00U;
+            size_t width = 0;
+            if (opcode == 0x38bfc000U) width = 1;
+            else if (opcode == 0x78bfc000U) width = 2;
+            else if (opcode == 0xb8bfc000U) width = 4;
+            else if (opcode == 0xf8bfc000U) width = 8;
+            if (width != 0) {
+                const uint32_t rn = (*instruction >> 5U) & 31U;
+                const uint32_t rt = *instruction & 31U;
+                const uint64_t address = rn == 31U ? jit_->GetSP() : jit_->GetRegister(rn);
+                const uint64_t value = readWidth(address, width);
+                if (!fault_.empty()) return;
+                std::atomic_thread_fence(std::memory_order_acquire);
+                if (rt != 31U) jit_->SetRegister(rt, value);
+                continue;
+            }
 
+            const bool atomicMemoryOp =
+                (*instruction & 0x3f200000U) == 0x38200000U;
+            const bool compareSwap =
+                (*instruction & 0x3fa07c00U) == 0x08a07c00U;
+            if (atomicMemoryOp || compareSwap) {
+                width = size_t{1} << ((*instruction >> 30U) & 3U);
+                const uint32_t rs = (*instruction >> 16U) & 31U;
+                const uint32_t rn = (*instruction >> 5U) & 31U;
+                const uint32_t rt = *instruction & 31U;
+                const uint64_t address = rn == 31U ? jit_->GetSP() : jit_->GetRegister(rn);
+                const uint64_t mask = width == 8 ? ~uint64_t{0}
+                                                  : ((uint64_t{1} << (width * 8U)) - 1U);
+                std::lock_guard lock(gFallbackAtomicMutex);
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+                const uint64_t oldValue = readWidth(address, width) & mask;
+                if (!fault_.empty()) return;
+                if (compareSwap) {
+                    const uint64_t expected = rs == 31U ? 0 : (jit_->GetRegister(rs) & mask);
+                    const uint64_t desired = rt == 31U ? 0 : (jit_->GetRegister(rt) & mask);
+                    if (oldValue == expected) writeWidth(address, width, desired);
+                    if (rs != 31U) jit_->SetRegister(rs, oldValue);
+                } else {
+                    const uint32_t operation = (*instruction >> 10U) & 0x3fU;
+                    const uint64_t operand = rs == 31U ? 0 : (jit_->GetRegister(rs) & mask);
+                    uint64_t newValue = 0;
+                    if (operation == 0x00U) newValue = (oldValue + operand) & mask;
+                    else if (operation == 0x20U) newValue = operand;
+                    else {
+                        fail("unsupported ARMv8.1 LSE atomic operation", currentPC);
+                        return;
+                    }
+                    writeWidth(address, width, newValue);
+                    if (rt != 31U) jit_->SetRegister(rt, oldValue);
+                }
+                if (!fault_.empty()) return;
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+                continue;
+            }
+            fail("Dynarmic requested an interpreter fallback for unsupported instruction 0x" +
+                     hex(*instruction), currentPC);
+            return;
+        }
+        jit_->SetPC(pc + numInstructions * sizeof(uint32_t));
+    }
     void CallSVC(uint32_t swi) override {
         if (swi == kReturnSVC) {
             returned_ = true;
@@ -129,6 +253,7 @@ public:
             }
             frame.scratch16 = jit_->GetRegister(16);
             frame.linkRegister = jit_->GetRegister(30);
+            frame.invocationReturnAddress = invocationReturnAddress_;
             frame.stackPointer = jit_->GetSP();
             frame.memory = std::span<const AArch64GuestMemoryRegion>(
                 regions_.data(), regions_.size());
@@ -165,8 +290,13 @@ private:
             fail("read from unmapped guest address", address);
             return {};
         }
+        const auto* backing = hostAddress(*region, address);
+        if (!hostBackingAccessible(backing, sizeof(T), false)) {
+            fail("read from inaccessible host backing guest address", address);
+            return {};
+        }
         T value{};
-        std::memcpy(&value, hostAddress(*region, address), sizeof(value));
+        std::memcpy(&value, backing, sizeof(value));
         return value;
     }
 
@@ -177,7 +307,12 @@ private:
             fail("write to unmapped/read-only guest address", address);
             return;
         }
-        std::memcpy(hostAddress(*region, address), &value, sizeof(value));
+        auto* backing = hostAddress(*region, address);
+        if (!hostBackingAccessible(backing, sizeof(T), true)) {
+            fail("write to inaccessible host backing guest address", address);
+            return;
+        }
+        std::memcpy(backing, &value, sizeof(value));
     }
     void fail(std::string message, uint64_t address) {
         if (!fault_.empty()) return;
@@ -198,6 +333,7 @@ private:
 
     std::vector<AArch64GuestMemoryRegion>& regions_;
     AArch64GuestServiceDispatcher* dispatcher_ = nullptr;
+    uint64_t invocationReturnAddress_ = 0;
     Dynarmic::A64::Jit* jit_ = nullptr;
     bool returned_ = false;
     std::string fault_;
@@ -235,7 +371,7 @@ core::Status DynarmicAArch64GuestExecutor::invoke(
                        reinterpret_cast<uint8_t*>(returnTrampoline_.data()),
                        sizeof(returnTrampoline_),
                        GuestMemoryAccess::Read | GuestMemoryAccess::Execute});
-    DynarmicCallbacks callbacks(regions, call.serviceDispatcher);
+    DynarmicCallbacks callbacks(regions, call.serviceDispatcher, returnAddress);
     Dynarmic::A64::UserConfig config{.callbacks = &callbacks};
     config.enable_cycle_counting = false;
     config.check_halt_on_memory_access = true;

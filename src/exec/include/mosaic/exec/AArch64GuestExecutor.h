@@ -49,6 +49,7 @@ struct AArch64GuestServiceCallFrame {
     std::array<AArch64GuestVector, 8> vectors{};
     uint64_t scratch16 = 0;
     uint64_t linkRegister = 0;
+    uint64_t invocationReturnAddress = 0;
     uint64_t stackPointer = 0;
     std::span<const AArch64GuestMemoryRegion> memory{};
     AArch64GuestMemoryMapper* memoryMapper = nullptr;

@@ -8,6 +8,10 @@
 #include <memory>
 #include <vector>
 
+#if defined(_WIN32)
+#include <Windows.h>
+#endif
+
 namespace {
 
 bool runSmoke(uint32_t firstInstruction, uint64_t expectedX0) {
@@ -193,6 +197,105 @@ bool runTypedHostCallBridgeSmoke() {
            result.v0[1] == (0x1122334455667788ULL ^ 0x55AA55AA55AA55AAULL);
 }
 
+bool runRcpcLoadAcquireSmoke() {
+    struct Case { uint32_t opcode; uint64_t expected; };
+    constexpr uint64_t value = 0x11223344556677a5ULL;
+    const std::array<Case, 4> cases{{
+        {0x38BFC000U, 0xA5U},
+        {0x78BFC000U, 0x77A5U},
+        {0xB8BFC000U, 0x556677A5U},
+        {0xF8BFC000U, value},
+    }};
+    for (const auto& item : cases) {
+        alignas(16) std::array<uint32_t, 2> code{item.opcode, 0xD65F03C0U};
+        alignas(8) uint64_t storage = value;
+        auto executor = mosaic::exec::makeDynarmicAArch64GuestExecutor();
+        if (!executor) return false;
+        const uint64_t codeBase = reinterpret_cast<uint64_t>(code.data());
+        const uint64_t dataBase = reinterpret_cast<uint64_t>(&storage);
+        std::vector<mosaic::exec::AArch64GuestMemoryRegion> memory{
+            {codeBase, reinterpret_cast<uint8_t*>(code.data()), sizeof(code),
+             mosaic::exec::GuestMemoryAccess::Read | mosaic::exec::GuestMemoryAccess::Execute},
+            {dataBase, reinterpret_cast<uint8_t*>(&storage), sizeof(storage),
+             mosaic::exec::GuestMemoryAccess::Read},
+        };
+        mosaic::exec::AArch64GuestCall call;
+        call.entryPoint = codeBase;
+        call.arguments[0] = dataBase;
+        call.argumentCount = 1;
+        mosaic::exec::AArch64GuestCallResult result;
+        const auto status = executor->invoke(call, memory, result);
+        if (!status || result.x0 != item.expected) return false;
+    }
+    return true;
+}
+
+
+bool runLseAtomicSmoke() {
+    auto runCase = [](uint32_t atomicOpcode, uint32_t resultMove,
+                      uint64_t initial, uint64_t arg1, uint64_t arg2,
+                      uint64_t expectedResult, uint64_t expectedStorage) {
+        alignas(16) std::array<uint32_t, 3> code{
+            atomicOpcode, resultMove, 0xD65F03C0U};
+        alignas(8) uint64_t storage = initial;
+        auto executor = mosaic::exec::makeDynarmicAArch64GuestExecutor();
+        if (!executor) return false;
+        const uint64_t codeBase = reinterpret_cast<uint64_t>(code.data());
+        const uint64_t dataBase = reinterpret_cast<uint64_t>(&storage);
+        std::vector<mosaic::exec::AArch64GuestMemoryRegion> memory{
+            {codeBase, reinterpret_cast<uint8_t*>(code.data()), sizeof(code),
+             mosaic::exec::GuestMemoryAccess::Read | mosaic::exec::GuestMemoryAccess::Execute},
+            {dataBase, reinterpret_cast<uint8_t*>(&storage), sizeof(storage),
+             mosaic::exec::GuestMemoryAccess::Read | mosaic::exec::GuestMemoryAccess::Write},
+        };
+        mosaic::exec::AArch64GuestCall call;
+        call.entryPoint = codeBase;
+        call.arguments[0] = dataBase;
+        call.arguments[1] = arg1;
+        call.arguments[2] = arg2;
+        call.argumentCount = 3;
+        mosaic::exec::AArch64GuestCallResult result;
+        const auto status = executor->invoke(call, memory, result);
+        return status && result.x0 == expectedResult && storage == expectedStorage;
+    };
+
+    if (!runCase(0xB8E10002U, 0xAA0203E0U,
+                 10, 5, 0, 10, 15)) return false;  // ldaddal w1,w2,[x0]
+    if (!runCase(0xF8E18002U, 0xAA0203E0U,
+                 10, 42, 0, 10, 42)) return false; // swpal x1,x2,[x0]
+    if (!runCase(0xC8E1FC02U, 0xAA0103E0U,
+                 10, 10, 42, 10, 42)) return false; // casal x1,x2,[x0]
+    constexpr uint64_t initialByte = 0x11223344556677A5ULL;
+    constexpr uint64_t swappedByte = 0x112233445566773CULL;
+    return runCase(0x08E1FC02U, 0xAA0103E0U,
+                   initialByte, 0xA5, 0x3C, 0xA5, swappedByte); // casalb
+}
+
+
+#if defined(_WIN32)
+bool runReservedBackingFaultSmoke() {
+    alignas(16) std::array<uint32_t, 2> code{0xF9400000U, 0xD65F03C0U};
+    void* reserved = VirtualAlloc(nullptr, 4096, MEM_RESERVE, PAGE_NOACCESS);
+    if (reserved == nullptr) return false;
+    const uint64_t codeBase = reinterpret_cast<uint64_t>(code.data());
+    const uint64_t dataBase = reinterpret_cast<uint64_t>(reserved);
+    std::vector<mosaic::exec::AArch64GuestMemoryRegion> memory{
+        {codeBase, reinterpret_cast<uint8_t*>(code.data()), sizeof(code),
+         mosaic::exec::GuestMemoryAccess::Read | mosaic::exec::GuestMemoryAccess::Execute},
+        {dataBase, reinterpret_cast<uint8_t*>(reserved), 4096, mosaic::exec::GuestMemoryAccess::Read},
+    };
+    auto executor = mosaic::exec::makeDynarmicAArch64GuestExecutor();
+    mosaic::exec::AArch64GuestCall call;
+    call.entryPoint = codeBase;
+    call.arguments[0] = dataBase;
+    call.argumentCount = 1;
+    mosaic::exec::AArch64GuestCallResult result;
+    const auto status = executor->invoke(call, memory, result);
+    VirtualFree(reserved, 0, MEM_RELEASE);
+    return !status && status.message.find("inaccessible host backing") != std::string::npos;
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -203,6 +306,11 @@ int main() {
     if (!runTailCallBridgeSmoke()) return EXIT_FAILURE;
     if (!runDynamicMapTailCallSmoke()) return EXIT_FAILURE;
     if (!runTypedHostCallBridgeSmoke()) return EXIT_FAILURE;
+    if (!runRcpcLoadAcquireSmoke()) return EXIT_FAILURE;
+    if (!runLseAtomicSmoke()) return EXIT_FAILURE;
+#if defined(_WIN32)
+    if (!runReservedBackingFaultSmoke()) return EXIT_FAILURE;
+#endif
     std::cout << "Dynarmic AArch64 smoke passed\n";
     return EXIT_SUCCESS;
 }

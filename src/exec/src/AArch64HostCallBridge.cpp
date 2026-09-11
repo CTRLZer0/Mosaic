@@ -6,6 +6,8 @@
 
 #include <mosaic/codegen/AArch64Encoder.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <utility>
 
@@ -123,7 +125,30 @@ core::Status AArch64HostCallBridge::dispatch(
     if (index >= handlers_.size() || !handlers_[index]) {
         return invalid("AArch64 host-call service is not registered");
     }
-    return handlers_[index](frame);
+    const char* trace = std::getenv("MOSAIC_TRACE_SERVICES");
+    std::string identity;
+    if (trace != nullptr && *trace != '\0') {
+        for (const auto& [name, slot] : identities_) {
+            if (slot == index) { identity = name; break; }
+        }
+        std::fprintf(stderr,
+            "[MosaicSvc] enter service=%u identity=%s x0=%016llx x1=%016llx x2=%016llx lr=%016llx sp=%016llx\n",
+            service, identity.c_str(),
+            static_cast<unsigned long long>(frame.generalPurpose[0]),
+            static_cast<unsigned long long>(frame.generalPurpose[1]),
+            static_cast<unsigned long long>(frame.generalPurpose[2]),
+            static_cast<unsigned long long>(frame.linkRegister),
+            static_cast<unsigned long long>(frame.stackPointer));
+        std::fflush(stderr);
+    }
+    const auto status = handlers_[index](frame);
+    if (trace != nullptr && *trace != '\0') {
+        std::fprintf(stderr, "[MosaicSvc] leave service=%u identity=%s ok=%d x0=%016llx\n",
+            service, identity.c_str(), status ? 1 : 0,
+            static_cast<unsigned long long>(frame.generalPurpose[0]));
+        std::fflush(stderr);
+    }
+    return status;
 }
 
 }  // namespace mosaic::exec
