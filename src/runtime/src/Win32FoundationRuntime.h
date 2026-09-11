@@ -1,0 +1,41 @@
+// Mosaic — Foundation object runtime for translated Darwin guests on Win32.
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+
+#if defined(_WIN32)
+
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+
+#include <mosaic/core/Status.h>
+
+namespace mosaic::exec {
+class AArch64HostCallBridge;
+struct AArch64GuestServiceCallFrame;
+}
+
+namespace mosaic::runtime::detail {
+
+struct Win32FoundationRuntimeData {
+    uint64_t stringArenaAddress = 0;
+    size_t stringArenaSize = 0;
+};
+Win32FoundationRuntimeData win32FoundationRuntimeData() noexcept;
+
+bool allocateWin32FoundationObject(uint64_t classToken,
+                                   uint64_t& objectToken);
+
+core::Status dispatchWin32FoundationMessage(
+    exec::AArch64GuestServiceCallFrame& frame,
+    bool& handled);
+
+core::Status bindWin32FoundationFunction(
+    std::string_view symbolName,
+    exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress,
+    bool& handled);
+
+}  // namespace mosaic::runtime::detail
+
+#endif

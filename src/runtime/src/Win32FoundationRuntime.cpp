@@ -1,0 +1,362 @@
+// Mosaic — Foundation object runtime for translated Darwin guests on Win32.
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "Win32FoundationRuntime.h"
+
+#if defined(_WIN32)
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <mosaic/exec/AArch64GuestExecutor.h>
+#include <mosaic/exec/AArch64HostCallBridge.h>
+#include <mosaic/objc/RuntimeBridge.h>
+#include <mosaic/objc/WindowsHostRuntime.h>
+#include <mosaic/process/ApplicationContainer.h>
+
+#include "Win32ProviderBridge.h"
+#include "Win32ProviderMemory.h"
+namespace mosaic::runtime::detail {
+namespace {
+
+constexpr size_t kStringArenaSize = 128U * 1024U;
+
+enum class ObjectKind {
+    String,
+    Array,
+    Generic,
+};
+
+struct ObjectPayload {
+    ObjectKind kind = ObjectKind::Generic;
+    std::string text;
+    uint64_t utf8Address = 0;
+    std::vector<uint64_t> values;
+};
+
+struct State {
+    std::mutex mutex;
+    alignas(16) std::array<uint8_t, kStringArenaSize> stringArena{};
+    size_t stringArenaOffset = 0;
+    void* nsObjectClass = nullptr;
+    void* nsStringClass = nullptr;
+    void* nsArrayClass = nullptr;
+    std::unordered_map<uint64_t, ObjectPayload> objects;
+};
+
+State& state() {
+    static State value;
+    return value;
+}
+
+std::string_view bareSymbol(std::string_view symbol) {
+    if (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);
+    return symbol;
+}
+
+core::Status ensureClasses() {
+    auto& value = state();
+    if (value.nsObjectClass != nullptr && value.nsStringClass != nullptr &&
+        value.nsArrayClass != nullptr) return core::Status::ok();
+
+    auto status = objc::ensureWindowsHostClass(
+        "NSObject", {}, value.nsObjectClass);
+    if (!status) return status;
+    status = objc::ensureWindowsHostClass(
+        "NSString", "NSObject", value.nsStringClass);
+    if (!status) return status;
+    return objc::ensureWindowsHostClass(
+        "NSArray", "NSObject", value.nsArrayClass);
+}uint64_t allocateUtf8Locked(State& value, std::string_view text) {
+    const size_t size = text.size() + 1U;
+    const size_t aligned = (value.stringArenaOffset + 7U) & ~size_t{7U};
+    if (aligned > value.stringArena.size() ||
+        size > value.stringArena.size() - aligned) return 0;
+
+    auto* destination = value.stringArena.data() + aligned;
+    if (!text.empty()) std::memcpy(destination, text.data(), text.size());
+    destination[text.size()] = '\0';
+    value.stringArenaOffset = aligned + size;
+    return reinterpret_cast<uint64_t>(destination);
+}
+
+uint64_t createString(std::string text) {
+    if (!ensureClasses()) return 0;
+    void* object = objc::createWindowsHostObject(state().nsStringClass);
+    if (object == nullptr) return 0;
+
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    std::lock_guard lock(state().mutex);
+    const uint64_t utf8 = allocateUtf8Locked(state(), text);
+    if (utf8 == 0) return 0;
+
+    state().objects.emplace(token, ObjectPayload{
+        ObjectKind::String, std::move(text), utf8, {}});
+    return token;
+}uint64_t createArray(std::vector<uint64_t> values) {
+    if (!ensureClasses()) return 0;
+    void* object = objc::createWindowsHostObject(state().nsArrayClass);
+    if (object == nullptr) return 0;
+
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    std::lock_guard lock(state().mutex);
+    ObjectPayload payload;
+    payload.kind = ObjectKind::Array;
+    payload.values = std::move(values);
+    state().objects.emplace(token, std::move(payload));
+    return token;
+}
+
+std::optional<ObjectKind> classKind(uint64_t token) {
+    if (!ensureClasses()) return std::nullopt;
+    if (token == reinterpret_cast<uint64_t>(state().nsStringClass))
+        return ObjectKind::String;
+    if (token == reinterpret_cast<uint64_t>(state().nsArrayClass))
+        return ObjectKind::Array;
+    if (token == reinterpret_cast<uint64_t>(state().nsObjectClass))
+        return ObjectKind::Generic;
+    return std::nullopt;
+}bool isGuestAbsolutePath(const char* value) {
+    if (value == nullptr || value[0] != '/') return false;
+    return std::strchr(value, '\\') == nullptr;
+}
+
+std::string guestHome() {
+    if (const char* fixed = std::getenv("CFFIXED_USER_HOME");
+        isGuestAbsolutePath(fixed)) return fixed;
+    if (const char* home = std::getenv("HOME");
+        isGuestAbsolutePath(home)) return home;
+    return process::ApplicationContainerConfig{}.guestHome;
+}
+
+std::string userPath(uint64_t directory, bool expandTilde) {
+    const std::string home = expandTilde ? guestHome() : "~";
+    switch (directory) {
+        case 5: return home + "/Library";
+        case 7: return home;
+        case 9: return home + "/Documents";
+        case 12: return home + "/Desktop";
+        case 13: return home + "/Library/Caches";
+        case 14: return home + "/Library/Application Support";
+        case 15: return home + "/Downloads";
+        case 17: return home + "/Movies";
+        case 18: return home + "/Music";
+        case 19: return home + "/Pictures";
+        case 21: return home + "/Public";
+        case 22: return home + "/Library/PreferencePanes";
+        case 23: return home + "/Library/Application Scripts";
+        default: return {};
+    }
+}void appendDomainPath(std::vector<std::string>& paths,
+                      uint64_t directory, uint64_t domain,
+                      bool expandTilde) {
+    if (domain == 1U) {
+        auto path = userPath(directory, expandTilde);
+        if (!path.empty()) paths.push_back(std::move(path));
+        return;
+    }
+    if (domain == 2U) {
+        if (directory == 1 || directory == 100) paths.emplace_back("/Applications");
+        else if (directory == 5 || directory == 101) paths.emplace_back("/Library");
+        return;
+    }
+    if (domain == 4U) {
+        if (directory == 1 || directory == 100) paths.emplace_back("/Network/Applications");
+        else if (directory == 5 || directory == 101) paths.emplace_back("/Network/Library");
+        return;
+    }
+    if (domain == 8U) {
+        if (directory == 1 || directory == 100) paths.emplace_back("/System/Applications");
+        else if (directory == 5 || directory == 101) paths.emplace_back("/System/Library");
+    }
+}uint64_t makeSearchPaths(uint64_t directory, uint64_t domains,
+                         bool expandTilde) {
+    constexpr std::array<uint64_t, 4> kDomains{1U, 2U, 4U, 8U};
+    std::vector<std::string> paths;
+    for (const uint64_t domain : kDomains) {
+        if ((domains & domain) != 0U)
+            appendDomainPath(paths, directory, domain, expandTilde);
+    }
+
+    std::vector<uint64_t> strings;
+    strings.reserve(paths.size());
+    for (auto& path : paths) {
+        const uint64_t string = createString(std::move(path));
+        if (string == 0) return 0;
+        strings.push_back(string);
+    }
+    return createArray(std::move(strings));
+}
+
+core::Status dispatchClassMessage(
+    exec::AArch64GuestServiceCallFrame& frame,
+    ObjectKind kind, std::string_view selector, bool& handled) {
+    handled = true;
+    if (kind == ObjectKind::String && selector == "stringWithUTF8String:") {
+        std::string text;
+        auto status = readGuestCString(frame, frame.generalPurpose[2], text,
+                                       "NSString UTF-8 input");
+        if (!status) return status;
+        frame.generalPurpose[0] = createString(std::move(text));
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Array && selector == "array") {
+        frame.generalPurpose[0] = createArray({});
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Array && selector == "arrayWithObject:") {
+        frame.generalPurpose[0] = createArray({frame.generalPurpose[2]});
+        return core::Status::ok();
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+core::Status dispatchStringMessage(
+    exec::AArch64GuestServiceCallFrame& frame,
+    const ObjectPayload& object,
+    std::string_view selector,
+    bool& handled) {
+    handled = true;
+    if (selector == "init" || selector == "description") {
+        frame.generalPurpose[0] = frame.generalPurpose[0];
+        return core::Status::ok();
+    }
+    if (selector == "UTF8String" || selector == "fileSystemRepresentation") {
+        frame.generalPurpose[0] = object.utf8Address;
+        return core::Status::ok();
+    }
+    if (selector == "length" || selector == "lengthOfBytesUsingEncoding:") {
+        frame.generalPurpose[0] = object.text.size();
+        return core::Status::ok();
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+core::Status dispatchArrayMessage(
+    exec::AArch64GuestServiceCallFrame& frame,
+    const ObjectPayload& object,
+    std::string_view selector,
+    bool& handled) {
+    handled = true;
+    if (selector == "init") {
+        frame.generalPurpose[0] = frame.generalPurpose[0];
+        return core::Status::ok();
+    }
+    if (selector == "count") {
+        frame.generalPurpose[0] = object.values.size();
+        return core::Status::ok();
+    }
+    if (selector == "firstObject") {
+        frame.generalPurpose[0] = object.values.empty() ? 0 : object.values.front();
+        return core::Status::ok();
+    }
+    if (selector == "lastObject") {
+        frame.generalPurpose[0] = object.values.empty() ? 0 : object.values.back();
+        return core::Status::ok();
+    }
+    if (selector == "objectAtIndex:" || selector == "objectAtIndexedSubscript:") {
+        const size_t index = static_cast<size_t>(frame.generalPurpose[2]);
+        frame.generalPurpose[0] = index < object.values.size() ? object.values[index] : 0;
+        return core::Status::ok();
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+}  // namespace
+
+Win32FoundationRuntimeData win32FoundationRuntimeData() noexcept {
+    auto& value = state();
+    return {reinterpret_cast<uint64_t>(value.stringArena.data()),
+            value.stringArena.size()};
+}
+
+bool allocateWin32FoundationObject(uint64_t classToken,
+                                   uint64_t& objectToken) {
+    objectToken = 0;
+    const auto kind = classKind(classToken);
+    if (!kind.has_value()) return false;
+
+    if (*kind == ObjectKind::String) objectToken = createString({});
+    else if (*kind == ObjectKind::Array) objectToken = createArray({});
+    else {
+        void* object = objc::createWindowsHostObject(
+            reinterpret_cast<void*>(classToken));
+        objectToken = reinterpret_cast<uint64_t>(object);
+        if (objectToken != 0) {
+            std::lock_guard lock(state().mutex);
+            state().objects.emplace(objectToken, ObjectPayload{});
+        }
+    }
+    return objectToken != 0;
+}
+core::Status dispatchWin32FoundationMessage(
+    exec::AArch64GuestServiceCallFrame& frame,
+    bool& handled) {
+    handled = false;
+    const uint64_t receiver = frame.generalPurpose[0];
+    const std::string_view selector = objc::selectorName(frame.generalPurpose[1]);
+
+    if (const auto kind = classKind(receiver); kind.has_value()) {
+        return dispatchClassMessage(frame, *kind, selector, handled);
+    }
+
+    ObjectPayload payload;
+    {
+        std::lock_guard lock(state().mutex);
+        const auto found = state().objects.find(receiver);
+        if (found == state().objects.end()) return core::Status::ok();
+        payload = found->second;
+    }
+
+    if (payload.kind == ObjectKind::String)
+        return dispatchStringMessage(frame, payload, selector, handled);
+    if (payload.kind == ObjectKind::Array)
+        return dispatchArrayMessage(frame, payload, selector, handled);
+    if (selector == "init") {
+        frame.generalPurpose[0] = receiver;
+        handled = true;
+    }
+    return core::Status::ok();
+}core::Status bindWin32FoundationFunction(
+    std::string_view symbolName,
+    exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress,
+    bool& handled) {
+    const auto symbol = bareSymbol(symbolName);
+    if (symbol != "NSSearchPathForDirectoriesInDomains") {
+        handled = false;
+        guestAddress = 0;
+        return core::Status::ok();
+    }
+
+    handled = true;
+    return bindWin32ProviderCall(
+        "Foundation", symbolName, bridge,
+        [](auto& frame) {
+            const uint64_t directory = frame.generalPurpose[0];
+            const uint64_t domains = frame.generalPurpose[1];
+            const bool expandTilde = frame.generalPurpose[2] != 0;
+            frame.generalPurpose[0] =
+                makeSearchPaths(directory, domains, expandTilde);
+            if (frame.generalPurpose[0] == 0) {
+                return core::Status::error(
+                    core::StatusCode::InternalError,
+                    "Foundation search path allocation failed");
+            }
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+}  // namespace mosaic::runtime::detail
+
+#endif

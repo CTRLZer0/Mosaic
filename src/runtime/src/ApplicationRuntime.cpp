@@ -41,6 +41,7 @@
 #include "DynamicGuestExecutionState.h"
 #include "Win32LibSystemProvider.h"
 #include "Win32CoreFoundationRuntime.h"
+#include "Win32FoundationRuntime.h"
 #endif
 
 namespace mosaic::runtime {
@@ -523,6 +524,14 @@ ApplicationRuntime::ApplicationRuntime(
 
     const auto objcMessageABI = exec::darwinBridgeABIForSymbol("_objc_msgSend");
     const exec::AArch64TypedHostCallHandler objcMessageHandler = [this](auto& frame) {
+#if defined(_WIN32)
+        bool foundationHandled = false;
+        auto foundationStatus = detail::dispatchWin32FoundationMessage(frame, foundationHandled);
+        if (!foundationStatus || foundationHandled) {
+            frame.scratch16 = frame.linkRegister;
+            return foundationStatus;
+        }
+#endif
         bool compatibilityHandled = false;
         auto compatibilityStatus =
             appKit_.dispatchCompatibilityMessage(frame, compatibilityHandled);
@@ -607,7 +616,14 @@ ApplicationRuntime::ApplicationRuntime(
     const auto objcAllocABI = exec::darwinBridgeABIForSymbol("objc_alloc");
     const exec::AArch64TypedHostCallHandler objcAllocHandler = [this](auto& frame) {
         uint64_t object = 0;
-        if (!appKit_.allocateCompatibilityObject(frame.generalPurpose[0], object)) {
+#if defined(_WIN32)
+        const bool foundationAllocated =
+            detail::allocateWin32FoundationObject(frame.generalPurpose[0], object);
+#else
+        const bool foundationAllocated = false;
+#endif
+        if (!foundationAllocated &&
+            !appKit_.allocateCompatibilityObject(frame.generalPurpose[0], object)) {
             return core::Status::error(core::StatusCode::Unsupported,
                                        "objc_alloc class is not provided by a translated runtime");
         }
@@ -1001,6 +1017,12 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         if (coreFoundationData.arenaAddress != 0 && coreFoundationData.arenaSize != 0) {
             appendReadWriteHostRegion(reinterpret_cast<void*>(coreFoundationData.arenaAddress),
                                       coreFoundationData.arenaSize, translatedMemory);
+        }
+        const auto foundationData = detail::win32FoundationRuntimeData();
+        if (foundationData.stringArenaAddress != 0 && foundationData.stringArenaSize != 0) {
+            appendReadOnlyHostRegion(
+                reinterpret_cast<const void*>(foundationData.stringArenaAddress),
+                foundationData.stringArenaSize, translatedMemory);
         }
         if (win32SystemProviderState != nullptr) {
             const auto data = detail::win32LibSystemProviderData(win32SystemProviderState);

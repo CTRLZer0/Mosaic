@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Win32FoundationProvider.h"
 #include "Win32CoreFoundationRuntime.h"
+#include "Win32FoundationRuntime.h"
 
 #if defined(_WIN32)
 
@@ -107,6 +108,9 @@ core::Status bindWin32FoundationProviderSymbol(
     uint64_t& guestAddress, bool& handled) {
     auto status = resolveWin32FoundationProviderSymbol(
         symbolName, guestAddress, handled);
+    if (!status || handled) return status;
+    status = bindWin32FoundationFunction(
+        symbolName, bridge, guestAddress, handled);
     if (!status || handled) return status;
     return bindWin32CoreFoundationSymbol(
         symbolName, bridge, guestAddress, handled);

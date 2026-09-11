@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Win32FoundationProvider.h"
 #include "Win32CoreFoundationRuntime.h"
+#include "Win32FoundationRuntime.h"
 
 #include <array>
 #include <cstdlib>
@@ -12,6 +13,7 @@
 
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
+#include <mosaic/exec/DarwinBridgeABI.h>
 
 #include <mosaic/objc/RuntimeBridge.h>
 #include <mosaic/objc/WindowsHostRuntime.h>
@@ -74,11 +76,17 @@ int main() {
     const auto cfData = runtime::win32CoreFoundationRuntimeData();
     require(cfData.arenaAddress != 0 && cfData.arenaSize != 0,
             "CoreFoundation guest arena is available");
+    const auto foundationData = runtime::win32FoundationRuntimeData();
+    require(foundationData.stringArenaAddress != 0 && foundationData.stringArenaSize != 0,
+            "Foundation NSString arena is available");
     std::array<uint8_t, 128> scratch{};
     std::vector<mosaic::exec::AArch64GuestMemoryRegion> memory{
         bridge.memoryRegion(),
         {cfData.arenaAddress, reinterpret_cast<uint8_t*>(cfData.arenaAddress),
          cfData.arenaSize, mosaic::exec::GuestMemoryAccess::Read | mosaic::exec::GuestMemoryAccess::Write},
+        {foundationData.stringArenaAddress,
+         reinterpret_cast<uint8_t*>(foundationData.stringArenaAddress),
+         foundationData.stringArenaSize, mosaic::exec::GuestMemoryAccess::Read},
         {reinterpret_cast<uint64_t>(scratch.data()), scratch.data(), scratch.size(),
          mosaic::exec::GuestMemoryAccess::Read | mosaic::exec::GuestMemoryAccess::Write}};
 
@@ -101,6 +109,47 @@ int main() {
         require(static_cast<bool>(invokeStatus), "CoreFoundation trampoline executes through Dynarmic");
         return result.x0;
     };
+
+    uint64_t objcMessageEntry = 0;
+    const auto objcMessageABI = mosaic::exec::darwinBridgeABIForSymbol("_objc_msgSend");
+    status = bridge.bindTailCall("foundation-contract-objc_msgSend", objcMessageABI,
+        [](auto& frame) {
+            bool messageHandled = false;
+            auto messageStatus = runtime::dispatchWin32FoundationMessage(frame, messageHandled);
+            if (!messageStatus) return messageStatus;
+            if (!messageHandled) return mosaic::core::Status::error(
+                mosaic::core::StatusCode::Unsupported, "Foundation contract message was not handled");
+            frame.scratch16 = frame.linkRegister;
+            return mosaic::core::Status::ok();
+        }, objcMessageEntry);
+    require(status && objcMessageEntry != 0, "Foundation objc_msgSend contract binds");
+
+    auto invokeObjc = [&](uint64_t receiver, std::string_view selector, uint64_t argument = 0) {
+        memory[0] = bridge.memoryRegion();
+        mosaic::exec::AArch64GuestCall call;
+        call.entryPoint = objcMessageEntry;
+        call.arguments[0] = receiver;
+        call.arguments[1] = objc::internSelector(selector);
+        call.arguments[2] = argument;
+        call.argumentCount = 3;
+        call.serviceDispatcher = &bridge;
+        mosaic::exec::AArch64GuestCallResult result;
+        auto invokeStatus = executor->invoke(call, memory, result);
+        if (!invokeStatus) std::cerr << "Foundation objc_msgSend failed: " << invokeStatus.message << '\n';
+        require(static_cast<bool>(invokeStatus), "Foundation objc_msgSend executes through Dynarmic");
+        return result.x0;
+    };
+
+    const uint64_t searchPaths = invoke("_NSSearchPathForDirectoriesInDomains", {5, 1, 1});
+    require(searchPaths != 0, "NSSearchPath returns an NSArray object");
+    const uint64_t firstPath = invokeObjc(searchPaths, "firstObject");
+    require(firstPath != 0, "NSArray firstObject returns an NSString");
+    const uint64_t firstPathUtf8 = invokeObjc(firstPath, "UTF8String");
+    require(firstPathUtf8 >= foundationData.stringArenaAddress &&
+            firstPathUtf8 < foundationData.stringArenaAddress + foundationData.stringArenaSize,
+            "NSString UTF8String points into guest-readable Foundation memory");
+    require(std::string_view(reinterpret_cast<const char*>(firstPathUtf8)) == "/Users/mosaic/Library",
+            "NSSearchPath exposes the canonical guest Library path");
 
     const uint64_t languages = invoke("_CFLocaleCopyPreferredLanguages", {});
     require(languages != 0, "preferred languages returns a CFArray");

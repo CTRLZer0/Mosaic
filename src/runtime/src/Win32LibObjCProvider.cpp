@@ -16,6 +16,7 @@
 
 #include "Win32ProviderBridge.h"
 #include "Win32ProviderMemory.h"
+#include "Win32FoundationRuntime.h"
 
 namespace mosaic::runtime::detail {
 namespace {
@@ -116,7 +117,8 @@ core::Status bindWin32LibObjCProviderCall(
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [&appKit](auto& frame) {
             const uint64_t classToken = frame.generalPurpose[0];
             uint64_t object = 0;
-            if (!appKit.allocateCompatibilityObject(classToken, object)) {
+            if (!allocateWin32FoundationObject(classToken, object) &&
+                !appKit.allocateCompatibilityObject(classToken, object)) {
                 object = reinterpret_cast<uint64_t>(objc::createWindowsHostObject(
                     reinterpret_cast<void*>(classToken)));
             }
@@ -126,8 +128,15 @@ core::Status bindWin32LibObjCProviderCall(
             }
             frame.generalPurpose[0] = object;
             frame.generalPurpose[1] = objc::internSelector("init");
+            bool foundationHandled = false;
+            auto status = dispatchWin32FoundationMessage(frame, foundationHandled);
+            if (!status) return status;
+            if (foundationHandled) {
+                frame.scratch16 = frame.linkRegister;
+                return core::Status::ok();
+            }
             bool compatibilityHandled = false;
-            auto status = appKit.dispatchCompatibilityMessage(frame, compatibilityHandled);
+            status = appKit.dispatchCompatibilityMessage(frame, compatibilityHandled);
             if (!status) return status;
             if (!compatibilityHandled) {
                 if (const auto method = objc::resolveWindowsHostMethod(
