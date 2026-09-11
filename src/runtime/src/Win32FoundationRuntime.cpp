@@ -274,6 +274,10 @@ core::Status dispatchArrayMessage(
 
 }  // namespace
 
+uint64_t win32FoundationStringConstant(std::string_view text) {
+    return createString(std::string(text));
+}
+
 Win32FoundationRuntimeData win32FoundationRuntimeData() noexcept {
     auto& value = state();
     return {reinterpret_cast<uint64_t>(value.stringArena.data()),

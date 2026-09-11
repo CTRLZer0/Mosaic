@@ -22,6 +22,7 @@ struct Win32FoundationRuntimeData {
     size_t stringArenaSize = 0;
 };
 Win32FoundationRuntimeData win32FoundationRuntimeData() noexcept;
+uint64_t win32FoundationStringConstant(std::string_view text);
 
 bool allocateWin32FoundationObject(uint64_t classToken,
                                    uint64_t& objectToken);

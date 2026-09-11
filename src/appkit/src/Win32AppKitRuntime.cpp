@@ -190,6 +190,10 @@ core::Status initializeWin32AppKitRuntime(
     return core::Status::ok();
 }
 
+uint64_t win32AppKitApplicationSlot() noexcept {
+    return reinterpret_cast<uint64_t>(&state().applicationObject);
+}
+
 core::Status runWin32ApplicationMain(int argc, uint64_t argv, int& exitCode) {
     (void)argc;
     (void)argv;

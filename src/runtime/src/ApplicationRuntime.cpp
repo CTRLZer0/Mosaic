@@ -494,6 +494,21 @@ ApplicationRuntime::ApplicationRuntime(
     if (!appKitBootstrapStatus) {
         core::logMessage(core::LogLevel::Warning, "appkit",
                          "Win32 AppKit bootstrap failed: " + appKitBootstrapStatus.message);
+    } else {
+        const uint64_t applicationSlot = appKit_.applicationDataSlot();
+        if (applicationSlot != 0) {
+            registerCompatibilityDataSymbol(
+                "_NSApp", applicationSlot, sizeof(uint64_t),
+                exec::GuestMemoryAccess::Read);
+        }
+        static uint64_t aqua = detail::win32FoundationStringConstant("NSAppearanceNameAqua");
+        static uint64_t darkAqua = detail::win32FoundationStringConstant("NSAppearanceNameDarkAqua");
+        registerCompatibilityDataSymbol(
+            "_NSAppearanceNameAqua", reinterpret_cast<uint64_t>(&aqua), sizeof(aqua),
+            exec::GuestMemoryAccess::Read);
+        registerCompatibilityDataSymbol(
+            "_NSAppearanceNameDarkAqua", reinterpret_cast<uint64_t>(&darkAqua), sizeof(darkAqua),
+            exec::GuestMemoryAccess::Read);
     }
     void* constantStringClass = nullptr;
     const auto constantStringStatus = objc::ensureWindowsHostClass(

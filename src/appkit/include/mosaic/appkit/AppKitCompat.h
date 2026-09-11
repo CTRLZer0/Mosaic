@@ -32,6 +32,7 @@ public:
     std::optional<ClassMapping> mappingFor(std::string_view macClass) const;
     core::Status initializeRuntime() const;
     core::Status runApplicationMain(int argc, uint64_t argv, int& exitCode) const;
+    uint64_t applicationDataSlot() const noexcept;
     std::optional<uint64_t> symbolAddressFor(std::string_view symbolName) const;
     bool allocateCompatibilityObject(uint64_t classToken, uint64_t& objectToken) const;
     core::Status dispatchCompatibilityMessage(

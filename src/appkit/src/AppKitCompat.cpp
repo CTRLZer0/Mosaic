@@ -566,6 +566,14 @@ core::Status AppKitCompat::runApplicationMain(
 #endif
 }
 
+uint64_t AppKitCompat::applicationDataSlot() const noexcept {
+#if defined(_WIN32)
+    return detail::win32AppKitApplicationSlot();
+#else
+    return 0;
+#endif
+}
+
 std::optional<uint64_t> AppKitCompat::symbolAddressFor(std::string_view symbolName) const {
     const auto symbol = gSymbols.find(std::string(symbolName));
     if (symbol == gSymbols.end()) {
