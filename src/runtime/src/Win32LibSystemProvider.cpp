@@ -133,6 +133,7 @@ struct Win32LibSystemProviderState {
     uint64_t stderrPointer = kStderrToken;
     DarwinRuneLocale runeLocale = makeDefaultRuneLocale();
     DarwinTimezoneData timezoneData;
+    int32_t mbCurMax = 4;
     std::array<char, kReturnArenaSize> returnArena{};
     size_t returnOffset = 0;
     std::array<char, kLoaderErrorSize> loaderError{};
@@ -538,6 +539,8 @@ Win32LibSystemProviderData win32LibSystemProviderData(
     data.runeLocaleSize = sizeof(state->runeLocale);
     data.timezoneDataAddress = reinterpret_cast<uint64_t>(&state->timezoneData);
     data.timezoneDataSize = sizeof(state->timezoneData);
+    data.mbCurMaxAddress = reinterpret_cast<uint64_t>(&state->mbCurMax);
+    data.mbCurMaxSize = sizeof(state->mbCurMax);
     return data;
 }
 
@@ -601,6 +604,10 @@ core::Status bindWin32LibSystemProviderSymbol(
             symbolName, bridge, guestAddress, primitiveHandled);
         if (!primitiveStatus) return primitiveStatus;
         if (primitiveHandled) return core::Status::ok();
+    }
+    if (symbol == "__mb_cur_max") {
+        guestAddress = reinterpret_cast<uint64_t>(&state->mbCurMax);
+        return core::Status::ok();
     }
     if (symbol == "timezone") {
         guestAddress = reinterpret_cast<uint64_t>(&state->timezoneData.timezoneSecondsWest);

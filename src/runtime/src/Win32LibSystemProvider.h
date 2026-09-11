@@ -36,6 +36,8 @@ struct Win32LibSystemProviderData {
     size_t runeLocaleSize = 0;
     uint64_t timezoneDataAddress = 0;
     size_t timezoneDataSize = 0;
+    uint64_t mbCurMaxAddress = 0;
+    size_t mbCurMaxSize = 0;
 };
 struct Win32GuestUnwindSections {
     uint64_t machHeader = 0;

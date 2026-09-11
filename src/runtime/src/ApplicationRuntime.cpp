@@ -1016,6 +1016,10 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 appendReadWriteHostRegion(reinterpret_cast<void*>(data.timezoneDataAddress),
                                           data.timezoneDataSize, translatedMemory);
             }
+            if (data.mbCurMaxAddress != 0 && data.mbCurMaxSize != 0) {
+                appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.mbCurMaxAddress),
+                                         data.mbCurMaxSize, translatedMemory);
+            }
             if (data.heapAddress != 0 && data.heapSize != 0) {
                 translatedMemory.push_back({
                     data.heapAddress, reinterpret_cast<uint8_t*>(data.heapAddress),

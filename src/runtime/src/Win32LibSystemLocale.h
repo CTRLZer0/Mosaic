@@ -26,8 +26,10 @@ public:
                       bool& handled);
 
 private:
-    Win32GuestHeap* heap_ = nullptr;    uint64_t localeToken_ = 0;
+    Win32GuestHeap* heap_ = nullptr;
+    uint64_t localeToken_ = 0;
     uint64_t localeName_ = 0;
+    uint64_t codeset_ = 0;
     uint64_t emptyString_ = 0;
     uint64_t decimalPoint_ = 0;
     uint64_t lconv_ = 0;

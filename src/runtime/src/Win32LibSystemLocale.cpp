@@ -143,9 +143,12 @@ core::Status Win32LibSystemLocale::initialize(Win32GuestHeap& heap) {
     heap_ = &heap;
     localeToken_ = heap.allocate(sizeof(uint64_t), alignof(uint64_t));
     localeName_ = storeCString(heap, "C");
+    codeset_ = storeCString(heap, "UTF-8");
     emptyString_ = storeCString(heap, "");
-    decimalPoint_ = storeCString(heap, ".");    lconv_ = heap.allocate(sizeof(DarwinLconv), alignof(uint64_t));
-    if (!localeToken_ || !localeName_ || !emptyString_ || !decimalPoint_ || !lconv_) {
+    decimalPoint_ = storeCString(heap, ".");
+    lconv_ = heap.allocate(sizeof(DarwinLconv), alignof(uint64_t));
+    if (!localeToken_ || !localeName_ || !codeset_ || !emptyString_ ||
+        !decimalPoint_ || !lconv_) {
         return core::Status::error(core::StatusCode::ResourceExhausted,
                                    "translated locale storage allocation failed");
     }
@@ -179,12 +182,17 @@ core::Status Win32LibSystemLocale::bind(std::string_view symbolName,
         return core::Status::error(core::StatusCode::InvalidArgument,
                                    "translated locale provider is not initialized");
     }
-    const std::string symbol(bareSymbol(symbolName));    const bool supported = symbol == "newlocale" || symbol == "freelocale" ||
-                           symbol == "setlocale" || symbol == "localeconv_l" ||
-                           symbol == "strcoll_l" || symbol == "strxfrm_l" ||
-                           symbol == "btowc_l" || symbol == "mbtowc_l" ||
+    const std::string symbol(bareSymbol(symbolName));
+    const bool supported = symbol == "newlocale" || symbol == "freelocale" ||
+                           symbol == "setlocale" || symbol == "uselocale" ||
+                           symbol == "nl_langinfo" || symbol == "nl_langinfo_l" ||
+                           symbol == "localeconv_l" || symbol == "strcoll_l" ||
+                           symbol == "strxfrm_l" || symbol == "btowc_l" ||
+                           symbol == "mbtowc_l" || symbol == "mbrtowc" ||
                            symbol == "mbrtowc_l" || symbol == "mbsrtowcs_l" ||
-                           symbol == "mbsnrtowcs_l" || symbol == "wcrtomb_l";
+                           symbol == "mbsnrtowcs_l" || symbol == "wcrtomb" ||
+                           symbol == "wcrtomb_l" || symbol == "___mb_cur_max" ||
+                           symbol == "___mb_cur_max_l";
     if (!supported) { handled = false; return core::Status::ok(); }
 
     return bindWin32ProviderCall("libSystem", symbolName, bridge,
@@ -198,6 +206,18 @@ core::Status Win32LibSystemLocale::bind(std::string_view symbolName,
             }
             if (symbol == "freelocale") {
                 frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "___mb_cur_max" || symbol == "___mb_cur_max_l") {
+                frame.generalPurpose[0] = 4;
+                return core::Status::ok();
+            }
+            if (symbol == "uselocale") {
+                frame.generalPurpose[0] = localeToken_;
+                return core::Status::ok();
+            }
+            if (symbol == "nl_langinfo" || symbol == "nl_langinfo_l") {
+                frame.generalPurpose[0] = frame.generalPurpose[0] == 0 ? codeset_ : emptyString_;
                 return core::Status::ok();
             }
             if (symbol == "setlocale") {
@@ -244,7 +264,7 @@ core::Status Win32LibSystemLocale::bind(std::string_view symbolName,
                     ? uint64_t{0xffffffffU} : static_cast<uint64_t>(value);
                 return core::Status::ok();
             }
-            if (symbol == "mbtowc_l" || symbol == "mbrtowc_l") {
+            if (symbol == "mbtowc_l" || symbol == "mbrtowc" || symbol == "mbrtowc_l") {
                 const uint64_t destination = frame.generalPurpose[0];
                 const uint64_t source = frame.generalPurpose[1];
                 const size_t available = static_cast<size_t>(frame.generalPurpose[2]);
@@ -259,15 +279,17 @@ core::Status Win32LibSystemLocale::bind(std::string_view symbolName,
                 }
                 const auto decoded = decodeUtf8(input.data(), gathered);
                 if (!decoded.valid) {
-                    frame.generalPurpose[0] = symbol == "mbrtowc_l" && decoded.incomplete
-                        ? kSizeIncomplete : kSizeError;
+                    frame.generalPurpose[0] =
+                        (symbol == "mbrtowc" || symbol == "mbrtowc_l") && decoded.incomplete
+                            ? kSizeIncomplete : kSizeError;
                     return core::Status::ok();
                 }
                 auto status = writeCodePoint(frame, destination, decoded.codePoint);
                 if (!status) return status;
                 frame.generalPurpose[0] = decoded.codePoint == 0 ? 0 : decoded.consumed;
                 return core::Status::ok();
-            }            if (symbol == "wcrtomb_l") {
+            }
+            if (symbol == "wcrtomb" || symbol == "wcrtomb_l") {
                 if (frame.generalPurpose[0] == 0) {
                     frame.generalPurpose[0] = 1;
                     return core::Status::ok();
