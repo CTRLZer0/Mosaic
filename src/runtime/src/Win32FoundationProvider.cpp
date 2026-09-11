@@ -1,6 +1,7 @@
 // Mosaic — Win32 Foundation provider backed by the shared libobjc2 runtime.
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Win32FoundationProvider.h"
+#include "Win32CoreFoundationRuntime.h"
 
 #if defined(_WIN32)
 
@@ -79,8 +80,8 @@ core::Status resolveWin32FoundationProviderSymbol(
         className = symbol.substr(kMetaClassPrefix.size());
         metaclass = true;
     } else {
-        handled = false;
-        return core::Status::ok();
+        return resolveWin32CoreFoundationDataSymbol(
+            symbolName, guestAddress, handled);
     }
     void* cls = nullptr;
     auto status = ensureFoundationClass(className, cls);
@@ -99,6 +100,16 @@ core::Status resolveWin32FoundationProviderSymbol(
     }
     guestAddress = reinterpret_cast<uint64_t>(cls);
     return core::Status::ok();
+}
+
+core::Status bindWin32FoundationProviderSymbol(
+    std::string_view symbolName, exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress, bool& handled) {
+    auto status = resolveWin32FoundationProviderSymbol(
+        symbolName, guestAddress, handled);
+    if (!status || handled) return status;
+    return bindWin32CoreFoundationSymbol(
+        symbolName, bridge, guestAddress, handled);
 }
 
 }  // namespace mosaic::runtime::detail

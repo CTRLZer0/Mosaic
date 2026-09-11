@@ -40,6 +40,7 @@
 #if defined(_WIN32)
 #include "DynamicGuestExecutionState.h"
 #include "Win32LibSystemProvider.h"
+#include "Win32CoreFoundationRuntime.h"
 #endif
 
 namespace mosaic::runtime {
@@ -996,6 +997,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 data.access});
         }
 #if defined(_WIN32)
+        const auto coreFoundationData = detail::win32CoreFoundationRuntimeData();
+        if (coreFoundationData.arenaAddress != 0 && coreFoundationData.arenaSize != 0) {
+            appendReadWriteHostRegion(reinterpret_cast<void*>(coreFoundationData.arenaAddress),
+                                      coreFoundationData.arenaSize, translatedMemory);
+        }
         if (win32SystemProviderState != nullptr) {
             const auto data = detail::win32LibSystemProviderData(win32SystemProviderState);
             appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.stackGuardAddress),

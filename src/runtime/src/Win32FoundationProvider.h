@@ -9,14 +9,18 @@
 
 #include <mosaic/core/Status.h>
 
+namespace mosaic::exec { class AArch64HostCallBridge; }
+
 namespace mosaic::runtime::detail {
 
 bool isWin32FoundationInstallName(std::string_view installName) noexcept;
 
 core::Status resolveWin32FoundationProviderSymbol(
-    std::string_view symbolName,
-    uint64_t& guestAddress,
-    bool& handled);
+    std::string_view symbolName, uint64_t& guestAddress, bool& handled);
+
+core::Status bindWin32FoundationProviderSymbol(
+    std::string_view symbolName, exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress, bool& handled);
 
 }  // namespace mosaic::runtime::detail
 

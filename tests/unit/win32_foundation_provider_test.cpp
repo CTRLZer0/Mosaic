@@ -1,10 +1,17 @@
 // Mosaic — Win32 Foundation provider contracts.
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Win32FoundationProvider.h"
+#include "Win32CoreFoundationRuntime.h"
 
+#include <array>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string_view>
+#include <vector>
+
+#include <mosaic/exec/AArch64GuestExecutor.h>
+#include <mosaic/exec/AArch64HostCallBridge.h>
 
 #include <mosaic/objc/RuntimeBridge.h>
 #include <mosaic/objc/WindowsHostRuntime.h>
@@ -60,6 +67,69 @@ int main() {
                 reinterpret_cast<void*>(mutableAddress),
                 reinterpret_cast<void*>(classAddress)),
             "NSMutableString preserves the NSString superclass");
+
+    mosaic::exec::AArch64HostCallBridge bridge;
+    auto executor = mosaic::exec::makeDynarmicAArch64GuestExecutor();
+    require(executor != nullptr, "Dynarmic executor is available for CoreFoundation contracts");
+    const auto cfData = runtime::win32CoreFoundationRuntimeData();
+    require(cfData.arenaAddress != 0 && cfData.arenaSize != 0,
+            "CoreFoundation guest arena is available");
+    std::array<uint8_t, 128> scratch{};
+    std::vector<mosaic::exec::AArch64GuestMemoryRegion> memory{
+        bridge.memoryRegion(),
+        {cfData.arenaAddress, reinterpret_cast<uint8_t*>(cfData.arenaAddress),
+         cfData.arenaSize, mosaic::exec::GuestMemoryAccess::Read | mosaic::exec::GuestMemoryAccess::Write},
+        {reinterpret_cast<uint64_t>(scratch.data()), scratch.data(), scratch.size(),
+         mosaic::exec::GuestMemoryAccess::Read | mosaic::exec::GuestMemoryAccess::Write}};
+
+    auto invoke = [&](std::string_view symbol, std::array<uint64_t, 8> args) {
+        uint64_t entry = 0;
+        bool callHandled = false;
+        auto bindStatus = runtime::bindWin32FoundationProviderSymbol(
+            symbol, bridge, entry, callHandled);
+        require(bindStatus && callHandled && entry != 0,
+                "CoreFoundation symbol binds through the MS provider");
+        memory[0] = bridge.memoryRegion();
+        mosaic::exec::AArch64GuestCall call;
+        call.entryPoint = entry;
+        call.arguments = args;
+        call.argumentCount = args.size();
+        call.serviceDispatcher = &bridge;
+        mosaic::exec::AArch64GuestCallResult result;
+        auto invokeStatus = executor->invoke(call, memory, result);
+        if (!invokeStatus) std::cerr << "CF invoke failed: " << invokeStatus.message << '\n';
+        require(static_cast<bool>(invokeStatus), "CoreFoundation trampoline executes through Dynarmic");
+        return result.x0;
+    };
+
+    const uint64_t languages = invoke("_CFLocaleCopyPreferredLanguages", {});
+    require(languages != 0, "preferred languages returns a CFArray");
+    require(invoke("_CFArrayGetCount", {languages}) == 1,
+            "preferred languages array contains one language");
+    const uint64_t language = invoke("_CFArrayGetValueAtIndex", {languages, 0});
+    require(language != 0, "preferred language is addressable");
+    const uint64_t scratchAddress = reinterpret_cast<uint64_t>(scratch.data());
+    require(invoke("_CFStringGetCString",
+                   {language, scratchAddress, scratch.size(), 0x08000100ULL}) == 1,
+            "preferred language converts to UTF-8");
+    require(std::string_view(reinterpret_cast<char*>(scratch.data())) == "en",
+            "preferred language content is en");
+
+    alignas(8) std::array<uint8_t, 64> constantString{};
+    const uint64_t constantAddress = reinterpret_cast<uint64_t>(constantString.data());
+    const uint64_t bytesAddress = constantAddress + 32;
+    const int64_t constantLength = 5;
+    std::memcpy(constantString.data() + 16, &bytesAddress, sizeof(bytesAddress));
+    std::memcpy(constantString.data() + 24, &constantLength, sizeof(constantLength));
+    std::memcpy(constantString.data() + 32, "hello", 5);
+    memory.push_back({constantAddress, constantString.data(), constantString.size(),
+                      mosaic::exec::GuestMemoryAccess::Read});
+    scratch.fill(0);
+    require(invoke("_CFStringGetCString",
+                   {constantAddress, scratchAddress, scratch.size(), 0x08000100ULL}) == 1,
+            "Mach-O constant CFString converts through the shared runtime");
+    require(std::string_view(reinterpret_cast<char*>(scratch.data())) == "hello",
+            "constant CFString content is decoded from guest memory");
 
     uint64_t unknown = 0;
     handled = true;
