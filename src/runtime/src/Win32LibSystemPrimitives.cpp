@@ -1,0 +1,436 @@
+// Mosaic — Win32 libc/pthread primitives for translated Darwin guests.
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "Win32LibSystemPrimitives.h"
+
+#if defined(_WIN32)
+
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+
+#include <mosaic/exec/AArch64GuestExecutor.h>
+#include <mosaic/exec/AArch64HostCallBridge.h>
+
+#include "Win32GuestHeap.h"
+#include "Win32ProviderBridge.h"
+#include "Win32ProviderMemory.h"
+
+namespace mosaic::runtime::detail {
+namespace {
+
+constexpr uint64_t kStderrToken = 2;
+
+std::string_view bareSymbol(std::string_view symbol) {
+    if (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);
+    return symbol;
+}
+core::Status invalidMemory(std::string_view operation) {
+    return core::Status::error(core::StatusCode::InvalidFormat,
+                               std::string(operation) + " touches unmapped guest memory");
+}
+
+core::Status bindAssert(std::string_view identity,
+                        exec::AArch64HostCallBridge& bridge,
+                        uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [](auto& frame) {
+        std::string functionName, fileName, expression;
+        (void)readGuestCString(frame, frame.generalPurpose[0], functionName, "assert function");
+        (void)readGuestCString(frame, frame.generalPurpose[1], fileName, "assert file");
+        (void)readGuestCString(frame, frame.generalPurpose[3], expression, "assert expression");
+        return core::Status::error(
+            core::StatusCode::InternalError,
+            "guest assertion: " + expression + " at " + fileName + ":" +
+                std::to_string(frame.generalPurpose[2]) + " in " + functionName);
+    }, guestAddress);
+}
+
+core::Status bindFflush(std::string_view identity,
+                        exec::AArch64HostCallBridge& bridge,
+                        uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [](auto& frame) {
+        const uint64_t stream = frame.generalPurpose[0];
+        const int result = (stream == 0 || stream == kStderrToken) ? std::fflush(stderr) : 0;
+        frame.generalPurpose[0] = static_cast<uint64_t>(static_cast<int64_t>(result));
+        return core::Status::ok();
+    }, guestAddress);
+}
+}  // namespace
+
+struct Win32LibSystemPrimitives::Impl {
+    Win32GuestHeap heap;
+    std::mutex mutex;
+    std::unordered_map<uint64_t, std::shared_ptr<std::recursive_mutex>> locks;
+    std::unordered_map<uint64_t, std::shared_ptr<std::condition_variable_any>> conditions;
+    std::unordered_map<std::thread::id, std::unordered_map<uint32_t, uint64_t>> threadLocals;
+
+    std::shared_ptr<std::recursive_mutex> lockFor(uint64_t address) {
+        std::lock_guard guard(mutex);
+        auto& entry = locks[address];
+        if (!entry) entry = std::make_shared<std::recursive_mutex>();
+        return entry;
+    }
+
+    void forgetLock(uint64_t address) {
+        std::lock_guard guard(mutex);
+        locks.erase(address);
+    }
+    std::shared_ptr<std::condition_variable_any> conditionFor(uint64_t address) {
+        std::lock_guard guard(mutex);
+        auto& entry = conditions[address];
+        if (!entry) entry = std::make_shared<std::condition_variable_any>();
+        return entry;
+    }
+    uint64_t threadToken() {
+        static std::atomic<uint64_t> next{1};
+        thread_local const uint64_t token = next.fetch_add(1, std::memory_order_relaxed);
+        return token;
+    }
+};
+
+namespace {
+
+struct DarwinTLVDescriptor {
+    uint64_t function = 0;
+    uint32_t key = 0;
+    uint32_t offset = 0;
+    int32_t initialContentDelta = 0;
+    uint32_t initialContentSize = 0;
+};
+static_assert(sizeof(DarwinTLVDescriptor) == 24);
+
+core::Status bindHeap(std::string_view identity,
+                      exec::AArch64HostCallBridge& bridge,
+                      Win32GuestHeap& heap,
+                      uint64_t& guestAddress) {
+    const auto symbol = bareSymbol(identity);
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [&heap, symbol](auto& frame) {
+            if (symbol == "malloc") {
+                frame.generalPurpose[0] = heap.allocate(static_cast<size_t>(frame.generalPurpose[0]));
+            } else if (symbol == "calloc") {
+                frame.generalPurpose[0] = heap.calloc(static_cast<size_t>(frame.generalPurpose[0]),
+                                                       static_cast<size_t>(frame.generalPurpose[1]));
+            } else if (symbol == "realloc") {
+                frame.generalPurpose[0] = heap.reallocate(frame.generalPurpose[0],
+                                                           static_cast<size_t>(frame.generalPurpose[1]));
+            } else if (symbol == "free") {
+                if (frame.generalPurpose[0] != 0) (void)heap.release(frame.generalPurpose[0]);
+            } else if (symbol == "aligned_alloc") {
+                frame.generalPurpose[0] = heap.allocate(static_cast<size_t>(frame.generalPurpose[1]),
+                                                         static_cast<size_t>(frame.generalPurpose[0]));
+            } else if (symbol == "malloc_size") {
+                frame.generalPurpose[0] = heap.allocationSize(frame.generalPurpose[0]);
+            } else {
+                return core::Status::error(core::StatusCode::Unsupported,
+                                           "unsupported guest heap operation");
+            }
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+template <typename State>
+core::Status bindTLV(std::string_view identity, exec::AArch64HostCallBridge& bridge,
+                     State& state, uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [&state](auto& frame) {
+        const uint64_t descriptorAddress = frame.generalPurpose[0];
+        const auto* bytes = readableGuestBytes(frame, descriptorAddress, sizeof(DarwinTLVDescriptor));
+        if (!bytes) return invalidMemory("_tlv_bootstrap");
+        DarwinTLVDescriptor descriptor{};
+        std::memcpy(&descriptor, bytes, sizeof(descriptor));
+        if (descriptor.key == 0 || descriptor.offset > descriptor.initialContentSize)
+            return core::Status::error(core::StatusCode::InvalidFormat, "invalid Darwin TLV descriptor");
+        uint64_t storage = 0;
+        { std::lock_guard guard(state.mutex); storage = state.threadLocals[std::this_thread::get_id()][descriptor.key]; }
+        if (storage == 0) {
+            storage = state.heap.allocate(descriptor.initialContentSize == 0 ? 1 : descriptor.initialContentSize);
+            if (!storage) return core::Status::error(core::StatusCode::ResourceExhausted, "translated TLV allocation failed");
+            auto* destination = writableGuestBytes(frame, storage, descriptor.initialContentSize == 0 ? 1 : descriptor.initialContentSize);
+            if (!destination) return invalidMemory("_tlv_bootstrap storage");
+            std::memset(destination, 0, descriptor.initialContentSize == 0 ? 1 : descriptor.initialContentSize);
+            if (descriptor.initialContentDelta != 0 && descriptor.initialContentSize != 0) {
+                const int64_t sourceSigned = static_cast<int64_t>(descriptorAddress + offsetof(DarwinTLVDescriptor, initialContentDelta)) + descriptor.initialContentDelta;
+                if (sourceSigned < 0) return core::Status::error(core::StatusCode::InvalidFormat, "Darwin TLV template address underflows");
+                const auto* source = readableGuestBytes(frame, static_cast<uint64_t>(sourceSigned), descriptor.initialContentSize);
+                if (!source) return invalidMemory("_tlv_bootstrap template");
+                std::memcpy(destination, source, descriptor.initialContentSize);
+            }
+            { std::lock_guard guard(state.mutex); auto& slot = state.threadLocals[std::this_thread::get_id()][descriptor.key]; if (slot == 0) slot = storage; else storage = slot; }
+        }
+        frame.generalPurpose[0] = storage + descriptor.offset;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindMemory(std::string_view identity,
+                        exec::AArch64HostCallBridge& bridge,
+                        uint64_t& guestAddress) {
+    const auto symbol = bareSymbol(identity);
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [symbol](auto& frame) {
+            if (symbol == "bzero") {
+                const size_t length = static_cast<size_t>(frame.generalPurpose[1]);
+                if (length == 0) return core::Status::ok();
+                auto* destination = writableGuestBytes(frame, frame.generalPurpose[0], length);
+                if (!destination) return invalidMemory(symbol);
+                std::memset(destination, 0, length);
+                return core::Status::ok();
+            }
+            if (symbol == "memcpy" || symbol == "memmove") {
+                const uint64_t destinationAddress = frame.generalPurpose[0];
+                const size_t length = static_cast<size_t>(frame.generalPurpose[2]);
+                if (length == 0) return core::Status::ok();
+                auto* destination = writableGuestBytes(frame, destinationAddress, length);
+                const auto* source = readableGuestBytes(frame, frame.generalPurpose[1], length);
+                if (!destination || !source) return invalidMemory(symbol);
+                if (symbol == "memcpy") std::memcpy(destination, source, length);
+                else std::memmove(destination, source, length);
+                frame.generalPurpose[0] = destinationAddress;
+                return core::Status::ok();
+            }
+            if (symbol == "memset") {
+                const uint64_t destinationAddress = frame.generalPurpose[0];
+                const size_t length = static_cast<size_t>(frame.generalPurpose[2]);
+                if (length != 0) {
+                    auto* destination = writableGuestBytes(frame, destinationAddress, length);
+                    if (!destination) return invalidMemory(symbol);
+                    std::memset(destination, static_cast<int>(frame.generalPurpose[1]), length);
+                }
+                frame.generalPurpose[0] = destinationAddress;
+                return core::Status::ok();
+            }
+            if (symbol == "memcmp") {
+                const size_t length = static_cast<size_t>(frame.generalPurpose[2]);
+                if (length == 0) { frame.generalPurpose[0] = 0; return core::Status::ok(); }
+                const auto* left = readableGuestBytes(frame, frame.generalPurpose[0], length);
+                const auto* right = readableGuestBytes(frame, frame.generalPurpose[1], length);
+                if (!left || !right) return invalidMemory(symbol);
+                frame.generalPurpose[0] = static_cast<uint64_t>(
+                    static_cast<int64_t>(std::memcmp(left, right, length)));
+                return core::Status::ok();
+            }
+            if (symbol == "memchr") {
+                const uint64_t sourceAddress = frame.generalPurpose[0];
+                const size_t length = static_cast<size_t>(frame.generalPurpose[2]);
+                if (length == 0) { frame.generalPurpose[0] = 0; return core::Status::ok(); }
+                const auto* source = readableGuestBytes(frame, sourceAddress, length);
+                if (!source) return invalidMemory(symbol);
+                const auto* found = static_cast<const uint8_t*>(
+                    std::memchr(source, static_cast<int>(frame.generalPurpose[1]), length));
+                frame.generalPurpose[0] = found ? sourceAddress + static_cast<uint64_t>(found - source) : 0;
+                return core::Status::ok();
+            }
+            if (symbol == "strlen") {
+                std::string value;
+                auto status = readGuestCString(frame, frame.generalPurpose[0], value, "strlen string");
+                if (!status) return status;
+                frame.generalPurpose[0] = value.size();
+                return core::Status::ok();
+            }
+            if (symbol == "strcmp") {
+                std::string left, right;
+                auto status = readGuestCString(frame, frame.generalPurpose[0], left, "strcmp lhs");
+                if (!status) return status;
+                status = readGuestCString(frame, frame.generalPurpose[1], right, "strcmp rhs");
+                if (!status) return status;
+                const int result = left.compare(right);
+                frame.generalPurpose[0] = static_cast<uint64_t>(static_cast<int64_t>(result));
+                return core::Status::ok();
+            }
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "unsupported guest memory/string operation");
+        }, guestAddress);
+}
+core::Status bindDiagnosticStdio(std::string_view identity, exec::AArch64HostCallBridge& bridge,
+                                      uint64_t& guestAddress) {
+    const auto symbol = bareSymbol(identity);
+    return bindWin32ProviderCall("libSystem", identity, bridge, [symbol](auto& frame) {
+        FILE* stream = stderr;
+        if (symbol == "fputc") {
+            frame.generalPurpose[0] = static_cast<uint64_t>(std::fputc(static_cast<int>(frame.generalPurpose[0]), stream));
+            return core::Status::ok();
+        }
+        std::string text;
+        const uint64_t stringAddress = symbol == "fputs" ? frame.generalPurpose[0] : frame.generalPurpose[1];
+        auto status = readGuestCString(frame, stringAddress, text, std::string(symbol) + " text");
+        if (!status) return status;
+        const int result = std::fputs(text.c_str(), stream);
+        frame.generalPurpose[0] = static_cast<uint64_t>(static_cast<int64_t>(result));
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+template <typename State>
+core::Status bindLock(std::string_view identity,
+                      exec::AArch64HostCallBridge& bridge,
+                      State& state,
+                      uint64_t& guestAddress) {
+    const auto symbol = bareSymbol(identity);
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [&state, symbol](auto& frame) {
+            const uint64_t address = frame.generalPurpose[0];
+            if (address == 0) {
+                frame.generalPurpose[0] = 22;  // EINVAL
+                return core::Status::ok();
+            }
+            if (symbol == "pthread_mutex_init" || symbol == "pthread_rwlock_init") {
+                (void)state.lockFor(address);
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "pthread_mutex_destroy" || symbol == "pthread_rwlock_destroy") {
+                state.forgetLock(address);
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            auto lock = state.lockFor(address);
+            if (symbol == "pthread_mutex_lock" || symbol == "pthread_rwlock_rdlock" ||
+                symbol == "pthread_rwlock_wrlock") {
+                lock->lock();
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "pthread_mutex_trylock") {
+                frame.generalPurpose[0] = lock->try_lock() ? 0 : 16;  // EBUSY
+                return core::Status::ok();
+            }
+            if (symbol == "pthread_mutex_unlock" || symbol == "pthread_rwlock_unlock") {
+                lock->unlock();
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "unsupported guest pthread lock operation");
+        }, guestAddress);
+}
+
+template <typename State>
+core::Status bindThreadPrimitive(std::string_view identity, exec::AArch64HostCallBridge& bridge,
+                                 State& state, uint64_t& guestAddress) {
+    const auto symbol = bareSymbol(identity);
+    return bindWin32ProviderCall("libSystem", identity, bridge, [&state, symbol](auto& frame) {
+        if (symbol == "pthread_self") { frame.generalPurpose[0] = state.threadToken(); return core::Status::ok(); }
+        if (symbol == "pthread_mach_thread_np") { frame.generalPurpose[0] = frame.generalPurpose[0] & 0xffffffffU; return core::Status::ok(); }
+        if (symbol == "pthread_cond_broadcast") { state.conditionFor(frame.generalPurpose[0])->notify_all(); frame.generalPurpose[0] = 0; return core::Status::ok(); }
+        if (symbol == "pthread_cond_wait") {
+            auto condition = state.conditionFor(frame.generalPurpose[0]);
+            auto mutex = state.lockFor(frame.generalPurpose[1]);
+            std::unique_lock<std::recursive_mutex> lock(*mutex, std::adopt_lock);
+            condition->wait(lock);
+            lock.release();
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        return core::Status::error(core::StatusCode::Unsupported, "unsupported translated pthread primitive");
+    }, guestAddress);
+}
+
+core::Status bindSnprintf(std::string_view identity,
+                          exec::AArch64HostCallBridge& bridge,
+                          uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [](auto& frame) {
+        const uint64_t destinationAddress = frame.generalPurpose[0];
+        const size_t capacity = static_cast<size_t>(frame.generalPurpose[1]);
+        std::string format;
+        auto status = readGuestCString(frame, frame.generalPurpose[2], format, "snprintf format");
+        if (!status) return status;
+        if (format.find('%') != std::string::npos && format.find("%%") == std::string::npos) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "guest snprintf requires unsupported variadic formatting");
+        }
+        std::string rendered;
+        rendered.reserve(format.size());
+        for (size_t index = 0; index < format.size(); ++index) {
+            if (format[index] != '%') { rendered.push_back(format[index]); continue; }
+            if (index + 1 >= format.size() || format[index + 1] != '%') {
+                return core::Status::error(core::StatusCode::Unsupported,
+                                           "guest snprintf variadic conversion is not implemented");
+            }
+            rendered.push_back('%');
+            ++index;
+        }
+        if (capacity != 0) {
+            auto* destination = writableGuestBytes(frame, destinationAddress, capacity);
+            if (!destination) return invalidMemory("snprintf");
+            const size_t copied = std::min(capacity - 1U, rendered.size());
+            std::memcpy(destination, rendered.data(), copied);
+            destination[copied] = '\0';
+        }
+        frame.generalPurpose[0] = rendered.size();
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+}  // namespace
+
+Win32LibSystemPrimitives::Win32LibSystemPrimitives() = default;
+Win32LibSystemPrimitives::~Win32LibSystemPrimitives() = default;
+core::Status Win32LibSystemPrimitives::initialize() {
+    if (impl_) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "libSystem primitives already initialized");
+    }
+    auto state = std::make_unique<Impl>();
+    auto status = state->heap.initialize();
+    if (!status) return status;
+    impl_ = std::move(state);
+    return core::Status::ok();
+}
+
+core::Status Win32LibSystemPrimitives::bind(
+    std::string_view symbolName,
+    exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress,
+    bool& handled) {
+    handled = true;
+    if (!impl_) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "libSystem primitives are not initialized");
+    }
+    const auto symbol = bareSymbol(symbolName);
+    if (symbol == "__assert_rtn") return bindAssert(symbolName, bridge, guestAddress);
+    if (symbol == "_tlv_bootstrap") return bindTLV(symbolName, bridge, *impl_, guestAddress);
+    if (symbol == "fflush") return bindFflush(symbolName, bridge, guestAddress);
+    if (symbol == "fputc" || symbol == "fputs" || symbol == "vfprintf")
+        return bindDiagnosticStdio(symbolName, bridge, guestAddress);
+    if (symbol == "pthread_self" || symbol == "pthread_mach_thread_np" ||
+        symbol == "pthread_cond_broadcast" || symbol == "pthread_cond_wait")
+        return bindThreadPrimitive(symbolName, bridge, *impl_, guestAddress);
+    if (symbol == "malloc" || symbol == "calloc" || symbol == "realloc" ||
+        symbol == "free" || symbol == "aligned_alloc" || symbol == "malloc_size") {
+        return bindHeap(symbolName, bridge, impl_->heap, guestAddress);
+    }
+    if (symbol == "bzero" || symbol == "memcpy" || symbol == "memmove" ||
+        symbol == "memset" || symbol == "memcmp" || symbol == "memchr" ||
+        symbol == "strlen" || symbol == "strcmp") {
+        return bindMemory(symbolName, bridge, guestAddress);
+    }
+    if (symbol == "pthread_mutex_init" || symbol == "pthread_mutex_destroy" ||
+        symbol == "pthread_mutex_lock" || symbol == "pthread_mutex_trylock" ||
+        symbol == "pthread_mutex_unlock" || symbol == "pthread_rwlock_init" ||
+        symbol == "pthread_rwlock_destroy" || symbol == "pthread_rwlock_rdlock" ||
+        symbol == "pthread_rwlock_wrlock" || symbol == "pthread_rwlock_unlock") {
+        return bindLock(symbolName, bridge, *impl_, guestAddress);
+    }
+    if (symbol == "snprintf") return bindSnprintf(symbolName, bridge, guestAddress);
+    handled = false;
+    return core::Status::ok();
+}
+
+uint64_t Win32LibSystemPrimitives::heapAddress() const noexcept {
+    return impl_ ? impl_->heap.guestBase() : 0;
+}
+
+size_t Win32LibSystemPrimitives::heapSize() const noexcept {
+    return impl_ ? impl_->heap.capacity() : 0;
+}
+
+}  // namespace mosaic::runtime::detail
+
+#endif

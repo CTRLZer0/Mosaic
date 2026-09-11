@@ -30,6 +30,8 @@
 
 namespace mosaic::runtime {
 
+namespace detail { struct DynamicGuestExecutionState; }
+
 enum class DependencyDisposition {
     HostForward,
     CompatibilityLayer,
@@ -194,6 +196,7 @@ private:
         std::set<std::string> tracedProviders;
         std::optional<core::Status> bridgeFailure;
         exec::AArch64HostCallBridge* translatedBridge = nullptr;
+        std::shared_ptr<void> platformSystemProviderState;
     };
 
     core::Status preflightImpl(const std::string& bundlePath, LaunchPlan& out,
@@ -212,12 +215,29 @@ private:
         const std::string& bundlePath, uint64_t loadAddress,
         const std::unordered_map<std::string, uint64_t>& guestLoadAddresses,
         PreparedApplication& out, bool allowUnverifiedSignatures = false,
-        exec::AArch64HostCallBridge* translatedBridge = nullptr) const;
+        exec::AArch64HostCallBridge* translatedBridge = nullptr,
+        std::shared_ptr<void> platformSystemProviderState = {}) const;
     core::Status executeMainImpl(const std::string& bundlePath,
                                  const std::vector<std::string>& arguments,
                                  const std::string* aotImagePath,
                                  bool invokeMain,
                                  ExecutionResult& out) const;
+    core::Status initializeDynamicGuestState(
+        const PreparedApplication& prepared,
+        const exec::JITCapabilities& capabilities,
+        exec::AArch64HostCallBridge* bridge,
+        std::shared_ptr<void> platformSystemProviderState,
+        detail::DynamicGuestExecutionState& state) const;
+    core::Status faultInDynamicGuestImage(
+        detail::DynamicGuestExecutionState& state,
+        exec::AArch64GuestServiceCallFrame& frame,
+        uint64_t callerAddress, std::string_view requestedInstallName,
+        uint64_t mode, uint64_t& handle) const;
+    core::Status resolveDynamicGuestSymbol(
+        detail::DynamicGuestExecutionState& state, uint64_t handle,
+        std::string_view symbol, uint64_t& address) const;
+    core::Status closeDynamicGuestImage(
+        detail::DynamicGuestExecutionState& state, uint64_t handle) const;
 
     process::ApplicationBundle bundleInspector_;
     loader::MachOLoader loader_;

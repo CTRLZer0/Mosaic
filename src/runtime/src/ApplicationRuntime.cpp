@@ -36,12 +36,18 @@
 
 #include "ThreadLocalVariables.h"
 #include "ApplicationRuntimeTrace.h"
+#include "GuestMemoryMapping.h"
+#if defined(_WIN32)
+#include "DynamicGuestExecutionState.h"
+#include "Win32LibSystemProvider.h"
+#endif
 
 namespace mosaic::runtime {
 
 namespace {
 
 using detail::emitInitializationTrace;
+using detail::appendImageMemoryRegions;
 
 #if !defined(_WIN32)
 constexpr std::array<std::string_view, 9> kForwardedFrameworks{
@@ -225,35 +231,6 @@ std::string frameworkInstallName(std::string_view framework) {
            std::string(framework);
 }
 #endif
-
-exec::GuestMemoryAccess guestAccessForProtection(int32_t protection) {
-    auto access = static_cast<exec::GuestMemoryAccess>(0);
-    if ((protection & 1) != 0) access = access | exec::GuestMemoryAccess::Read;
-    if ((protection & 2) != 0) access = access | exec::GuestMemoryAccess::Write;
-    if ((protection & 4) != 0) access = access | exec::GuestMemoryAccess::Execute;
-    return access;
-}
-
-core::Status appendImageMemoryRegions(
-    const loader::MappedImage& image,
-    std::vector<exec::AArch64GuestMemoryRegion>& regions) {
-    for (const auto& segment : image.info().segments) {
-        if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) continue;
-        if (segment.virtualSize > std::numeric_limits<size_t>::max()) {
-            return core::Status::error(core::StatusCode::Unsupported,
-                                       "guest segment is too large for the host address space");
-        }
-        const auto runtime = image.runtimeAddressForVMAddress(segment.virtualAddress);
-        if (!runtime.has_value()) {
-            return core::Status::error(core::StatusCode::InvalidFormat,
-                                       "guest segment has no mapped runtime address");
-        }
-        regions.push_back({*runtime, reinterpret_cast<uint8_t*>(*runtime),
-                           static_cast<size_t>(segment.virtualSize),
-                           guestAccessForProtection(segment.initialProtection)});
-    }
-    return core::Status::ok();
-}
 
 void appendReadOnlyHostRegion(const void* address, size_t size,
                               std::vector<exec::AArch64GuestMemoryRegion>& regions) {
@@ -834,13 +811,23 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         guestMemories.push_back(std::move(guestMemory));
     }
     std::unique_ptr<exec::AArch64HostCallBridge> translatedBridge;
+#if defined(_WIN32)
+    std::shared_ptr<detail::Win32LibSystemProviderState> win32SystemProviderState;
+#endif
     if (executionProvider_->kind() == exec::ProviderKind::Arm64DBT) {
         translatedBridge = std::make_unique<exec::AArch64HostCallBridge>();
+#if defined(_WIN32)
+        win32SystemProviderState = detail::makeWin32LibSystemProviderState();
+#endif
     }
     PreparedApplication prepared;
     status = prepareAtAddresses(bundlePath, executableMemory->baseAddress(),
                                 guestLoadAddresses, prepared, allowUnverifiedSignatures,
-                                translatedBridge.get());
+                                translatedBridge.get()
+#if defined(_WIN32)
+                                , win32SystemProviderState
+#endif
+                                );
     if (!status) {
         return status;
     }
@@ -1002,6 +989,27 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 data.size,
                 data.access});
         }
+#if defined(_WIN32)
+        if (win32SystemProviderState != nullptr) {
+            const auto data = detail::win32LibSystemProviderData(win32SystemProviderState);
+            appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.stackGuardAddress),
+                                     sizeof(uint64_t), translatedMemory);
+            appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.stderrPointerAddress),
+                                     sizeof(uint64_t), translatedMemory);
+            appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.returnArenaAddress),
+                                     data.returnArenaSize, translatedMemory);
+            appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.loaderErrorAddress),
+                                     data.loaderErrorSize, translatedMemory);
+            appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.runeLocaleAddress),
+                                     data.runeLocaleSize, translatedMemory);
+            if (data.heapAddress != 0 && data.heapSize != 0) {
+                translatedMemory.push_back({
+                    data.heapAddress, reinterpret_cast<uint8_t*>(data.heapAddress),
+                    data.heapSize, exec::GuestMemoryAccess::Read |
+                                   exec::GuestMemoryAccess::Write});
+            }
+        }
+#endif
 
         appendReadWriteHostRegion(argumentPointers.data(),
                                   argumentPointers.size() * sizeof(char*), translatedMemory);
@@ -1038,7 +1046,115 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
 
     size_t initializerCount = 0;
     size_t terminatorCount = 0;
+#if defined(_WIN32)
+    detail::DynamicGuestExecutionState dynamicGuestState;
+    if (translatedExecutor != nullptr && win32SystemProviderState != nullptr) {
+        status = initializeDynamicGuestState(
+            prepared, executionCapabilities, translatedBridge.get(),
+            win32SystemProviderState, dynamicGuestState);
+        if (!status) return status;
+        dynamicGuestState.persistentMemory = &translatedMemory;
+        dynamicGuestState.registerUnwind = [&](const loader::MappedImage& image) {
+            bool registered = false;
+            auto result = registerGuestUnwindInfo(image, registered);
+            if (result && registered) ++unwindImageCount;
+            return result;
+        };
+        dynamicGuestState.runInitializers = [&](
+            const loader::MappedImage& image, std::string_view identity) {
+            size_t count = 0;
+            auto result = runInitializers(
+                image, identity, initializerContext, translatedExecutor.get(),
+                &translatedMemory, translatedStackPointer, translatedBridge.get(), count);
+            if (result) initializerCount += count;
+            return result;
+        };
+        dynamicGuestState.registerTerminators = [&](const loader::MappedImage& image) {
+            size_t count = 0;
+            auto result = registerTerminators(image, &translatedTerminators, count);
+            if (result) terminatorCount += count;
+            return result;
+        };
+        const auto visitLoadedImage = [&](uint64_t address, auto&& visitor) -> bool {
+            if (prepared.image.offsetForRuntimeAddress(address).has_value()) {
+                return visitor(prepared.image, prepared.plan.application.executablePath);
+            }
+            for (const auto& guest : prepared.guestImages) {
+                if (guest.image.offsetForRuntimeAddress(address).has_value()) {
+                    return visitor(guest.image, guest.plan.path);
+                }
+            }
+            for (const auto& guest : dynamicGuestState.images) {
+                if (guest.image.offsetForRuntimeAddress(address).has_value()) {
+                    return visitor(guest.image, guest.plan.path);
+                }
+            }
+            return false;
+        };
+
+        detail::Win32GuestDynamicLoader dynamicLoader;
+        dynamicLoader.open = [this, &dynamicGuestState](
+            exec::AArch64GuestServiceCallFrame& frame, uint64_t callerAddress,
+            std::string_view path, uint64_t mode, uint64_t& handle) {
+            return faultInDynamicGuestImage(
+                dynamicGuestState, frame, callerAddress, path, mode, handle);
+        };
+        dynamicLoader.symbol = [this, &dynamicGuestState](
+            uint64_t handle, std::string_view symbol, uint64_t& address) {
+            return resolveDynamicGuestSymbol(dynamicGuestState, handle, symbol, address);
+        };
+        dynamicLoader.close = [this, &dynamicGuestState](uint64_t handle) {
+            return closeDynamicGuestImage(dynamicGuestState, handle);
+        };
+        dynamicLoader.unwindSections = [&visitLoadedImage](
+            uint64_t address, detail::Win32GuestUnwindSections& out) {
+            return visitLoadedImage(address, [&](const loader::MappedImage& image,
+                                                  const std::string&) {
+                out.machHeader = image.loadAddress();
+                for (const auto& segment : image.info().segments) {
+                    for (const auto& section : segment.sections) {
+                        if (section.name != "__eh_frame" && section.name != "__unwind_info") continue;
+                        const auto runtimeAddress =
+                            image.runtimeAddressForVMAddress(section.virtualAddress);
+                        if (!runtimeAddress.has_value()) continue;
+                        if (section.name == "__eh_frame") {
+                            out.dwarfSection = *runtimeAddress;
+                            out.dwarfSectionLength = section.size;
+                        } else {
+                            out.compactUnwindSection = *runtimeAddress;
+                            out.compactUnwindSectionLength = section.size;
+                        }
+                    }
+                }
+                return true;
+            });
+        };
+        dynamicLoader.addressInfo = [&visitLoadedImage](
+            uint64_t address, detail::Win32GuestAddressInfo& out) {
+            return visitLoadedImage(address, [&](const loader::MappedImage& image,
+                                                  const std::string& path) {
+                out.imagePath = path;
+                out.imageBase = image.loadAddress();
+                uint64_t nearest = 0;
+                for (const auto& symbol : image.info().exports) {
+                    if (symbol.isReexport()) continue;
+                    const uint64_t candidate = symbol.isAbsolute()
+                        ? symbol.imageOffset
+                        : image.loadAddress() + symbol.imageOffset;
+                    if (candidate > address || candidate < nearest) continue;
+                    nearest = candidate;
+                    out.symbolName = symbol.name;
+                    out.symbolAddress = candidate;
+                }
+                return true;
+            });
+        };
+        detail::configureWin32LibSystemDynamicLoader(
+            win32SystemProviderState, std::move(dynamicLoader));
+    }
+#endif
     auto* translatedMemoryPointer = translatedExecutor != nullptr ? &translatedMemory : nullptr;
+
     for (const auto& guest : prepared.guestImages) {
         size_t guestInitializerCount = 0;
         status = runInitializers(

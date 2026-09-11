@@ -15,17 +15,23 @@
 #include <iostream>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "TestSupport.h"
 
 namespace {
 constexpr uint32_t kLcDyldInfoOnly = 0x80000022U;
+constexpr uint32_t kLcRpath = 0x8000001cU;
 constexpr uint64_t kImageBase = 0x100000000ULL;
 constexpr size_t kImageSize = 0x1000;
 constexpr size_t kEntryOffset = 0x200;
 constexpr size_t kImportPointerOffset = 0x300;
+constexpr size_t kDynamicDlsymPointerOffset = kImportPointerOffset + sizeof(uint64_t);
 constexpr size_t kBindStreamOffset = 0x380;
+constexpr size_t kDynamicPathOffset = 0x400;
+constexpr size_t kDynamicSymbolOffset = 0x430;
+constexpr size_t kDynamicExportTrieOffset = 0x500;
 struct DyldInfoCommand {
     uint32_t cmd = kLcDyldInfoOnly;
     uint32_t cmdsize = sizeof(DyldInfoCommand);
@@ -36,6 +42,13 @@ struct DyldInfoCommand {
     uint32_t exportOff = 0, exportSize = 0;
 };
 static_assert(sizeof(DyldInfoCommand) == 48);
+
+struct RPathCommand {
+    uint32_t cmd = kLcRpath;
+    uint32_t cmdsize = sizeof(RPathCommand);
+    uint32_t path = sizeof(RPathCommand);
+};
+static_assert(sizeof(RPathCommand) == 12);
 
 void write64(std::span<uint8_t> bytes, size_t offset, uint64_t value) {
     std::memcpy(bytes.data() + offset, &value, sizeof(value));
@@ -48,6 +61,35 @@ void appendULEB(std::vector<uint8_t>& out, uint64_t value) {
         if (value != 0) byte |= 0x80U;
         out.push_back(byte);
     } while (value != 0);
+}
+
+
+size_t alignLoadCommand(size_t size) {
+    return (size + 7U) & ~size_t{7U};
+}
+
+size_t writeDylibCommand(std::vector<uint8_t>& bytes, size_t offset,
+                         uint32_t command, std::string_view name) {
+    const size_t commandSize = alignLoadCommand(sizeof(dylib_command) + name.size() + 1U);
+    auto* dylib = reinterpret_cast<dylib_command*>(bytes.data() + offset);
+    std::memset(dylib, 0, commandSize);
+    dylib->cmd = command;
+    dylib->cmdsize = static_cast<uint32_t>(commandSize);
+    dylib->dylib.name = sizeof(dylib_command);
+    std::memcpy(bytes.data() + offset + sizeof(dylib_command), name.data(), name.size());
+    return commandSize;
+}
+
+size_t writeRPathCommand(std::vector<uint8_t>& bytes, size_t offset,
+                         std::string_view path) {
+    const size_t commandSize = alignLoadCommand(sizeof(RPathCommand) + path.size() + 1U);
+    auto* command = reinterpret_cast<RPathCommand*>(bytes.data() + offset);
+    std::memset(command, 0, commandSize);
+    command->cmd = kLcRpath;
+    command->cmdsize = static_cast<uint32_t>(commandSize);
+    command->path = sizeof(RPathCommand);
+    std::memcpy(bytes.data() + offset + sizeof(RPathCommand), path.data(), path.size());
+    return commandSize;
 }
 
 std::vector<uint8_t> makeExecutable() {
@@ -147,6 +189,126 @@ std::vector<uint8_t> makeDataImportedExecutable() {
         0xD65F03C0U,  // ret
     };
     std::memcpy(bytes.data() + kEntryOffset, code.data(), sizeof(code));
+    return bytes;
+}
+
+
+std::vector<uint8_t> makeDynamicLoadingExecutable() {
+    std::vector<uint8_t> bytes(kImageSize, 0);
+    auto* header = reinterpret_cast<mach_header_64*>(bytes.data());
+    header->magic = MH_MAGIC_64;
+    header->cputype = CPU_TYPE_ARM64;
+    header->filetype = MH_EXECUTE;
+
+    auto* segment = reinterpret_cast<segment_command_64*>(header + 1);
+    segment->cmd = LC_SEGMENT_64;
+    segment->cmdsize = sizeof(segment_command_64);
+    std::memcpy(segment->segname, "__TEXT", 6);
+
+    segment->vmaddr = kImageBase;
+    segment->vmsize = kImageSize;
+    segment->fileoff = 0;
+    segment->filesize = kImageSize;
+    segment->maxprot = 5;
+    segment->initprot = 5;
+
+    size_t cursor = sizeof(mach_header_64) + sizeof(segment_command_64);
+    auto* mainCommand = reinterpret_cast<entry_point_command*>(bytes.data() + cursor);
+    mainCommand->cmd = LC_MAIN;
+    mainCommand->cmdsize = sizeof(entry_point_command);
+    mainCommand->entryoff = kEntryOffset;
+    mainCommand->stacksize = 8U * 1024U * 1024U;
+    cursor += sizeof(entry_point_command);
+    auto* dyld = reinterpret_cast<DyldInfoCommand*>(bytes.data() + cursor);
+    *dyld = {};
+    cursor += sizeof(DyldInfoCommand);
+    cursor += writeDylibCommand(bytes, cursor, LC_LOAD_DYLIB,
+                                "/usr/lib/libSystem.B.dylib");
+    cursor += writeRPathCommand(bytes, cursor,
+                                "@executable_path/../Frameworks");
+    header->ncmds = 5;
+    header->sizeofcmds = static_cast<uint32_t>(cursor - sizeof(mach_header_64));
+
+    std::vector<uint8_t> bindStream{0x11, 0x40};
+    constexpr char dlopenSymbol[] = "_dlopen";
+    bindStream.insert(bindStream.end(), dlopenSymbol, dlopenSymbol + sizeof(dlopenSymbol));
+    bindStream.push_back(0x70);
+    appendULEB(bindStream, kImportPointerOffset);
+    bindStream.push_back(0x90);
+    bindStream.push_back(0x40);
+    constexpr char dlsymSymbol[] = "_dlsym";
+    bindStream.insert(bindStream.end(), dlsymSymbol, dlsymSymbol + sizeof(dlsymSymbol));
+    bindStream.push_back(0x70);
+    appendULEB(bindStream, kDynamicDlsymPointerOffset);
+    bindStream.push_back(0x90);
+    bindStream.push_back(0x00);
+    std::memcpy(bytes.data() + kBindStreamOffset, bindStream.data(), bindStream.size());
+    dyld->bindOff = static_cast<uint32_t>(kBindStreamOffset);
+    dyld->bindSize = static_cast<uint32_t>(bindStream.size());
+
+    const std::array<uint32_t, 13> code{
+        0x10001000U, 0x52800021U, 0x580007D0U, 0xAA1E03F3U,
+        0xD63F0200U, 0xAA0003F4U, 0xAA1403E0U, 0x100010A1U,
+        0x58000750U, 0xD63F0200U, 0xD63F0000U, 0xAA1303FEU,
+        0xD65F03C0U,
+    };
+    std::memcpy(bytes.data() + kEntryOffset, code.data(), sizeof(code));
+
+    constexpr char dynamicPath[] = "@rpath/libDynamicFixture.dylib";
+    constexpr char dynamicSymbol[] = "mosaic_dynamic_answer";
+    std::memcpy(bytes.data() + kDynamicPathOffset, dynamicPath, sizeof(dynamicPath));
+    std::memcpy(bytes.data() + kDynamicSymbolOffset, dynamicSymbol, sizeof(dynamicSymbol));
+    return bytes;
+}
+
+std::vector<uint8_t> makeDynamicFixtureDylib() {
+    std::vector<uint8_t> bytes(kImageSize, 0);
+    auto* header = reinterpret_cast<mach_header_64*>(bytes.data());
+    header->magic = MH_MAGIC_64;
+    header->cputype = CPU_TYPE_ARM64;
+    header->filetype = MH_DYLIB;
+
+    auto* segment = reinterpret_cast<segment_command_64*>(header + 1);
+    segment->cmd = LC_SEGMENT_64;
+    segment->cmdsize = sizeof(segment_command_64);
+    std::memcpy(segment->segname, "__TEXT", 6);
+    segment->vmaddr = kImageBase;
+    segment->vmsize = kImageSize;
+    segment->fileoff = 0;
+    segment->filesize = kImageSize;
+    segment->maxprot = 5;
+    segment->initprot = 5;
+
+    size_t cursor = sizeof(mach_header_64) + sizeof(segment_command_64);
+    cursor += writeDylibCommand(bytes, cursor, LC_ID_DYLIB,
+                                "@rpath/libDynamicFixture.dylib");
+    auto* dyld = reinterpret_cast<DyldInfoCommand*>(bytes.data() + cursor);
+    *dyld = {};
+    cursor += sizeof(DyldInfoCommand);
+    header->ncmds = 3;
+    header->sizeofcmds = static_cast<uint32_t>(cursor - sizeof(mach_header_64));
+
+    constexpr uint32_t movW0_42 = 0x52800540U;
+    constexpr uint32_t ret = 0xD65F03C0U;
+    std::memcpy(bytes.data() + kEntryOffset, &movW0_42, sizeof(movW0_42));
+    std::memcpy(bytes.data() + kEntryOffset + 4, &ret, sizeof(ret));
+
+    constexpr std::string_view exportName = "_mosaic_dynamic_answer";
+    std::vector<uint8_t> trie{0x00, 0x01};
+    trie.insert(trie.end(), exportName.begin(), exportName.end());
+    trie.push_back(0x00);
+    const size_t childOffset = trie.size() + 1U;
+    require(childOffset < 0x80, "dynamic fixture export trie child offset fits one ULEB byte");
+    trie.push_back(static_cast<uint8_t>(childOffset));
+    std::vector<uint8_t> terminal{0x00};
+    appendULEB(terminal, kEntryOffset);
+    trie.push_back(static_cast<uint8_t>(terminal.size()));
+    trie.insert(trie.end(), terminal.begin(), terminal.end());
+    trie.push_back(0x00);
+
+    std::memcpy(bytes.data() + kDynamicExportTrieOffset, trie.data(), trie.size());
+    dyld->exportOff = static_cast<uint32_t>(kDynamicExportTrieOffset);
+    dyld->exportSize = static_cast<uint32_t>(trie.size());
     return bytes;
 }
 
@@ -456,6 +618,7 @@ enum class RuntimeFixtureKind {
     Plain,
     Imported,
     Data,
+    DynamicLoading,
     ObjCMessage,
     ObjCSuperMessage,
 };
@@ -468,7 +631,9 @@ std::filesystem::path makeBundle(RuntimeFixtureKind kind) {
     std::filesystem::remove_all(root, ignored);
     const auto contents = root / "Contents";
     const auto macos = contents / "MacOS";
+    const auto frameworks = contents / "Frameworks";
     std::filesystem::create_directories(macos);
+    std::filesystem::create_directories(frameworks);
 
     constexpr const char* plist = R"PLIST(<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -486,6 +651,9 @@ std::filesystem::path makeBundle(RuntimeFixtureKind kind) {
     switch (kind) {
         case RuntimeFixtureKind::Imported: executable = makeImportedExecutable(); break;
         case RuntimeFixtureKind::Data: executable = makeDataImportedExecutable(); break;
+        case RuntimeFixtureKind::DynamicLoading:
+            executable = makeDynamicLoadingExecutable();
+            break;
         case RuntimeFixtureKind::ObjCMessage: executable = makeObjCMessageExecutable(); break;
         case RuntimeFixtureKind::ObjCSuperMessage:
             executable = makeObjCSuperMessageExecutable();
@@ -493,6 +661,9 @@ std::filesystem::path makeBundle(RuntimeFixtureKind kind) {
         default: executable = makeExecutable(); break;
     }
     writeBinary(macos / "Arm64RuntimeFixture", executable);
+    if (kind == RuntimeFixtureKind::DynamicLoading) {
+        writeBinary(frameworks / "libDynamicFixture.dylib", makeDynamicFixtureDylib());
+    }
     return root;
 }
 
@@ -503,11 +674,13 @@ int main(int argc, char** argv) try {
     const bool importedOnly = mode == "--imported";
     const bool dataOnly = mode == "--data";
     const bool rawHostOnly = mode == "--raw-host";
+    const bool dynamicOnly = mode == "--dynamic";
     const bool objcMessageOnly = mode == "--objc-message";
     const bool objcSuperOnly = mode == "--objc-super";
     RuntimeFixtureKind fixtureKind = RuntimeFixtureKind::Plain;
     if (importedOnly || rawHostOnly) fixtureKind = RuntimeFixtureKind::Imported;
     else if (dataOnly) fixtureKind = RuntimeFixtureKind::Data;
+    else if (dynamicOnly) fixtureKind = RuntimeFixtureKind::DynamicLoading;
     else if (objcMessageOnly) fixtureKind = RuntimeFixtureKind::ObjCMessage;
     else if (objcSuperOnly) fixtureKind = RuntimeFixtureKind::ObjCSuperMessage;
     std::error_code ignored;
@@ -547,6 +720,11 @@ int main(int argc, char** argv) try {
                 "legacy dyld data import is bound through the typed data registry");
         require(result.exitCode == 42,
                 "ARM64 guest reads host-backed compatibility data through Dynarmic");
+    } else if (dynamicOnly) {
+        require(result.fixupCount == 2,
+                "dlopen and dlsym are bound through the libSystem provider");
+        require(result.exitCode == 42,
+                "dlopen fault-in, dlsym normalization and ARM64 export execution succeed");
     } else if (objcMessageOnly) {
         require(result.objectiveCClassCount == 1,
                 "libobjc2 registers the guest Objective-C class");

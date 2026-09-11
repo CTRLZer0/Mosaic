@@ -1,0 +1,323 @@
+// Mosaic — runtime guest image fault-in and dyld-style lookup.
+// SPDX-License-Identifier: AGPL-3.0-only
+#include <mosaic/runtime/ApplicationRuntime.h>
+#include <mosaic/runtime/FrameworkRouteResolver.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <limits>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <mosaic/objc/RuntimeBridge.h>
+
+#include "DynamicGuestExecutionState.h"
+#include "GuestClosurePlanner.h"
+#include "GuestMemoryMapping.h"
+#include "ThreadLocalVariables.h"
+
+namespace mosaic::runtime {
+namespace {
+
+bool containsAddress(const loader::MappedImage& image, uint64_t address) {
+    return image.offsetForRuntimeAddress(address, 1).has_value();
+}
+
+core::Status dynamicError(std::string message) {
+    return core::Status::error(core::StatusCode::Unsupported, std::move(message));
+}
+uint64_t retainHandle(detail::DynamicGuestExecutionState& state,
+                      const std::string& path) {
+    if (const auto existing = state.handlesByPath.find(path);
+        existing != state.handlesByPath.end()) {
+        ++state.handleReferences[existing->second];
+        return existing->second;
+    }
+    const uint64_t handle = state.nextHandle++;
+    state.handlesByPath.emplace(path, handle);
+    state.pathsByHandle.emplace(handle, path);
+    state.handleReferences.emplace(handle, 1U);
+    return handle;
+}
+
+std::optional<routing::Route> routeForDynamicDependency(
+    const routing::FrameworkRouter& router,
+#if defined(_WIN32)
+    const compatibility::ShimRegistry& registry,
+#endif
+    std::string_view installName) {
+#if defined(_WIN32)
+    return resolveFrameworkRoute(router, registry, installName);
+#else
+    if (const auto route = router.resolve(installName)) return *route;
+    return std::nullopt;
+#endif
+}
+
+}  // namespace
+core::Status ApplicationRuntime::initializeDynamicGuestState(
+    const PreparedApplication& prepared,
+    const exec::JITCapabilities& capabilities,
+    exec::AArch64HostCallBridge* bridge,
+    std::shared_ptr<void> platformSystemProviderState,
+    detail::DynamicGuestExecutionState& state) const {
+    state.bootstrap = &prepared;
+    state.executionCapabilities = capabilities;
+    state.bridge = bridge;
+    state.platformSystemProviderState = platformSystemProviderState;
+    state.allowUnverifiedSignatures = true;
+    state.loadedPaths.insert(prepared.plan.application.executablePath);
+    for (const auto& guest : prepared.guestImages) {
+        state.loadedPaths.insert(guest.plan.path);
+    }
+
+    SymbolResolverContext context;
+    auto status = populateGuestExports(prepared.guestImages, context);
+    if (!status) return status;
+    state.guestExports = std::move(context.guestExports);
+
+    auto& mainExports = state.guestExports[prepared.plan.application.executablePath];
+    for (const auto& symbol : prepared.plan.mainImage.exports) {
+        if (symbol.isReexport()) continue;
+        const uint64_t address = symbol.isAbsolute()
+            ? symbol.imageOffset
+            : prepared.image.loadAddress() + symbol.imageOffset;
+        if (!symbol.isAbsolute() &&
+            !prepared.image.offsetForRuntimeAddress(address).has_value()) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "main executable export points outside its image");
+        }
+        mainExports.emplace(symbol.name, address);
+    }
+    if (bridge != nullptr) {
+        state.bridgeMappedBytes = bridge->memoryRegion().size;
+    }
+    return core::Status::ok();
+}
+
+core::Status ApplicationRuntime::faultInDynamicGuestImage(
+    detail::DynamicGuestExecutionState& state,
+    exec::AArch64GuestServiceCallFrame& frame,
+    uint64_t callerAddress, std::string_view requestedInstallName,
+    uint64_t mode, uint64_t& handle) const {
+    (void)mode;
+    handle = 0;
+    if (state.bootstrap == nullptr || state.bridge == nullptr ||
+        state.persistentMemory == nullptr || frame.memoryMapper == nullptr) {
+        return dynamicError("dynamic guest loader is not attached to an active DBT execution");
+    }
+
+    const std::string* requesterPath = nullptr;
+    const loader::ImageInfo* requesterInfo = nullptr;
+    const auto& bootstrap = *state.bootstrap;
+    if (containsAddress(bootstrap.image, callerAddress)) {
+        requesterPath = &bootstrap.plan.application.executablePath;
+        requesterInfo = &bootstrap.plan.mainImage;
+    }
+    if (requesterPath == nullptr) {
+        for (const auto& guest : bootstrap.guestImages) {
+            if (containsAddress(guest.image, callerAddress)) {
+                requesterPath = &guest.plan.path;
+                requesterInfo = &guest.plan.image;
+                break;
+            }
+        }
+    }
+    if (requesterPath == nullptr) {
+        for (const auto& guest : state.images) {
+            if (containsAddress(guest.image, callerAddress)) {
+                requesterPath = &guest.plan.path;
+                requesterInfo = &guest.plan.image;
+                break;
+            }
+        }
+    }
+    if (requesterPath == nullptr || requesterInfo == nullptr) {
+        return dynamicError("dlopen caller does not belong to a loaded guest image");
+    }
+
+    detail::FrameworkRouteLookup routeLookup =
+        [this](std::string_view installName) -> std::optional<routing::Route> {
+#if defined(_WIN32)
+            return routeForDynamicDependency(router_, shimRegistry_, installName);
+#else
+            return routeForDynamicDependency(router_, installName);
+#endif
+        };
+    detail::GuestClosurePlanner planner(
+        bootstrap.plan.application, loader_, signatureVerifier_,
+        std::move(routeLookup), state.allowUnverifiedSignatures);
+    std::vector<GuestImagePlan> plans;
+    auto status = planner.planDynamic(
+        *requesterPath, *requesterInfo, requestedInstallName, plans);
+    if (!status) return status;
+    if (plans.empty()) {
+        return dynamicError("dynamic dependency planner produced an empty closure");
+    }
+    const std::string rootPath = plans.back().path;
+    if (state.loadedPaths.contains(rootPath)) {
+        handle = retainHandle(state, rootPath);
+        return core::Status::ok();
+    }
+
+    std::vector<PreparedGuestImage> newImages;
+    std::vector<std::shared_ptr<exec::ExecutableMemory>> newMemories;
+    newImages.reserve(plans.size());
+    newMemories.reserve(plans.size());
+    for (const auto& plan : plans) {
+        if (state.loadedPaths.contains(plan.path)) continue;
+        if (!plan.image.chainedFixups.has_value() && !plan.image.dyldInfo.has_value()) {
+            return dynamicError("dynamic guest dylib has no supported relocation metadata: " +
+                                plan.path);
+        }
+        auto memory = std::make_shared<exec::ExecutableMemory>();
+        status = memory->allocate(plan.mappedImageSize, state.executionCapabilities);
+        if (!status) return status;
+
+        PreparedGuestImage guest;
+        guest.plan = plan;
+        status = loader_.materializeImage(plan.path, memory->baseAddress(), guest.image);
+        if (!status) return status;
+        newImages.push_back(std::move(guest));
+        newMemories.push_back(std::move(memory));
+    }
+    SymbolResolverContext context;
+    context.translatedBridge = state.bridge;
+    context.platformSystemProviderState = state.platformSystemProviderState.lock();
+    context.guestExports = state.guestExports;
+    status = populateGuestExports(newImages, context);
+    if (!status) return status;
+
+    for (auto& guest : newImages) {
+        const auto resolver = makeSymbolResolver(guest.plan.dependencies, context);
+        status = applyImageFixups(guest.plan.path, guest.image, resolver, guest.fixups);
+        if (!status) {
+            if (context.bridgeFailure.has_value()) return *context.bridgeFailure;
+            return status;
+        }
+        bool threadLocalsPrepared = false;
+        status = detail::prepareThreadLocalVariables(
+            guest.image, state.retainedRuntimeObjects, threadLocalsPrepared);
+        if (!status) return status;
+        status = objc::prepareImage(guest.image, guest.objectiveC);
+        if (!status) return status;
+    }
+
+    for (size_t index = 0; index < newImages.size(); ++index) {
+        status = newMemories[index]->installAndProtect(newImages[index].image);
+        if (!status) return status;
+    }
+
+    const auto bridgeRegion = state.bridge->memoryRegion();
+    if (bridgeRegion.size > state.bridgeMappedBytes) {
+        exec::AArch64GuestMemoryRegion tail = bridgeRegion;
+        tail.guestBase += state.bridgeMappedBytes;
+        tail.hostBase += state.bridgeMappedBytes;
+        tail.size -= state.bridgeMappedBytes;
+        status = frame.memoryMapper->mapRegion(tail);
+        if (!status) return status;
+        state.persistentMemory->push_back(tail);
+        state.bridgeMappedBytes = bridgeRegion.size;
+    }
+
+    for (const auto& guest : newImages) {
+        std::vector<exec::AArch64GuestMemoryRegion> regions;
+        status = detail::appendImageMemoryRegions(guest.image, regions);
+        if (!status) return status;
+        for (const auto& region : regions) {
+            status = frame.memoryMapper->mapRegion(region);
+            if (!status) return status;
+            state.persistentMemory->push_back(region);
+        }
+    }
+
+    state.guestExports = std::move(context.guestExports);
+    const size_t firstNewImage = state.images.size();
+    for (size_t index = 0; index < newImages.size(); ++index) {
+        state.loadedPaths.insert(newImages[index].plan.path);
+        state.memories.push_back(std::move(newMemories[index]));
+        state.images.push_back(std::move(newImages[index]));
+    }
+
+    const size_t endNewImage = state.images.size();
+    for (size_t index = firstNewImage; index < endNewImage; ++index) {
+        auto& guest = state.images[index];
+        if (state.registerUnwind) {
+            status = state.registerUnwind(guest.image);
+            if (!status) return status;
+        }
+        status = objc::registerImage(guest.image, guest.objectiveC);
+        if (!status) return status;
+        if (state.runInitializers) {
+            status = state.runInitializers(guest.image, guest.plan.path);
+            if (!status) return status;
+        }
+        if (state.registerTerminators) {
+            status = state.registerTerminators(guest.image);
+            if (!status) return status;
+        }
+    }
+
+    for (auto& [installName, library] : context.libraries) {
+        (void)installName;
+        state.retainedRuntimeObjects.push_back(std::move(library));
+    }
+    handle = retainHandle(state, rootPath);
+    return core::Status::ok();
+}
+
+core::Status ApplicationRuntime::resolveDynamicGuestSymbol(
+    detail::DynamicGuestExecutionState& state, uint64_t handle,
+    std::string_view symbol, uint64_t& address) const {
+    address = 0;
+    const auto path = state.pathsByHandle.find(handle);
+    if (path == state.pathsByHandle.end()) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "dlsym received an unknown guest image handle");
+    }
+    const auto exports = state.guestExports.find(path->second);
+    if (exports == state.guestExports.end()) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "dynamic guest image has no export table");
+    }
+    if (const auto direct = exports->second.find(std::string(symbol));
+        direct != exports->second.end()) {
+        address = direct->second;
+        return core::Status::ok();
+    }
+    if (!symbol.empty() && symbol.front() != '_') {
+        const std::string machoName = "_" + std::string(symbol);
+        if (const auto normalized = exports->second.find(machoName);
+            normalized != exports->second.end()) {
+            address = normalized->second;
+            return core::Status::ok();
+        }
+    }
+    return core::Status::error(core::StatusCode::NotFound,
+                               "dynamic guest symbol was not found: " +
+                                   std::string(symbol));
+}
+
+core::Status ApplicationRuntime::closeDynamicGuestImage(
+    detail::DynamicGuestExecutionState& state, uint64_t handle) const {
+    const auto references = state.handleReferences.find(handle);
+    if (references == state.handleReferences.end()) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "dlclose received an unknown guest image handle");
+    }
+    if (references->second > 1U) {
+        --references->second;
+        return core::Status::ok();
+    }
+    const auto path = state.pathsByHandle.find(handle);
+    if (path != state.pathsByHandle.end()) {
+        state.handlesByPath.erase(path->second);
+        state.pathsByHandle.erase(path);
+    }
+    state.handleReferences.erase(references);
+    return core::Status::ok();
+}
+
+}  // namespace mosaic::runtime

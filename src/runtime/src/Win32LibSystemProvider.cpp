@@ -1,0 +1,558 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "Win32LibSystemProvider.h"
+
+#if defined(_WIN32)
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <mutex>
+#include <random>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <mosaic/exec/AArch64GuestExecutor.h>
+#include <mosaic/exec/AArch64HostCallBridge.h>
+
+#include "Win32LibSystemPrimitives.h"
+#include "Win32ProviderBridge.h"
+#include "Win32ProviderMemory.h"
+
+namespace mosaic::runtime::detail {
+namespace {
+
+constexpr uint64_t kStderrToken = 2;
+constexpr size_t kReturnArenaSize = 64U * 1024U;
+constexpr size_t kLoaderErrorSize = 4096;
+constexpr uint32_t kCTypeAlpha = 0x00000100U;
+constexpr uint32_t kCTypeControl = 0x00000200U;
+constexpr uint32_t kCTypeDigit = 0x00000400U;
+constexpr uint32_t kCTypeGraph = 0x00000800U;
+constexpr uint32_t kCTypeLower = 0x00001000U;
+constexpr uint32_t kCTypePunct = 0x00002000U;
+constexpr uint32_t kCTypeSpace = 0x00004000U;
+constexpr uint32_t kCTypeUpper = 0x00008000U;
+constexpr uint32_t kCTypeXDigit = 0x00010000U;
+constexpr uint32_t kCTypeBlank = 0x00020000U;
+constexpr uint32_t kCTypePrint = 0x00040000U;
+
+struct DarwinRuneRange { int32_t count = 0; uint32_t padding = 0; uint64_t ranges = 0; };
+struct DarwinRuneLocale {
+    char magic[8]{}; char encoding[32]{}; uint64_t getRune = 0; uint64_t putRune = 0;
+    int32_t invalidRune = 0; uint32_t runetype[256]{}; int32_t mapLower[256]{};
+    int32_t mapUpper[256]{}; DarwinRuneRange runetypeExt{}, mapLowerExt{}, mapUpperExt{};
+    uint64_t variable = 0; int32_t variableLength = 0; int32_t charClassCount = 0;
+    uint64_t charClasses = 0;
+};
+static_assert(sizeof(DarwinRuneLocale) == 3208);
+
+DarwinRuneLocale makeDefaultRuneLocale() {
+    DarwinRuneLocale locale;
+    std::memcpy(locale.magic, "RuneMagA", 8);
+    std::memcpy(locale.encoding, "NONE", 5);
+    locale.invalidRune = 0xfffd;
+    for (int c = 0; c < 256; ++c) { locale.mapLower[c] = c; locale.mapUpper[c] = c; }
+    for (int c = 0; c < 32; ++c) locale.runetype[c] |= kCTypeControl;
+    locale.runetype[127] |= kCTypeControl;
+    for (int c : {9, 10, 11, 12, 13, 32}) locale.runetype[c] |= kCTypeSpace;
+    locale.runetype[9] |= kCTypeBlank; locale.runetype[32] |= kCTypeBlank;
+    for (int c = 32; c <= 126; ++c) locale.runetype[c] |= kCTypePrint;
+    for (int c = 33; c <= 126; ++c) locale.runetype[c] |= kCTypeGraph;
+    for (int c = '0'; c <= '9'; ++c) locale.runetype[c] |= kCTypeDigit | kCTypeXDigit | uint32_t(c - '0');
+    for (int c = 'A'; c <= 'Z'; ++c) { locale.runetype[c] |= kCTypeAlpha | kCTypeUpper; locale.mapLower[c] = c + 32; }
+    for (int c = 'a'; c <= 'z'; ++c) { locale.runetype[c] |= kCTypeAlpha | kCTypeLower; locale.mapUpper[c] = c - 32; }
+    for (int c = 'A'; c <= 'F'; ++c) locale.runetype[c] |= kCTypeXDigit | uint32_t(c - 'A' + 10);
+    for (int c = 'a'; c <= 'f'; ++c) locale.runetype[c] |= kCTypeXDigit | uint32_t(c - 'a' + 10);
+    for (int c = 33; c <= 126; ++c) if (!(locale.runetype[c] & (kCTypeAlpha | kCTypeDigit))) locale.runetype[c] |= kCTypePunct;
+    return locale;
+}
+std::string_view bareSymbol(std::string_view symbol) {
+    if (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);
+    return symbol;
+}
+
+uint64_t makeStackGuard() {
+    std::random_device random;
+    uint64_t value = static_cast<uint64_t>(random()) << 32U;
+    value ^= static_cast<uint64_t>(random());
+    value ^= static_cast<uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return value == 0 ? 0x4d6f736169634755ULL : value;
+}
+
+core::Status fatalGuest(std::string_view reason) {
+    return core::Status::error(core::StatusCode::InternalError,
+                               "guest libSystem termination: " + std::string(reason));
+}
+
+}  // namespace
+
+struct Win32LibSystemProviderState {
+    Win32LibSystemProviderState() : primitivesStatus(primitives.initialize()) {}
+
+    std::mutex mutex;
+    uint64_t stackGuard = makeStackGuard();
+    uint64_t stderrPointer = kStderrToken;
+    DarwinRuneLocale runeLocale = makeDefaultRuneLocale();
+    std::array<char, kReturnArenaSize> returnArena{};
+    size_t returnOffset = 0;
+    std::array<char, kLoaderErrorSize> loaderError{};
+    bool loaderErrorPending = false;
+    Win32LibSystemPrimitives primitives;
+    core::Status primitivesStatus;
+    std::unordered_map<int, uint64_t> signalHandlers;
+    std::vector<uint64_t> removeImageCallbacks;
+    Win32GuestDynamicLoader loader;
+};
+
+namespace {
+
+void setLoaderError(Win32LibSystemProviderState& state, std::string_view message) {
+    std::lock_guard lock(state.mutex);
+    const size_t length = std::min(message.size(), state.loaderError.size() - 1U);
+    std::memcpy(state.loaderError.data(), message.data(), length);
+    state.loaderError[length] = '\0';
+    state.loaderErrorPending = true;
+}
+
+uint64_t storeReturnString(Win32LibSystemProviderState& state,
+                           std::string_view value) {
+    std::lock_guard lock(state.mutex);
+    const size_t required = value.size() + 1U;
+    if (required > state.returnArena.size() - state.returnOffset) return 0;
+    char* destination = state.returnArena.data() + state.returnOffset;
+    std::memcpy(destination, value.data(), value.size());
+    destination[value.size()] = '\0';
+    state.returnOffset += required;
+    return reinterpret_cast<uint64_t>(destination);
+}
+
+core::Status bindGetEnv(std::string_view identity,
+                        exec::AArch64HostCallBridge& bridge,
+                        const std::shared_ptr<Win32LibSystemProviderState>& state,
+                        uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [state](auto& frame) {
+            std::string name;
+            auto status = readGuestCString(frame, frame.generalPurpose[0], name,
+                                           "getenv name");
+            if (!status) return status;
+            char* value = nullptr;
+            size_t length = 0;
+            if (_dupenv_s(&value, &length, name.c_str()) != 0 || value == nullptr) {
+                frame.generalPurpose[0] = 0;
+                std::free(value);
+                return core::Status::ok();
+            }
+            const uint64_t address = storeReturnString(*state, value);
+            std::free(value);
+            if (address == 0) {
+                return core::Status::error(core::StatusCode::Unsupported,
+                                           "libSystem getenv return arena is full");
+            }
+            frame.generalPurpose[0] = address;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+core::Status bindFwrite(std::string_view identity,
+                        exec::AArch64HostCallBridge& bridge,
+                        uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [](auto& frame) {
+        const uint64_t size64 = frame.generalPurpose[1];
+        const uint64_t count64 = frame.generalPurpose[2];
+        if (size64 > std::numeric_limits<size_t>::max() ||
+            count64 > std::numeric_limits<size_t>::max() ||
+            (size64 != 0 && count64 > std::numeric_limits<size_t>::max() / size64)) {
+            return core::Status::error(core::StatusCode::InvalidArgument,
+                                       "fwrite byte count overflows host size_t");
+        }
+        const size_t size = static_cast<size_t>(size64);
+        const size_t count = static_cast<size_t>(count64);
+        const size_t bytes = size * count;
+        if (frame.generalPurpose[3] != kStderrToken) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        std::vector<uint8_t> data;
+        auto status = copyGuestBytes(frame, frame.generalPurpose[0], bytes, data,
+                                     "fwrite buffer");
+        if (!status) return status;
+        const size_t written = bytes == 0 ? count
+            : std::fwrite(data.data(), size, count, stderr);
+        std::fflush(stderr);
+        frame.generalPurpose[0] = written;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindFprintf(std::string_view identity,
+                         exec::AArch64HostCallBridge& bridge,
+                         uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [](auto& frame) {
+        if (frame.generalPurpose[0] != kStderrToken) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        std::string format;
+        auto status = readGuestCString(frame, frame.generalPurpose[1], format,
+                                       "fprintf format");
+        if (!status) return status;
+        const size_t written = std::fwrite(format.data(), 1, format.size(), stderr);
+        std::fflush(stderr);
+        frame.generalPurpose[0] = written;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindSignal(std::string_view identity,
+                        exec::AArch64HostCallBridge& bridge,
+                        const std::shared_ptr<Win32LibSystemProviderState>& state,
+                        uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [state](auto& frame) {
+            const int signalNumber = static_cast<int>(frame.generalPurpose[0]);
+            const uint64_t handler = frame.generalPurpose[1];
+            std::lock_guard lock(state->mutex);
+            const auto existing = state->signalHandlers.find(signalNumber);
+            const uint64_t previous = existing == state->signalHandlers.end()
+                ? 0 : existing->second;
+            state->signalHandlers[signalNumber] = handler;
+            frame.generalPurpose[0] = previous;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+core::Status bindSleep(std::string_view identity,
+                       exec::AArch64HostCallBridge& bridge,
+                       uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [](auto& frame) {
+        const uint64_t seconds = frame.generalPurpose[0];
+        std::this_thread::sleep_for(std::chrono::seconds(seconds));
+        frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindDlopen(std::string_view identity,
+                        exec::AArch64HostCallBridge& bridge,
+                        const std::shared_ptr<Win32LibSystemProviderState>& state,
+                        uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [state](auto& frame) {
+            std::string path;
+            auto status = readGuestCString(frame, frame.generalPurpose[0], path,
+                                           "dlopen path");
+            if (!status) return status;
+            Win32GuestDynamicLoader loader;
+            {
+                std::lock_guard lock(state->mutex);
+                loader = state->loader;
+            }
+            if (!loader.open) {
+                setLoaderError(*state, "dynamic guest loader is unavailable");
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            uint64_t handle = 0;
+            status = loader.open(frame, frame.linkRegister, path,
+                                 frame.generalPurpose[1], handle);
+            if (!status) {
+                setLoaderError(*state, status.message);
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            frame.generalPurpose[0] = handle;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+core::Status bindDlsym(std::string_view identity,
+                       exec::AArch64HostCallBridge& bridge,
+                       const std::shared_ptr<Win32LibSystemProviderState>& state,
+                       uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [state](auto& frame) {
+            std::string symbol;
+            auto status = readGuestCString(frame, frame.generalPurpose[1], symbol,
+                                           "dlsym symbol");
+            if (!status) return status;
+            Win32GuestDynamicLoader loader;
+            {
+                std::lock_guard lock(state->mutex);
+                loader = state->loader;
+            }
+            if (!loader.symbol) {
+                setLoaderError(*state, "dynamic guest symbol resolver is unavailable");
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            uint64_t address = 0;
+            status = loader.symbol(frame.generalPurpose[0], symbol, address);
+            if (!status) {
+                setLoaderError(*state, status.message);
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            frame.generalPurpose[0] = address;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+core::Status bindDlerror(std::string_view identity,
+                         exec::AArch64HostCallBridge& bridge,
+                         const std::shared_ptr<Win32LibSystemProviderState>& state,
+                         uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [state](auto& frame) {
+            std::lock_guard lock(state->mutex);
+            if (!state->loaderErrorPending) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            frame.generalPurpose[0] =
+                reinterpret_cast<uint64_t>(state->loaderError.data());
+            state->loaderErrorPending = false;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+core::Status bindDlclose(std::string_view identity,
+                         exec::AArch64HostCallBridge& bridge,
+                         const std::shared_ptr<Win32LibSystemProviderState>& state,
+                         uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [state](auto& frame) {
+            Win32GuestDynamicLoader loader;
+            {
+                std::lock_guard lock(state->mutex);
+                loader = state->loader;
+            }
+            if (!loader.close) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            const auto status = loader.close(frame.generalPurpose[0]);
+            if (!status) {
+                setLoaderError(*state, status.message);
+                frame.generalPurpose[0] = static_cast<uint64_t>(-1LL);
+                return core::Status::ok();
+            }
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+core::Status bindDyldFindUnwindSections(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
+        Win32GuestDynamicLoader loader;
+        { std::lock_guard lock(state->mutex); loader = state->loader; }
+        Win32GuestUnwindSections sections;
+        if (!loader.unwindSections || !loader.unwindSections(frame.generalPurpose[0], sections)) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        auto* output = writableGuestBytes(frame, frame.generalPurpose[1], 5U * sizeof(uint64_t));
+        if (output == nullptr) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "dyld unwind output is outside writable guest memory");
+        }
+        const uint64_t values[5] = {sections.machHeader, sections.dwarfSection,
+            sections.dwarfSectionLength, sections.compactUnwindSection,
+            sections.compactUnwindSectionLength};
+        std::memcpy(output, values, sizeof(values));
+        frame.generalPurpose[0] = 1;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindDladdr(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
+        Win32GuestDynamicLoader loader;
+        { std::lock_guard lock(state->mutex); loader = state->loader; }
+        Win32GuestAddressInfo info;
+        if (!loader.addressInfo || !loader.addressInfo(frame.generalPurpose[0], info)) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        const uint64_t imageName = storeReturnString(*state, info.imagePath);
+        const uint64_t symbolName = info.symbolName.empty() ? 0 :
+            storeReturnString(*state, info.symbolName);
+        if (imageName == 0 || (!info.symbolName.empty() && symbolName == 0)) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "dladdr return arena is full");
+        }
+        auto* output = writableGuestBytes(frame, frame.generalPurpose[1], 4U * sizeof(uint64_t));
+        if (output == nullptr) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "dladdr output is outside writable guest memory");
+        }
+        const uint64_t values[4] = {imageName, info.imageBase, symbolName, info.symbolAddress};
+        std::memcpy(output, values, sizeof(values));
+        frame.generalPurpose[0] = 1;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindDyldRegisterRemoveImage(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
+        std::lock_guard lock(state->mutex);
+        state->removeImageCallbacks.push_back(frame.generalPurpose[0]);
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindTermination(std::string_view identity,
+                             exec::AArch64HostCallBridge& bridge,
+                             std::string reason,
+                             uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [reason = std::move(reason)](auto&) {
+            return fatalGuest(reason);
+        }, guestAddress);
+}
+
+core::Status bindAbortReport(std::string_view identity,
+                             exec::AArch64HostCallBridge& bridge,
+                             uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [](auto& frame) {
+        std::string format;
+        if (frame.generalPurpose[0] != 0) {
+            const auto status = readGuestCString(frame, frame.generalPurpose[0], format,
+                                                 "abort_report_np format");
+            if (!status) return status;
+        }
+        return fatalGuest(format.empty() ? "abort_report_np" : format);
+    }, guestAddress);
+}
+
+}  // namespace
+std::shared_ptr<Win32LibSystemProviderState>
+makeWin32LibSystemProviderState() {
+    return std::make_shared<Win32LibSystemProviderState>();
+}
+
+Win32LibSystemProviderData win32LibSystemProviderData(
+    const std::shared_ptr<Win32LibSystemProviderState>& state) noexcept {
+    Win32LibSystemProviderData data;
+    if (!state) return data;
+    data.stackGuardAddress = reinterpret_cast<uint64_t>(&state->stackGuard);
+    data.stderrPointerAddress = reinterpret_cast<uint64_t>(&state->stderrPointer);
+    data.returnArenaAddress = reinterpret_cast<uint64_t>(state->returnArena.data());
+    data.returnArenaSize = state->returnArena.size();
+    data.loaderErrorAddress = reinterpret_cast<uint64_t>(state->loaderError.data());
+    data.loaderErrorSize = state->loaderError.size();
+    if (state->primitivesStatus) {
+        data.heapAddress = state->primitives.heapAddress();
+        data.heapSize = state->primitives.heapSize();
+    }
+    data.runeLocaleAddress = reinterpret_cast<uint64_t>(&state->runeLocale);
+    data.runeLocaleSize = sizeof(state->runeLocale);
+    return data;
+}
+
+void configureWin32LibSystemDynamicLoader(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    Win32GuestDynamicLoader loader) {
+    if (!state) return;
+    std::lock_guard lock(state->mutex);
+    state->loader = std::move(loader);
+}
+
+bool isWin32LibSystemInstallName(std::string_view installName) noexcept {
+    const auto slash = installName.find_last_of("/\\");
+    const auto base = slash == std::string_view::npos
+        ? installName : installName.substr(slash + 1);
+    return base == "libSystem.B.dylib" || base == "libSystem.dylib" ||
+           base == "MSys";
+}
+core::Status bindWin32LibSystemProviderSymbol(
+    std::string_view symbolName,
+    exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress,
+    bool& handled) {
+    handled = true;
+    if (!state) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "libSystem provider state is null");
+    }
+    const auto symbol = bareSymbol(symbolName);
+    if (!state->primitivesStatus) return state->primitivesStatus;
+    {
+        bool primitiveHandled = false;
+        auto primitiveStatus = state->primitives.bind(
+            symbolName, bridge, guestAddress, primitiveHandled);
+        if (!primitiveStatus) return primitiveStatus;
+        if (primitiveHandled) return core::Status::ok();
+    }
+    if (symbol == "_DefaultRuneLocale") {
+        guestAddress = reinterpret_cast<uint64_t>(&state->runeLocale);
+        return core::Status::ok();
+    }
+    if (symbol == "__stack_chk_guard") {
+        guestAddress = reinterpret_cast<uint64_t>(&state->stackGuard);
+        return core::Status::ok();
+    }
+    if (symbol == "__stderrp") {
+        guestAddress = reinterpret_cast<uint64_t>(&state->stderrPointer);
+        return core::Status::ok();
+    }
+    if (symbol == "getenv") return bindGetEnv(symbolName, bridge, state, guestAddress);
+    if (symbol == "fwrite") return bindFwrite(symbolName, bridge, guestAddress);
+    if (symbol == "fprintf") return bindFprintf(symbolName, bridge, guestAddress);
+    if (symbol == "signal") return bindSignal(symbolName, bridge, state, guestAddress);
+    if (symbol == "sleep") return bindSleep(symbolName, bridge, guestAddress);
+    if (symbol == "dlopen") return bindDlopen(symbolName, bridge, state, guestAddress);
+    if (symbol == "dlsym") return bindDlsym(symbolName, bridge, state, guestAddress);
+    if (symbol == "dlerror") return bindDlerror(symbolName, bridge, state, guestAddress);
+    if (symbol == "dlclose") return bindDlclose(symbolName, bridge, state, guestAddress);
+    if (symbol == "_dyld_find_unwind_sections") {
+        return bindDyldFindUnwindSections(symbolName, bridge, state, guestAddress);
+    }
+    if (symbol == "_dyld_register_func_for_remove_image") {
+        return bindDyldRegisterRemoveImage(symbolName, bridge, state, guestAddress);
+    }
+    if (symbol == "dladdr") return bindDladdr(symbolName, bridge, state, guestAddress);
+    if (symbol == "__chkstk_darwin") {
+        exec::TranslatedBridgeABI intrinsicABI;
+        return bridge.bind(symbolName, intrinsicABI,
+            [](auto&) { return core::Status::ok(); }, guestAddress);
+    }
+    if (symbol == "__stack_chk_fail") {
+        return bindTermination(symbolName, bridge, "stack protector failure", guestAddress);
+    }
+    if (symbol == "exit") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge, [](auto& frame) {
+            return fatalGuest("_exit(" + std::to_string(frame.generalPurpose[0]) + ")");
+        }, guestAddress);
+    }
+    if (symbol == "abort_report_np") {
+        return bindAbortReport(symbolName, bridge, guestAddress);
+    }
+    if (symbol == "abort") {
+        return bindTermination(symbolName, bridge, "abort", guestAddress);
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+}  // namespace mosaic::runtime::detail
+
+#endif

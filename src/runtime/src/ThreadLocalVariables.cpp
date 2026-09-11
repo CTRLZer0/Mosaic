@@ -5,6 +5,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -68,9 +69,9 @@ core::Status prepareThreadLocalVariables(loader::MappedImage& image,
     if (thunkSections.empty()) {
         return core::Status::ok();
     }
-#if !defined(__aarch64__)
+#if !defined(__aarch64__) && !defined(_WIN32)
     return core::Status::error(core::StatusCode::Unsupported,
-                               "thread-local guest descriptors require a translated TLV runtime");
+                               "thread-local guest descriptors require a TLV runtime");
 #else
     if (templateSections.empty()) {
         return core::Status::error(core::StatusCode::InvalidFormat,
@@ -148,6 +149,7 @@ core::Status prepareThreadLocalVariables(loader::MappedImage& image,
         }
     }
 
+#if defined(__aarch64__)
     auto key = std::make_shared<ThreadLocalKey>();
     if (pthread_key_create(&key->value, &std::free) != 0) {
         return core::Status::error(core::StatusCode::InternalError,
@@ -158,6 +160,13 @@ core::Status prepareThreadLocalVariables(loader::MappedImage& image,
         return core::Status::error(core::StatusCode::Unsupported,
                                    "thread-local storage key exceeds the dyld ABI");
     }
+    const uint32_t keyValue = static_cast<uint32_t>(key->value);
+#else
+    static std::atomic<uint32_t> nextKey{1};
+    const uint32_t keyValue = nextKey.fetch_add(1, std::memory_order_relaxed);
+    if (keyValue == 0) return core::Status::error(core::StatusCode::ResourceExhausted,
+                                                  "translated TLV key space is exhausted");
+#endif
 
     auto mutableBytes = image.mutableBytesForRelocation();
     for (const auto& descriptor : pending) {
@@ -170,15 +179,24 @@ core::Status prepareThreadLocalVariables(loader::MappedImage& image,
                                        "thread-local template is too far from its descriptor");
         }
         ThreadLocalThunkV2 thunk;
+#if defined(_WIN32)
+        // The translated provider implements the bootstrap/resolver directly.
+        thunk.function = descriptor.bootstrapAddress;
+#else
         // Apple keeps _tlv_get_addr eight bytes after _tlv_bootstrap on ARM64.
         thunk.function = descriptor.bootstrapAddress + 8;
-        thunk.key = static_cast<uint32_t>(key->value);
+#endif
+        thunk.key = keyValue;
         thunk.offset = static_cast<uint32_t>(descriptor.variableOffset);
         thunk.initialContentDelta = allZeroFill ? 0 : static_cast<int32_t>(delta);
         thunk.initialContentSize = static_cast<uint32_t>(templateSize);
         std::memcpy(mutableBytes.data() + descriptor.imageOffset, &thunk, sizeof(thunk));
     }
+#if defined(__aarch64__)
     retainedRuntimeObjects.push_back(std::move(key));
+#else
+    (void)retainedRuntimeObjects;
+#endif
     prepared = true;
     return core::Status::ok();
 #endif

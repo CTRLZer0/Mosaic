@@ -14,7 +14,9 @@
 #include "ApplicationRuntimeTrace.h"
 #include "ThreadLocalVariables.h"
 #if defined(_WIN32)
+#include "Win32FoundationProvider.h"
 #include "Win32LibObjCProvider.h"
+#include "Win32LibSystemProvider.h"
 #endif
 
 namespace mosaic::runtime {
@@ -249,6 +251,18 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                         }
                     }
 #if defined(_WIN32)
+                    if (dependency.disposition == DependencyDisposition::CompatibilityLayer &&
+                        detail::isWin32FoundationInstallName(dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = detail::resolveWin32FoundationProviderSymbol(
+                            imported.name, providerAddress, handled);
+                        if (!providerStatus) {
+                            context.bridgeFailure = providerStatus;
+                            return std::nullopt;
+                        }
+                        if (handled) return providerAddress;
+                    }
                     if (context.translatedBridge != nullptr &&
                         dependency.disposition == DependencyDisposition::HostForward &&
                         detail::isWin32LibObjCInstallName(dependency.targetInstallName)) {
@@ -256,6 +270,25 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                         bool handled = false;
                         const auto providerStatus = detail::bindWin32LibObjCProviderCall(
                             imported.name, *context.translatedBridge, appKit_, providerAddress, handled);
+                        if (!providerStatus) {
+                            context.bridgeFailure = providerStatus;
+                            return std::nullopt;
+                        }
+                        if (handled) return providerAddress;
+                    }
+                    if (context.translatedBridge != nullptr &&
+                        context.platformSystemProviderState != nullptr &&
+                        (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32LibSystemInstallName(dependency.targetInstallName)) {
+                        auto providerState = std::static_pointer_cast<
+                            detail::Win32LibSystemProviderState>(
+                                context.platformSystemProviderState);
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = detail::bindWin32LibSystemProviderSymbol(
+                            imported.name, *context.translatedBridge, providerState,
+                            providerAddress, handled);
                         if (!providerStatus) {
                             context.bridgeFailure = providerStatus;
                             return std::nullopt;
@@ -368,7 +401,8 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     const std::string& bundlePath, uint64_t loadAddress,
     const std::unordered_map<std::string, uint64_t>& guestLoadAddresses,
     PreparedApplication& out, bool allowUnverifiedSignatures,
-    exec::AArch64HostCallBridge* translatedBridge) const {
+    exec::AArch64HostCallBridge* translatedBridge,
+    std::shared_ptr<void> platformSystemProviderState) const {
     PreparedApplication prepared;
     auto status = preflightImpl(bundlePath, prepared.plan, allowUnverifiedSignatures);
     if (!status) {
@@ -407,22 +441,20 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         prepared.guestImages.push_back(std::move(guest));
     }
 
+    const auto* appKitDescriptor = shimRegistry_.resolve("AppKit");
+    const auto usesAppKitProvider = [appKitDescriptor](const auto& dependency) {
+        if (dependency.disposition != DependencyDisposition::CompatibilityLayer) return false;
+        if (dependency.targetInstallName == "@mosaic/AppKit") return true;
+        return appKitDescriptor != nullptr &&
+               dependency.targetInstallName == appKitDescriptor->runtimeInstallName;
+    };
     const bool usesAppKitCompatibility =
         std::any_of(prepared.plan.dependencies.begin(), prepared.plan.dependencies.end(),
-                    [](const auto& dependency) {
-                        return dependency.disposition ==
-                                   DependencyDisposition::CompatibilityLayer &&
-                               dependency.targetInstallName == "@mosaic/AppKit";
-                    }) ||
+                    usesAppKitProvider) ||
         std::any_of(prepared.plan.guestImages.begin(), prepared.plan.guestImages.end(),
-                    [](const auto& guest) {
-                        return std::any_of(
-                            guest.dependencies.begin(), guest.dependencies.end(),
-                            [](const auto& dependency) {
-                                return dependency.disposition ==
-                                           DependencyDisposition::CompatibilityLayer &&
-                                       dependency.targetInstallName == "@mosaic/AppKit";
-                            });
+                    [&](const auto& guest) {
+                        return std::any_of(guest.dependencies.begin(), guest.dependencies.end(),
+                                           usesAppKitProvider);
                     });
     if (usesAppKitCompatibility) {
         status = appKit_.initializeRuntime();
@@ -433,6 +465,7 @@ core::Status ApplicationRuntime::prepareAtAddresses(
 
     SymbolResolverContext linkContext;
     linkContext.translatedBridge = translatedBridge;
+    linkContext.platformSystemProviderState = std::move(platformSystemProviderState);
     status = populateGuestExports(prepared.guestImages, linkContext);
     if (!status) return status;
 

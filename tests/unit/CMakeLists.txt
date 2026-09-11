@@ -320,11 +320,13 @@ if(MOSAIC_ENABLE_ARM64_DBT AND NOT APPLE)
     add_test(NAME arm64_dbt_runtime_import_bridge COMMAND mosaic_arm64_dbt_runtime_test --imported)
     add_test(NAME arm64_dbt_runtime_data_bridge COMMAND mosaic_arm64_dbt_runtime_test --data)
     add_test(NAME arm64_dbt_runtime_rejects_raw_host COMMAND mosaic_arm64_dbt_runtime_test --raw-host)
+    add_test(NAME arm64_dbt_runtime_dynamic_loading COMMAND mosaic_arm64_dbt_runtime_test --dynamic)
     add_test(NAME arm64_dbt_runtime_objc_message COMMAND mosaic_arm64_dbt_runtime_test --objc-message)
     add_test(NAME arm64_dbt_runtime_objc_super COMMAND mosaic_arm64_dbt_runtime_test --objc-super)
     set_tests_properties(arm64_dbt_runtime_end_to_end arm64_dbt_runtime_import_bridge
         arm64_dbt_runtime_data_bridge arm64_dbt_runtime_rejects_raw_host
-        arm64_dbt_runtime_objc_message arm64_dbt_runtime_objc_super
+        arm64_dbt_runtime_dynamic_loading arm64_dbt_runtime_objc_message
+        arm64_dbt_runtime_objc_super
         PROPERTIES LABELS "unit;host;exec;desktop" TIMEOUT 10)
 endif()
 
@@ -343,6 +345,15 @@ if(WIN32)
     mosaic_enable_warnings(mosaic_win32_appkit_runtime_test)
     add_test(NAME win32_appkit_runtime_contracts COMMAND mosaic_win32_appkit_runtime_test)
 
+    add_executable(mosaic_win32_foundation_provider_test win32_foundation_provider_test.cpp)
+    target_link_libraries(mosaic_win32_foundation_provider_test PRIVATE mosaic::runtime mosaic::objc)
+    target_include_directories(mosaic_win32_foundation_provider_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/runtime/src")
+    mosaic_enable_warnings(mosaic_win32_foundation_provider_test)
+    add_test(NAME win32_foundation_provider_contracts COMMAND mosaic_win32_foundation_provider_test)
+    set_tests_properties(win32_foundation_provider_contracts PROPERTIES
+        LABELS "runtime;foundation;compatibility;provider;unit;host")
+
     add_executable(mosaic_win32_libobjc_provider_test win32_libobjc_provider_test.cpp)
     target_link_libraries(mosaic_win32_libobjc_provider_test PRIVATE
         mosaic::runtime mosaic::appkit mosaic::exec mosaic::objc)
@@ -350,6 +361,15 @@ if(WIN32)
         "${CMAKE_SOURCE_DIR}/src/runtime/src")
     mosaic_enable_warnings(mosaic_win32_libobjc_provider_test)
     add_test(NAME win32_libobjc_provider_contracts COMMAND mosaic_win32_libobjc_provider_test)
+
+    add_executable(mosaic_win32_libsystem_provider_test win32_libsystem_provider_test.cpp)
+    target_link_libraries(mosaic_win32_libsystem_provider_test PRIVATE mosaic::runtime mosaic::exec)
+    target_include_directories(mosaic_win32_libsystem_provider_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/runtime/src")
+    mosaic_enable_warnings(mosaic_win32_libsystem_provider_test)
+    add_test(NAME win32_libsystem_provider_contracts COMMAND mosaic_win32_libsystem_provider_test)
+    set_tests_properties(win32_libsystem_provider_contracts PROPERTIES
+        LABELS "runtime;compatibility;provider;unit;host")
 endif()
 
 mosaic_label_current_directory_tests(BASE_LABELS unit host)

@@ -1,0 +1,106 @@
+// Mosaic — Win32 Foundation provider backed by the shared libobjc2 runtime.
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "Win32FoundationProvider.h"
+
+#if defined(_WIN32)
+
+#include <string_view>
+
+#include <mosaic/objc/RuntimeBridge.h>
+#include <mosaic/objc/WindowsHostRuntime.h>
+
+namespace mosaic::runtime::detail {
+namespace {
+
+std::string_view bareSymbol(std::string_view symbol) {
+    if (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);
+    return symbol;
+}
+
+std::string_view foundationSuperclass(std::string_view className) {
+    if (className == "NSMutableString") return "NSString";
+    if (className == "NSMutableArray") return "NSArray";
+    if (className == "NSMutableDictionary") return "NSDictionary";
+    if (className == "NSMutableData") return "NSData";
+    if (className == "NSMutableSet") return "NSSet";
+    if (className == "NSMutableIndexSet") return "NSIndexSet";
+    return "NSObject";
+}
+core::Status ensureFoundationClass(std::string_view className, void*& outClass) {
+    if (className.empty()) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "Foundation class name is empty");
+    }
+    if (void* existing = objc::nativeClass(className); existing != nullptr) {
+        outClass = existing;
+        return core::Status::ok();
+    }
+
+    void* objectClass = nullptr;
+    auto status = objc::ensureWindowsHostClass("NSObject", {}, objectClass);
+    if (!status) return status;
+    if (className == "NSObject") {
+        outClass = objectClass;
+        return core::Status::ok();
+    }
+
+    const auto superclassName = foundationSuperclass(className);
+    if (superclassName != "NSObject" && objc::nativeClass(superclassName) == nullptr) {
+        void* superclass = nullptr;
+        status = ensureFoundationClass(superclassName, superclass);
+        if (!status) return status;
+    }
+    return objc::ensureWindowsHostClass(className, superclassName, outClass);
+}
+
+}  // namespace
+bool isWin32FoundationInstallName(std::string_view installName) noexcept {
+    const auto slash = installName.find_last_of("/\\");
+    const auto base = slash == std::string_view::npos
+        ? installName : installName.substr(slash + 1);
+    return base == "Foundation" || base == "MY" ||
+           base == "CoreFoundation" || base == "MS";
+}
+
+core::Status resolveWin32FoundationProviderSymbol(
+    std::string_view symbolName,
+    uint64_t& guestAddress,
+    bool& handled) {
+    handled = true;
+    const auto symbol = bareSymbol(symbolName);
+    constexpr std::string_view kClassPrefix = "OBJC_CLASS_$_";
+    constexpr std::string_view kMetaClassPrefix = "OBJC_METACLASS_$_";
+
+    bool metaclass = false;
+    std::string_view className;
+    if (symbol.starts_with(kClassPrefix)) {
+        className = symbol.substr(kClassPrefix.size());
+    } else if (symbol.starts_with(kMetaClassPrefix)) {
+        className = symbol.substr(kMetaClassPrefix.size());
+        metaclass = true;
+    } else {
+        handled = false;
+        return core::Status::ok();
+    }
+    void* cls = nullptr;
+    auto status = ensureFoundationClass(className, cls);
+    if (!status) return status;
+    if (cls == nullptr) {
+        handled = false;
+        return core::Status::ok();
+    }
+
+    if (metaclass) {
+        cls = objc::nativeMetaClass(className);
+        if (cls == nullptr) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "libobjc2 did not expose Foundation metaclass");
+        }
+    }
+    guestAddress = reinterpret_cast<uint64_t>(cls);
+    return core::Status::ok();
+}
+
+}  // namespace mosaic::runtime::detail
+
+#endif

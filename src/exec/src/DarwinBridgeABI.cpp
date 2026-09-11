@@ -79,13 +79,15 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     }
     if (symbol == "strdup") return cABI(Value::GPR, {Value::GPR});
     if (symbol == "strndup") return cABI(Value::GPR, {Value::GPR, Value::GPR});
-    if (symbol == "memcpy" || symbol == "memmove" || symbol == "memset") {
+    if (symbol == "memcpy" || symbol == "memmove" || symbol == "memset" ||
+        symbol == "memchr") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
     }
     if (symbol == "bzero") return cABI(Value::Void, {Value::GPR, Value::GPR});
 
     if (symbol == "malloc") return cABI(Value::GPR, {Value::GPR});
     if (symbol == "calloc") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "aligned_alloc") return cABI(Value::GPR, {Value::GPR, Value::GPR});
     if (symbol == "realloc") return cABI(Value::GPR, {Value::GPR, Value::GPR});
     if (symbolIsAny(symbol, {"malloc_size", "malloc_good_size"})) {
         return cABI(Value::GPR, {Value::GPR});
@@ -95,10 +97,21 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     }
     if (symbol == "free") return cABI(Value::Void, {Value::GPR});
     if (symbol == "abort") return cABI(Value::Void, {});
+    if (symbol == "__assert_rtn") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
     if (symbol == "__stack_chk_fail") return cABI(Value::Void, {});
-    if (symbol == "_exit") return cABI(Value::Void, {Value::GPR});
+    if (symbol == "exit") return cABI(Value::Void, {Value::GPR});
     if (symbol == "abort_report_np") {
         return cABI(Value::Void, {Value::GPR}, true);
+    }
+    if (symbol == "fflush") return cABI(Value::GPR, {Value::GPR});
+    if (symbolIsAny(symbol, {"fputc", "fputs"}))
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "vfprintf")
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    if (symbol == "snprintf") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR}, true);
     }
     if (symbol == "fprintf") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR}, true);
@@ -164,6 +177,24 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     if (symbolIsAny(symbol, {"dlopen", "dlsym"})) {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
+    if (symbolIsAny(symbol, {"pthread_rwlock_rdlock", "pthread_rwlock_wrlock",
+                             "pthread_rwlock_unlock", "pthread_rwlock_destroy"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "pthread_rwlock_init") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "dladdr") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "_tlv_bootstrap") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "_dyld_find_unwind_sections") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "_dyld_register_func_for_remove_image") {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbol == "pthread_cond_broadcast") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "pthread_cond_wait") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "pthread_mach_thread_np") return cABI(Value::GPR, {Value::GPR});
     if (symbol == "pthread_getname_np") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
     }
