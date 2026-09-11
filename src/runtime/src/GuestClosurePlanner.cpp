@@ -185,7 +185,8 @@ core::Status GuestClosurePlanner::classifyDependenciesImpl(
 }
 core::Status GuestClosurePlanner::inspectGuestImage(
     const std::string& path,
-    const RunPathStack& inheritedRunPaths) {
+    const RunPathStack& inheritedRunPaths,
+    bool allowExecutableRoot) {
     if (completed_.contains(path)) return core::Status::ok();
     if (!visiting_.insert(path).second) {
         return core::Status::error(core::StatusCode::Unsupported,
@@ -198,9 +199,12 @@ core::Status GuestClosurePlanner::inspectGuestImage(
     if (!status) return status;
     status = validateRuntimeArchitecture(guest.image);
     if (!status) return status;
-    if (guest.image.type != loader::ImageType::DynamicLibrary) {
+    if (guest.image.type != loader::ImageType::DynamicLibrary &&
+        !(allowExecutableRoot && guest.image.type == loader::ImageType::Executable)) {
         return core::Status::error(core::StatusCode::InvalidFormat,
-                                   "private bundle dependency is not a Mach-O dylib");
+            allowExecutableRoot
+                ? "dynamic exec root is not a Mach-O executable or dylib"
+                : "private bundle dependency is not a Mach-O dylib");
     }
 
     loader::CodeSignatureInfo signature;
@@ -246,6 +250,26 @@ core::Status GuestClosurePlanner::planDynamic(
     auto status = inspectGuestImage(*path, activeRunPaths);
     if (!status) return status;
     out = images_;
+    return core::Status::ok();
+}
+
+
+core::Status GuestClosurePlanner::planDynamicExecutable(
+    const std::string& requesterPath, const loader::ImageInfo& requester,
+    std::string_view requestedPath, std::vector<GuestImagePlan>& out) {
+    RunPathStack activeRunPaths{{requesterPath, requester.runPaths}};
+    auto path = resolvePath(requesterPath, activeRunPaths, requestedPath);
+    if (!path.has_value()) {
+        return core::Status::error(core::StatusCode::NotFound,
+            "dynamic guest executable could not be resolved inside the application bundle");
+    }
+    auto status = inspectGuestImage(*path, activeRunPaths, true);
+    if (!status) return status;
+    out = images_;
+    if (out.empty() || out.back().image.type != loader::ImageType::Executable) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "dynamic exec closure has no executable root");
+    }
     return core::Status::ok();
 }
 

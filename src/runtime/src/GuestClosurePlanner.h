@@ -35,6 +35,9 @@ public:
         const std::string& requesterPath, const loader::ImageInfo& requester,
         std::string_view requestedInstallName,
         std::vector<GuestImagePlan>& out);
+    core::Status planDynamicExecutable(
+        const std::string& requesterPath, const loader::ImageInfo& requester,
+        std::string_view requestedPath, std::vector<GuestImagePlan>& out);
 
     std::vector<GuestImagePlan> takeImages();
 
@@ -50,7 +53,8 @@ private:
         std::vector<DependencyPlan>& dependencies,
         const RunPathStack& inheritedRunPaths);
     core::Status inspectGuestImage(
-        const std::string& path, const RunPathStack& inheritedRunPaths);
+        const std::string& path, const RunPathStack& inheritedRunPaths,
+        bool allowExecutableRoot = false);
     std::optional<std::string> resolveSystemRuntimePath(
         std::string_view installName) const;
     std::optional<std::string> resolvePath(

@@ -23,6 +23,8 @@ struct Win32LibSystemProviderState;
 
 struct Win32LibSystemProviderData {
     uint64_t stackGuardAddress = 0;
+    uint64_t stdinPointerAddress = 0;
+    uint64_t stdoutPointerAddress = 0;
     uint64_t stderrPointerAddress = 0;
     uint64_t returnArenaAddress = 0;
     size_t returnArenaSize = 0;
@@ -32,6 +34,8 @@ struct Win32LibSystemProviderData {
     size_t heapSize = 0;
     uint64_t runeLocaleAddress = 0;
     size_t runeLocaleSize = 0;
+    uint64_t timezoneDataAddress = 0;
+    size_t timezoneDataSize = 0;
 };
 struct Win32GuestUnwindSections {
     uint64_t machHeader = 0;
@@ -58,8 +62,12 @@ struct Win32GuestDynamicLoader {
                                std::string_view symbol,
                                uint64_t& address)> symbol;
     std::function<core::Status(uint64_t handle)> close;
+    std::function<core::Status(exec::AArch64GuestServiceCallFrame& frame,
+                               uint64_t callerAddress, std::string_view path,
+                               uint64_t& entryPoint)> execute;
     std::function<bool(uint64_t address, Win32GuestUnwindSections& out)> unwindSections;
     std::function<bool(uint64_t address, Win32GuestAddressInfo& out)> addressInfo;
+    std::function<core::Status(uint64_t function, uint64_t argument, uint64_t dso)> atExit;
 };
 
 std::shared_ptr<Win32LibSystemProviderState>
@@ -73,6 +81,11 @@ void configureWin32LibSystemDynamicLoader(
     Win32GuestDynamicLoader loader);
 
 bool isWin32LibSystemInstallName(std::string_view installName) noexcept;
+
+core::Status bindWin32LibSystemLazyTrap(
+    std::string_view symbolName,
+    exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress);
 
 core::Status bindWin32LibSystemProviderSymbol(
     std::string_view symbolName,

@@ -4,8 +4,11 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <string>
 #include <string_view>
+#include <vector>
 
+#include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
 
 namespace {
@@ -35,10 +38,64 @@ int main() {
     uint64_t guestAddress = 0;
     bool handled = false;
 
+    uint64_t lifetimeTrampoline = 0;
+    {
+        std::string temporaryIdentity = "_pthread_self";
+        auto lifetimeBind = runtime::bindWin32LibSystemProviderSymbol(
+            temporaryIdentity, bridge, state, lifetimeTrampoline, handled);
+        require(lifetimeBind && handled && lifetimeTrampoline != 0,
+                "pthread trampoline binds from a temporary symbol identity");
+    }
+    auto lifetimeExecutor = exec::makeDynarmicAArch64GuestExecutor();
+    require(lifetimeExecutor != nullptr,
+            "Dynarmic executor is available for provider lifetime test");
+    std::vector<exec::AArch64GuestMemoryRegion> lifetimeMemory{bridge.memoryRegion()};
+    exec::AArch64GuestCall lifetimeCall;
+    lifetimeCall.entryPoint = lifetimeTrampoline;
+    lifetimeCall.serviceDispatcher = &bridge;
+    exec::AArch64GuestCallResult lifetimeResult;
+    auto lifetimeStatus = lifetimeExecutor->invoke(
+        lifetimeCall, lifetimeMemory, lifetimeResult);
+    require(lifetimeStatus && lifetimeResult.x0 != 0,
+            "provider trampoline owns its symbol identity after bind returns");
+
+    uint64_t seenFunction = 0, seenArgument = 0, seenDso = 0;
+    int atExitCalls = 0;
+    runtime::Win32GuestDynamicLoader loader;
+    loader.atExit = [&](uint64_t function, uint64_t argument, uint64_t dso) {
+        seenFunction = function;
+        seenArgument = argument;
+        seenDso = dso;
+        ++atExitCalls;
+        return mosaic::core::Status::ok();
+    };
+    runtime::configureWin32LibSystemDynamicLoader(state, std::move(loader));
+
+    uint64_t atExitTrampoline = 0;
+    handled = false;
+    auto atExitBind = runtime::bindWin32LibSystemProviderSymbol(
+        "___cxa_atexit", bridge, state, atExitTrampoline, handled);
+    require(atExitBind && handled && atExitTrampoline != 0,
+            "__cxa_atexit binds through the libSystem provider");
     auto status = runtime::bindWin32LibSystemProviderSymbol(
         "_exit", bridge, state, guestAddress, handled);
     require(status && handled && guestAddress != 0,
             "Mach-O _exit binds after Darwin symbol normalization");
+    std::vector<exec::AArch64GuestMemoryRegion> atExitMemory{bridge.memoryRegion()};
+    exec::AArch64GuestCall atExitCall;
+    atExitCall.entryPoint = atExitTrampoline;
+    atExitCall.arguments[0] = 0x11110000ULL;
+    atExitCall.arguments[1] = 0x22220000ULL;
+    atExitCall.arguments[2] = 0x33330000ULL;
+    atExitCall.argumentCount = 3;
+    atExitCall.serviceDispatcher = &bridge;
+    exec::AArch64GuestCallResult atExitResult;
+    auto atExitStatus = lifetimeExecutor->invoke(atExitCall, atExitMemory, atExitResult);
+    require(atExitStatus && atExitResult.x0 == 0 && atExitCalls == 1 &&
+                seenFunction == 0x11110000ULL && seenArgument == 0x22220000ULL &&
+                seenDso == 0x33330000ULL,
+            "__cxa_atexit forwards destructor, object and DSO to the runtime hook");
+
 
     handled = true;
     guestAddress = 0;
@@ -69,12 +126,37 @@ int main() {
     require(providerData.heapAddress != 0 && providerData.heapSize >= 64U * 1024U * 1024U,
             "libSystem exposes a mapped translated guest heap");
 
+    uint64_t strncpyTrampoline = 0;
+    handled = false;
+    status = runtime::bindWin32LibSystemProviderSymbol(
+        "_strncpy", bridge, state, strncpyTrampoline, handled);
+    require(status && handled && strncpyTrampoline != 0, "strncpy binds through string facade");
+    std::vector<uint8_t> strncpySource{'a', 'b', 'c', 0};
+    std::vector<uint8_t> strncpyDestination(6, 0xCC);
+    std::vector<exec::AArch64GuestMemoryRegion> strncpyMemory{
+        bridge.memoryRegion(),
+        {reinterpret_cast<uint64_t>(strncpySource.data()), strncpySource.data(), strncpySource.size(), exec::GuestMemoryAccess::Read},
+        {reinterpret_cast<uint64_t>(strncpyDestination.data()), strncpyDestination.data(), strncpyDestination.size(),
+         exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write}};
+    exec::AArch64GuestCall strncpyCall;
+    strncpyCall.entryPoint = strncpyTrampoline;
+    strncpyCall.arguments[0] = reinterpret_cast<uint64_t>(strncpyDestination.data());
+    strncpyCall.arguments[1] = reinterpret_cast<uint64_t>(strncpySource.data());
+    strncpyCall.arguments[2] = strncpyDestination.size();
+    strncpyCall.argumentCount = 3;
+    strncpyCall.serviceDispatcher = &bridge;
+    exec::AArch64GuestCallResult strncpyResult;
+    auto strncpyStatus = lifetimeExecutor->invoke(strncpyCall, strncpyMemory, strncpyResult);
+    require(strncpyStatus && strncpyResult.x0 == reinterpret_cast<uint64_t>(strncpyDestination.data()) &&
+                strncpyDestination == std::vector<uint8_t>({'a', 'b', 'c', 0, 0, 0}),
+            "strncpy copies and zero-pads guest memory with Darwin semantics");
+
     for (const std::string_view symbol : {
              "_malloc", "_calloc", "_realloc", "_free", "_aligned_alloc",
              "_memcpy", "_memmove", "_memset", "_memcmp", "_memchr",
              "_bzero", "_strlen", "_strcmp", "_fflush", "___assert_rtn",
              "_pthread_rwlock_rdlock", "_pthread_rwlock_wrlock",
-             "_pthread_rwlock_unlock", "_snprintf"}) {
+             "_pthread_rwlock_unlock", "_pthread_mutex_destroy", "_snprintf"}) {
         handled = false;
         guestAddress = 0;
         status = runtime::bindWin32LibSystemProviderSymbol(
@@ -85,6 +167,18 @@ int main() {
             return 1;
         }
     }
+
+    for (const auto* dataSymbol : {"___stdinp", "___stdoutp", "___stderrp"}) {
+        handled = false; guestAddress = 0;
+        status = runtime::bindWin32LibSystemProviderSymbol(
+            dataSymbol, bridge, state, guestAddress, handled);
+        require(status && handled && guestAddress != 0,
+                "stdio data symbol binds as provider-owned storage");
+    }
+    guestAddress = 0;
+    status = runtime::bindWin32LibSystemLazyTrap(
+        "_mosaic_lazy_probe", bridge, guestAddress);
+    require(status && guestAddress != 0, "lazy provider trap binds without a typed ABI");
 
     handled = true;
     guestAddress = 0;

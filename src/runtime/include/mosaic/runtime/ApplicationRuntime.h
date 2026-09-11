@@ -232,7 +232,8 @@ private:
         detail::DynamicGuestExecutionState& state,
         exec::AArch64GuestServiceCallFrame& frame,
         uint64_t callerAddress, std::string_view requestedInstallName,
-        uint64_t mode, uint64_t& handle) const;
+        uint64_t mode, uint64_t& handle, bool allowExecutableRoot = false,
+        uint64_t* executableEntryPoint = nullptr) const;
     core::Status resolveDynamicGuestSymbol(
         detail::DynamicGuestExecutionState& state, uint64_t handle,
         std::string_view symbol, uint64_t& address) const;

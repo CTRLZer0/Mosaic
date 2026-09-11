@@ -14,6 +14,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <ctime>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -28,6 +29,8 @@
 namespace mosaic::runtime::detail {
 namespace {
 
+constexpr uint64_t kStdinToken = 4;
+constexpr uint64_t kStdoutToken = 5;
 constexpr uint64_t kStderrToken = 2;
 constexpr size_t kReturnArenaSize = 64U * 1024U;
 constexpr size_t kLoaderErrorSize = 4096;
@@ -94,13 +97,42 @@ core::Status fatalGuest(std::string_view reason) {
 
 }  // namespace
 
+struct DarwinTimezoneData {
+    int64_t timezoneSecondsWest = 0;
+    int32_t daylight = 0;
+    int32_t padding = 0;
+    std::array<char, 128> standardName{};
+    std::array<char, 128> daylightName{};
+    std::array<uint64_t, 2> names{};
+
+    void refresh() {
+        _tzset();
+        long zone = 0;
+        if (_get_timezone(&zone) == 0) timezoneSecondsWest = static_cast<int64_t>(zone);
+        int daylightValue = 0;
+        if (_get_daylight(&daylightValue) == 0) daylight = daylightValue;
+        size_t ignored = 0;
+        if (_get_tzname(&ignored, standardName.data(), standardName.size(), 0) != 0)
+            standardName[0] = '\0';
+        if (_get_tzname(&ignored, daylightName.data(), daylightName.size(), 1) != 0)
+            daylightName[0] = '\0';
+        names[0] = reinterpret_cast<uint64_t>(standardName.data());
+        names[1] = reinterpret_cast<uint64_t>(daylightName.data());
+    }
+};
+
 struct Win32LibSystemProviderState {
-    Win32LibSystemProviderState() : primitivesStatus(primitives.initialize()) {}
+    Win32LibSystemProviderState() : primitivesStatus(primitives.initialize()) {
+        timezoneData.refresh();
+    }
 
     std::mutex mutex;
     uint64_t stackGuard = makeStackGuard();
+    uint64_t stdinPointer = kStdinToken;
+    uint64_t stdoutPointer = kStdoutToken;
     uint64_t stderrPointer = kStderrToken;
     DarwinRuneLocale runeLocale = makeDefaultRuneLocale();
+    DarwinTimezoneData timezoneData;
     std::array<char, kReturnArenaSize> returnArena{};
     size_t returnOffset = 0;
     std::array<char, kLoaderErrorSize> loaderError{};
@@ -418,6 +450,44 @@ core::Status bindDyldRegisterRemoveImage(
     }, guestAddress);
 }
 
+core::Status bindExecve(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
+        std::string path;
+        auto status = readGuestCString(frame, frame.generalPurpose[0], path, "execve path");
+        if (!status) return status;
+        uint64_t argv = 0, envp = 0;
+        size_t argc = 0, envc = 0;
+        status = state->primitives.cloneCStringVector(
+            frame, frame.generalPurpose[1], path, false, argv, argc);
+        if (!status) return status;
+        status = state->primitives.cloneCStringVector(
+            frame, frame.generalPurpose[2], {}, true, envp, envc);
+        if (!status) return status;
+        (void)envc;
+        Win32GuestDynamicLoader loader;
+        { std::lock_guard lock(state->mutex); loader = state->loader; }
+        if (!loader.execute)
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "guest exec handoff is unavailable");
+        uint64_t entryPoint = 0;
+        status = loader.execute(frame, frame.linkRegister, path, entryPoint);
+        if (!status) return status;
+        if (entryPoint == 0 || frame.invocationReturnAddress == 0)
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "guest exec handoff has no entry/return address");
+        frame.generalPurpose[0] = static_cast<uint64_t>(argc);
+        frame.generalPurpose[1] = argv;
+        frame.generalPurpose[2] = envp;
+        frame.generalPurpose[3] = 0;
+        frame.scratch16 = entryPoint;
+        frame.linkRegister = frame.invocationReturnAddress;
+        return core::Status::ok();
+    }, guestAddress, true);
+}
+
 core::Status bindTermination(std::string_view identity,
                              exec::AArch64HostCallBridge& bridge,
                              std::string reason,
@@ -453,6 +523,8 @@ Win32LibSystemProviderData win32LibSystemProviderData(
     Win32LibSystemProviderData data;
     if (!state) return data;
     data.stackGuardAddress = reinterpret_cast<uint64_t>(&state->stackGuard);
+    data.stdinPointerAddress = reinterpret_cast<uint64_t>(&state->stdinPointer);
+    data.stdoutPointerAddress = reinterpret_cast<uint64_t>(&state->stdoutPointer);
     data.stderrPointerAddress = reinterpret_cast<uint64_t>(&state->stderrPointer);
     data.returnArenaAddress = reinterpret_cast<uint64_t>(state->returnArena.data());
     data.returnArenaSize = state->returnArena.size();
@@ -464,6 +536,8 @@ Win32LibSystemProviderData win32LibSystemProviderData(
     }
     data.runeLocaleAddress = reinterpret_cast<uint64_t>(&state->runeLocale);
     data.runeLocaleSize = sizeof(state->runeLocale);
+    data.timezoneDataAddress = reinterpret_cast<uint64_t>(&state->timezoneData);
+    data.timezoneDataSize = sizeof(state->timezoneData);
     return data;
 }
 
@@ -482,6 +556,32 @@ bool isWin32LibSystemInstallName(std::string_view installName) noexcept {
     return base == "libSystem.B.dylib" || base == "libSystem.dylib" ||
            base == "MSys";
 }
+core::Status bindWin32LibSystemLazyTrap(
+    std::string_view symbolName, exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress) {
+    const std::string identity(symbolName);
+    return bridge.bind(identity, [identity](auto&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+            "unimplemented lazy libSystem symbol invoked: " + identity);
+    }, guestAddress);
+}
+
+core::Status bindCxaAtExit(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
+        if (!state->loader.atExit) {
+            frame.generalPurpose[0] = 1;
+            return core::Status::ok();
+        }
+        const auto status = state->loader.atExit(
+            frame.generalPurpose[0], frame.generalPurpose[1], frame.generalPurpose[2]);
+        frame.generalPurpose[0] = status ? 0 : 1;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
 core::Status bindWin32LibSystemProviderSymbol(
     std::string_view symbolName,
     exec::AArch64HostCallBridge& bridge,
@@ -502,6 +602,18 @@ core::Status bindWin32LibSystemProviderSymbol(
         if (!primitiveStatus) return primitiveStatus;
         if (primitiveHandled) return core::Status::ok();
     }
+    if (symbol == "timezone") {
+        guestAddress = reinterpret_cast<uint64_t>(&state->timezoneData.timezoneSecondsWest);
+        return core::Status::ok();
+    }
+    if (symbol == "daylight") {
+        guestAddress = reinterpret_cast<uint64_t>(&state->timezoneData.daylight);
+        return core::Status::ok();
+    }
+    if (symbol == "tzname") {
+        guestAddress = reinterpret_cast<uint64_t>(state->timezoneData.names.data());
+        return core::Status::ok();
+    }
     if (symbol == "_DefaultRuneLocale") {
         guestAddress = reinterpret_cast<uint64_t>(&state->runeLocale);
         return core::Status::ok();
@@ -510,9 +622,17 @@ core::Status bindWin32LibSystemProviderSymbol(
         guestAddress = reinterpret_cast<uint64_t>(&state->stackGuard);
         return core::Status::ok();
     }
-    if (symbol == "__stderrp") {
-        guestAddress = reinterpret_cast<uint64_t>(&state->stderrPointer);
-        return core::Status::ok();
+    if (symbol == "__stdinp") { guestAddress = reinterpret_cast<uint64_t>(&state->stdinPointer); return core::Status::ok(); }
+    if (symbol == "__stdoutp") { guestAddress = reinterpret_cast<uint64_t>(&state->stdoutPointer); return core::Status::ok(); }
+    if (symbol == "__stderrp") { guestAddress = reinterpret_cast<uint64_t>(&state->stderrPointer); return core::Status::ok(); }
+    if (symbol == "__cxa_atexit") return bindCxaAtExit(symbolName, bridge, state, guestAddress);
+    if (symbol == "tzset") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge, [state](auto& frame) {
+            std::lock_guard lock(state->mutex);
+            state->timezoneData.refresh();
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
     }
     if (symbol == "getenv") return bindGetEnv(symbolName, bridge, state, guestAddress);
     if (symbol == "fwrite") return bindFwrite(symbolName, bridge, guestAddress);
@@ -530,6 +650,7 @@ core::Status bindWin32LibSystemProviderSymbol(
         return bindDyldRegisterRemoveImage(symbolName, bridge, state, guestAddress);
     }
     if (symbol == "dladdr") return bindDladdr(symbolName, bridge, state, guestAddress);
+    if (symbol == "execve") return bindExecve(symbolName, bridge, state, guestAddress);
     if (symbol == "__chkstk_darwin") {
         exec::TranslatedBridgeABI intrinsicABI;
         return bridge.bind(symbolName, intrinsicABI,

@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <mutex>
 #include <string>
@@ -19,6 +20,8 @@
 #include <mosaic/exec/AArch64HostCallBridge.h>
 
 #include "Win32GuestHeap.h"
+#include "Win32LibSystemLocale.h"
+#include "Win32LibSystemStrings.h"
 #include "Win32ProviderBridge.h"
 #include "Win32ProviderMemory.h"
 
@@ -65,6 +68,7 @@ core::Status bindFflush(std::string_view identity,
 
 struct Win32LibSystemPrimitives::Impl {
     Win32GuestHeap heap;
+    Win32LibSystemLocale locale;
     std::mutex mutex;
     std::unordered_map<uint64_t, std::shared_ptr<std::recursive_mutex>> locks;
     std::unordered_map<uint64_t, std::shared_ptr<std::condition_variable_any>> conditions;
@@ -109,7 +113,7 @@ core::Status bindHeap(std::string_view identity,
                       exec::AArch64HostCallBridge& bridge,
                       Win32GuestHeap& heap,
                       uint64_t& guestAddress) {
-    const auto symbol = bareSymbol(identity);
+    const std::string symbol(bareSymbol(identity));
     return bindWin32ProviderCall("libSystem", identity, bridge,
         [&heap, symbol](auto& frame) {
             if (symbol == "malloc") {
@@ -171,7 +175,7 @@ core::Status bindTLV(std::string_view identity, exec::AArch64HostCallBridge& bri
 core::Status bindMemory(std::string_view identity,
                         exec::AArch64HostCallBridge& bridge,
                         uint64_t& guestAddress) {
-    const auto symbol = bareSymbol(identity);
+    const std::string symbol(bareSymbol(identity));
     return bindWin32ProviderCall("libSystem", identity, bridge,
         [symbol](auto& frame) {
             if (symbol == "bzero") {
@@ -249,7 +253,7 @@ core::Status bindMemory(std::string_view identity,
 }
 core::Status bindDiagnosticStdio(std::string_view identity, exec::AArch64HostCallBridge& bridge,
                                       uint64_t& guestAddress) {
-    const auto symbol = bareSymbol(identity);
+    const std::string symbol(bareSymbol(identity));
     return bindWin32ProviderCall("libSystem", identity, bridge, [symbol](auto& frame) {
         FILE* stream = stderr;
         if (symbol == "fputc") {
@@ -271,7 +275,7 @@ core::Status bindLock(std::string_view identity,
                       exec::AArch64HostCallBridge& bridge,
                       State& state,
                       uint64_t& guestAddress) {
-    const auto symbol = bareSymbol(identity);
+    const std::string symbol(bareSymbol(identity));
     return bindWin32ProviderCall("libSystem", identity, bridge,
         [&state, symbol](auto& frame) {
             const uint64_t address = frame.generalPurpose[0];
@@ -313,7 +317,7 @@ core::Status bindLock(std::string_view identity,
 template <typename State>
 core::Status bindThreadPrimitive(std::string_view identity, exec::AArch64HostCallBridge& bridge,
                                  State& state, uint64_t& guestAddress) {
-    const auto symbol = bareSymbol(identity);
+    const std::string symbol(bareSymbol(identity));
     return bindWin32ProviderCall("libSystem", identity, bridge, [&state, symbol](auto& frame) {
         if (symbol == "pthread_self") { frame.generalPurpose[0] = state.threadToken(); return core::Status::ok(); }
         if (symbol == "pthread_mach_thread_np") { frame.generalPurpose[0] = frame.generalPurpose[0] & 0xffffffffU; return core::Status::ok(); }
@@ -327,7 +331,76 @@ core::Status bindThreadPrimitive(std::string_view identity, exec::AArch64HostCal
             frame.generalPurpose[0] = 0;
             return core::Status::ok();
         }
-        return core::Status::error(core::StatusCode::Unsupported, "unsupported translated pthread primitive");
+        return core::Status::error(core::StatusCode::Unsupported, "unsupported translated pthread primitive: " + symbol);
+    }, guestAddress);
+}
+
+core::Status bindPathComponent(std::string_view identity,
+                               exec::AArch64HostCallBridge& bridge,
+                               uint64_t& guestAddress) {
+    const std::string symbol(bareSymbol(identity));
+    return bindWin32ProviderCall("libSystem", identity, bridge, [symbol](auto& frame) {
+        const uint64_t address = frame.generalPurpose[0];
+        std::string path;
+        auto status = readGuestCString(frame, address, path, symbol + " path");
+        if (!status) return status;
+        if (path.empty()) path = ".";
+        while (path.size() > 1 && path.back() == '/') path.pop_back();
+        auto* bytes = writableGuestBytes(frame, address, path.size() + 1U);
+        if (bytes == nullptr) return invalidMemory(symbol);
+        std::memcpy(bytes, path.c_str(), path.size() + 1U);
+        if (symbol == "basename") {
+            if (path == "/") { frame.generalPurpose[0] = address; return core::Status::ok(); }
+            const size_t slash = path.find_last_of('/');
+            frame.generalPurpose[0] = slash == std::string::npos ? address : address + slash + 1U;
+            return core::Status::ok();
+        }
+        const size_t slash = path.find_last_of('/');
+        std::string result;
+        if (slash == std::string::npos) result = ".";
+        else if (slash == 0) result = "/";
+        else {
+            size_t end = slash;
+            while (end > 1 && path[end - 1] == '/') --end;
+            result.assign(path.data(), end);
+        }
+        auto* destination = writableGuestBytes(frame, address, result.size() + 1U);
+        if (destination == nullptr) return invalidMemory(symbol);
+        std::memcpy(destination, result.c_str(), result.size() + 1U);
+        frame.generalPurpose[0] = address;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindRealpath(std::string_view identity,
+                          exec::AArch64HostCallBridge& bridge,
+                          Win32GuestHeap& heap,
+                          uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [&heap](auto& frame) {
+        std::string input;
+        auto status = readGuestCString(frame, frame.generalPurpose[0], input, "realpath input");
+        if (!status) return status;
+        std::error_code error;
+        auto canonical = std::filesystem::weakly_canonical(std::filesystem::path(input), error);
+        if (error || canonical.empty()) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        const std::string resolved = canonical.generic_string();
+        const size_t bytes = resolved.size() + 1U;
+        uint64_t outputAddress = frame.generalPurpose[1];
+        if (outputAddress == 0) {
+            outputAddress = heap.allocate(bytes);
+            if (outputAddress == 0) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+        }
+        auto* output = writableGuestBytes(frame, outputAddress, bytes);
+        if (output == nullptr) return invalidMemory("realpath output");
+        std::memcpy(output, resolved.c_str(), bytes);
+        frame.generalPurpose[0] = outputAddress;
+        return core::Status::ok();
     }, guestAddress);
 }
 
@@ -379,6 +452,8 @@ core::Status Win32LibSystemPrimitives::initialize() {
     auto state = std::make_unique<Impl>();
     auto status = state->heap.initialize();
     if (!status) return status;
+    status = state->locale.initialize(state->heap);
+    if (!status) return status;
     impl_ = std::move(state);
     return core::Status::ok();
 }
@@ -393,6 +468,15 @@ core::Status Win32LibSystemPrimitives::bind(
         return core::Status::error(core::StatusCode::InvalidArgument,
                                    "libSystem primitives are not initialized");
     }
+    bool localeHandled = false;
+    auto localeStatus = impl_->locale.bind(symbolName, bridge, guestAddress, localeHandled);
+    if (!localeStatus) return localeStatus;
+    if (localeHandled) return core::Status::ok();
+    bool stringHandled = false;
+    auto stringStatus = bindWin32LibSystemString(
+        symbolName, bridge, impl_->heap, guestAddress, stringHandled);
+    if (!stringStatus) return stringStatus;
+    if (stringHandled) return core::Status::ok();
     const auto symbol = bareSymbol(symbolName);
     if (symbol == "__assert_rtn") return bindAssert(symbolName, bridge, guestAddress);
     if (symbol == "_tlv_bootstrap") return bindTLV(symbolName, bridge, *impl_, guestAddress);
@@ -418,8 +502,64 @@ core::Status Win32LibSystemPrimitives::bind(
         symbol == "pthread_rwlock_wrlock" || symbol == "pthread_rwlock_unlock") {
         return bindLock(symbolName, bridge, *impl_, guestAddress);
     }
+    if (symbol == "dirname" || symbol == "basename")
+        return bindPathComponent(symbolName, bridge, guestAddress);
+    if (symbol == "realpath" || symbol == "realpath$DARWIN_EXTSN")
+        return bindRealpath(symbolName, bridge, impl_->heap, guestAddress);
     if (symbol == "snprintf") return bindSnprintf(symbolName, bridge, guestAddress);
     handled = false;
+    return core::Status::ok();
+}
+
+core::Status Win32LibSystemPrimitives::cloneCStringVector(
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t sourceArray,
+    std::string_view fallbackFirst, bool adoptEnvironment,
+    uint64_t& clonedArray, size_t& count) {
+    clonedArray = 0;
+    count = 0;
+    if (!impl_) return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "libSystem primitives are not initialized");
+    std::vector<std::string> entries;
+    if (sourceArray != 0) {
+        for (size_t index = 0; index < 4096; ++index) {
+            const auto* bytes = readableGuestBytes(frame, sourceArray + index * sizeof(uint64_t), sizeof(uint64_t));
+            if (bytes == nullptr) return invalidMemory("exec string vector");
+            uint64_t pointer = 0;
+            std::memcpy(&pointer, bytes, sizeof(pointer));
+            if (pointer == 0) break;
+            std::string value;
+            auto status = readGuestCString(frame, pointer, value, "exec string vector entry");
+            if (!status) return status;
+            entries.push_back(std::move(value));
+        }
+    }
+    if (entries.empty() && !fallbackFirst.empty()) entries.emplace_back(fallbackFirst);
+    if (adoptEnvironment) {
+        for (const auto& entry : entries) {
+            const auto split = entry.find('=');
+            if (split == std::string::npos || split == 0) continue;
+            const std::string name = entry.substr(0, split);
+            const std::string value = entry.substr(split + 1);
+            (void)_putenv_s(name.c_str(), value.c_str());
+        }
+    }
+    std::vector<uint64_t> pointers;
+    pointers.reserve(entries.size() + 1U);
+    for (const auto& entry : entries) {
+        const uint64_t address = impl_->heap.allocate(entry.size() + 1U, 1U);
+        if (address == 0) return core::Status::error(core::StatusCode::ResourceExhausted,
+                                                     "exec string allocation failed");
+        auto* destination = impl_->heap.hostBase() + static_cast<size_t>(address - impl_->heap.guestBase());
+        std::memcpy(destination, entry.c_str(), entry.size() + 1U);
+        pointers.push_back(address);
+    }
+    pointers.push_back(0);
+    clonedArray = impl_->heap.allocate(pointers.size() * sizeof(uint64_t), alignof(uint64_t));
+    if (clonedArray == 0) return core::Status::error(core::StatusCode::ResourceExhausted,
+                                                     "exec pointer-vector allocation failed");
+    auto* array = impl_->heap.hostBase() + static_cast<size_t>(clonedArray - impl_->heap.guestBase());
+    std::memcpy(array, pointers.data(), pointers.size() * sizeof(uint64_t));
+    count = entries.size();
     return core::Status::ok();
 }
 

@@ -294,6 +294,12 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                             return std::nullopt;
                         }
                         if (handled) return providerAddress;
+                        if (imported.lazyBind) {
+                            const auto lazyStatus = detail::bindWin32LibSystemLazyTrap(
+                                imported.name, *context.translatedBridge, providerAddress);
+                            if (!lazyStatus) { context.bridgeFailure = lazyStatus; return std::nullopt; }
+                            return providerAddress;
+                        }
                     }
 #endif
                     if (context.translatedBridge != nullptr &&

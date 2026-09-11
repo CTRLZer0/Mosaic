@@ -19,13 +19,8 @@ inline core::Status bindWin32ProviderCall(
     exec::AArch64HostCallBridge& bridge,
     exec::AArch64TypedHostCallHandler handler,
     uint64_t& guestAddress, bool tailCall = false) {
+    (void)provider;
     const auto abi = exec::darwinBridgeABIForSymbol(symbolName);
-    if (abi.callingConvention ==
-        exec::TranslatedBridgeCallingConvention::Unspecified) {
-        return core::Status::error(core::StatusCode::Unsupported,
-            std::string(provider) + " symbol has no translated ABI: " +
-                std::string(symbolName));
-    }
     return tailCall
         ? bridge.bindTailCall(symbolName, abi, std::move(handler), guestAddress)
         : bridge.bind(symbolName, abi, std::move(handler), guestAddress);

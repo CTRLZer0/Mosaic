@@ -360,9 +360,15 @@ core::Status runInitializers(
     return core::Status::ok();
 }
 
+struct TranslatedTerminator {
+    uint64_t function = 0;
+    uint64_t argument = 0;
+    uint64_t dso = 0;
+};
+
 core::Status registerTerminators(
     const loader::MappedImage& image,
-    std::vector<uint64_t>* translatedTerminators, size_t& terminatorCount) {
+    std::vector<TranslatedTerminator>* translatedTerminators, size_t& terminatorCount) {
     terminatorCount = 0;
     for (const auto& segment : image.info().segments) {
         for (const auto& section : segment.sections) {
@@ -403,7 +409,7 @@ core::Status registerTerminators(
                                                "terminator does not point to guest code");
                 }
                 if (translatedTerminators != nullptr) {
-                    translatedTerminators->push_back(terminatorAddress);
+                    translatedTerminators->push_back({terminatorAddress, 0, 0});
                     ++terminatorCount;
                     continue;
                 }
@@ -941,7 +947,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     std::unique_ptr<exec::AArch64GuestExecutor> translatedExecutor;
     exec::GuestStack translatedStack;
     std::vector<exec::AArch64GuestMemoryRegion> translatedMemory;
-    std::vector<uint64_t> translatedTerminators;
+    std::vector<TranslatedTerminator> translatedTerminators;
     uint64_t translatedStackPointer = 0;
     if (executionProvider_->kind() == exec::ProviderKind::Arm64DBT) {
         translatedExecutor = exec::makeDynarmicAArch64GuestExecutor();
@@ -994,6 +1000,10 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             const auto data = detail::win32LibSystemProviderData(win32SystemProviderState);
             appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.stackGuardAddress),
                                      sizeof(uint64_t), translatedMemory);
+            appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.stdinPointerAddress),
+                                     sizeof(uint64_t), translatedMemory);
+            appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.stdoutPointerAddress),
+                                     sizeof(uint64_t), translatedMemory);
             appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.stderrPointerAddress),
                                      sizeof(uint64_t), translatedMemory);
             appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.returnArenaAddress),
@@ -1002,6 +1012,10 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                                      data.loaderErrorSize, translatedMemory);
             appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.runeLocaleAddress),
                                      data.runeLocaleSize, translatedMemory);
+            if (data.timezoneDataAddress != 0 && data.timezoneDataSize != 0) {
+                appendReadWriteHostRegion(reinterpret_cast<void*>(data.timezoneDataAddress),
+                                          data.timezoneDataSize, translatedMemory);
+            }
             if (data.heapAddress != 0 && data.heapSize != 0) {
                 translatedMemory.push_back({
                     data.heapAddress, reinterpret_cast<uint8_t*>(data.heapAddress),
@@ -1106,7 +1120,17 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         dynamicLoader.close = [this, &dynamicGuestState](uint64_t handle) {
             return closeDynamicGuestImage(dynamicGuestState, handle);
         };
-        dynamicLoader.unwindSections = [&visitLoadedImage](
+        dynamicLoader.execute = [this, &dynamicGuestState](
+            exec::AArch64GuestServiceCallFrame& frame, uint64_t callerAddress,
+            std::string_view path, uint64_t& entryPoint) {
+            uint64_t handle = 0;
+            auto status = faultInDynamicGuestImage(
+                dynamicGuestState, frame, callerAddress, path, 0, handle,
+                true, &entryPoint);
+            if (status) emitInitializationTrace("exec-handoff", path);
+            return status;
+        };
+        dynamicLoader.unwindSections = [visitLoadedImage](
             uint64_t address, detail::Win32GuestUnwindSections& out) {
             return visitLoadedImage(address, [&](const loader::MappedImage& image,
                                                   const std::string&) {
@@ -1129,7 +1153,30 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 return true;
             });
         };
-        dynamicLoader.addressInfo = [&visitLoadedImage](
+        dynamicLoader.atExit = [&translatedTerminators, visitLoadedImage](
+            uint64_t function, uint64_t argument, uint64_t dso) {
+            if (function == 0) {
+                return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "__cxa_atexit function is null");
+            }
+            const bool executable = visitLoadedImage(function, [function](const loader::MappedImage& image,
+                                                                   const std::string&) {
+                return std::any_of(image.info().segments.begin(), image.info().segments.end(),
+                    [&image, function](const auto& segment) {
+                        if ((segment.initialProtection & 0x4) == 0) return false;
+                        const auto start = image.runtimeAddressForVMAddress(segment.virtualAddress);
+                        return start.has_value() && function >= *start &&
+                               function - *start < segment.virtualSize;
+                    });
+            });
+            if (!executable) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "__cxa_atexit function is outside executable guest memory");
+            }
+            translatedTerminators.push_back({function, argument, dso});
+            return core::Status::ok();
+        };
+        dynamicLoader.addressInfo = [visitLoadedImage](
             uint64_t address, detail::Win32GuestAddressInfo& out) {
             return visitLoadedImage(address, [&](const loader::MappedImage& image,
                                                   const std::string& path) {
@@ -1215,9 +1262,10 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             for (auto it = translatedTerminators.rbegin();
                  it != translatedTerminators.rend(); ++it) {
                 std::array<uint64_t, 8> terminatorArguments{};
+                terminatorArguments[0] = it->argument;
                 uint64_t ignored = 0;
                 status = invokeTranslatedGuest(
-                    *translatedExecutor, *it, terminatorArguments, 1,
+                    *translatedExecutor, it->function, terminatorArguments, 1,
                     translatedStackPointer, translatedMemory, ignored,
                     translatedBridge.get());
                 if (!status) return status;

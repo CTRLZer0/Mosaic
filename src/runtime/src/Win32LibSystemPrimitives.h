@@ -13,6 +13,7 @@
 
 namespace mosaic::exec {
 class AArch64HostCallBridge;
+struct AArch64GuestServiceCallFrame;
 }
 
 namespace mosaic::runtime::detail {
@@ -29,6 +30,11 @@ public:
                       exec::AArch64HostCallBridge& bridge,
                       uint64_t& guestAddress,
                       bool& handled);
+
+    core::Status cloneCStringVector(
+        const exec::AArch64GuestServiceCallFrame& frame, uint64_t sourceArray,
+        std::string_view fallbackFirst, bool adoptEnvironment,
+        uint64_t& clonedArray, size_t& count);
 
     uint64_t heapAddress() const noexcept;
     size_t heapSize() const noexcept;

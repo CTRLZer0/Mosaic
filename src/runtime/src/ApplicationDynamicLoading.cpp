@@ -101,9 +101,11 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
     detail::DynamicGuestExecutionState& state,
     exec::AArch64GuestServiceCallFrame& frame,
     uint64_t callerAddress, std::string_view requestedInstallName,
-    uint64_t mode, uint64_t& handle) const {
+    uint64_t mode, uint64_t& handle, bool allowExecutableRoot,
+    uint64_t* executableEntryPoint) const {
     (void)mode;
     handle = 0;
+    if (executableEntryPoint != nullptr) *executableEntryPoint = 0;
     if (state.bootstrap == nullptr || state.bridge == nullptr ||
         state.persistentMemory == nullptr || frame.memoryMapper == nullptr) {
         return dynamicError("dynamic guest loader is not attached to an active DBT execution");
@@ -150,20 +152,33 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
         bootstrap.plan.application, loader_, signatureVerifier_,
         std::move(routeLookup), state.allowUnverifiedSignatures);
     std::vector<GuestImagePlan> plans;
-    auto status = planner.planDynamic(
-        *requesterPath, *requesterInfo, requestedInstallName, plans);
+    auto status = allowExecutableRoot
+        ? planner.planDynamicExecutable(
+              *requesterPath, *requesterInfo, requestedInstallName, plans)
+        : planner.planDynamic(
+              *requesterPath, *requesterInfo, requestedInstallName, plans);
     if (!status) return status;
     if (plans.empty()) {
         return dynamicError("dynamic dependency planner produced an empty closure");
     }
     const std::string rootPath = plans.back().path;
     if (state.loadedPaths.contains(rootPath)) {
+        if (allowExecutableRoot && executableEntryPoint != nullptr) {
+            for (const auto& image : state.images) {
+                if (image.plan.path != rootPath) continue;
+                const auto entry = image.image.entryPointAddress();
+                if (!entry.has_value()) return dynamicError("dynamic executable has no LC_MAIN entry point");
+                *executableEntryPoint = *entry;
+                break;
+            }
+        }
         handle = retainHandle(state, rootPath);
         return core::Status::ok();
     }
 
     std::vector<PreparedGuestImage> newImages;
     std::vector<std::shared_ptr<exec::ExecutableMemory>> newMemories;
+    uint64_t rootExecutableEntryPoint = 0;
     newImages.reserve(plans.size());
     newMemories.reserve(plans.size());
     for (const auto& plan : plans) {
@@ -180,6 +195,12 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
         guest.plan = plan;
         status = loader_.materializeImage(plan.path, memory->baseAddress(), guest.image);
         if (!status) return status;
+        if (allowExecutableRoot && plan.path == rootPath) {
+            const auto entry = guest.image.entryPointAddress();
+            if (!entry.has_value())
+                return dynamicError("dynamic executable has no LC_MAIN entry point");
+            rootExecutableEntryPoint = *entry;
+        }
         newImages.push_back(std::move(guest));
         newMemories.push_back(std::move(memory));
     }
@@ -265,6 +286,11 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
         state.retainedRuntimeObjects.push_back(std::move(library));
     }
     handle = retainHandle(state, rootPath);
+    if (allowExecutableRoot && executableEntryPoint != nullptr) {
+        if (rootExecutableEntryPoint == 0)
+            return dynamicError("dynamic executable entry point was not materialized");
+        *executableEntryPoint = rootExecutableEntryPoint;
+    }
     return core::Status::ok();
 }
 
