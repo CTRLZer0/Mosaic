@@ -146,6 +146,31 @@ public:
         ++presentedWindowCount_;
     }
 
+    void hide(void* window) override {
+        HWND handle = static_cast<HWND>(window);
+        if (handle != nullptr) ShowWindow(handle, SW_HIDE);
+    }
+
+    void minimize(void* window) override {
+        HWND handle = static_cast<HWND>(window);
+        if (handle != nullptr) ShowWindow(handle, SW_MINIMIZE);
+    }
+
+    void restore(void* window) override {
+        HWND handle = static_cast<HWND>(window);
+        if (handle != nullptr) ShowWindow(handle, SW_RESTORE);
+    }
+
+    void setZoomed(void* window, bool zoomed) override {
+        HWND handle = static_cast<HWND>(window);
+        if (handle != nullptr) ShowWindow(handle, zoomed ? SW_MAXIMIZE : SW_RESTORE);
+    }
+
+    void setFullScreen(void* window, bool entering) override {
+        HWND handle = static_cast<HWND>(window);
+        if (handle != nullptr) ShowWindow(handle, entering ? SW_MAXIMIZE : SW_RESTORE);
+    }
+
     void runEventLoop() override {
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0) > 0) {
