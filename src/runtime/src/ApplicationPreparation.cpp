@@ -16,6 +16,7 @@
 #if defined(_WIN32)
 #include "Win32FoundationProvider.h"
 #include "Win32CoreServicesProvider.h"
+#include "Win32UniformTypeIdentifiersProvider.h"
 #include "Win32LibObjCProvider.h"
 #include "Win32LibSystemProvider.h"
 #endif
@@ -277,6 +278,21 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                         const auto providerStatus = detail::bindWin32CoreServicesProviderSymbol(
                             imported.name, *context.translatedBridge, providerAddress, handled);
                         if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
+                        if (handled) return providerAddress;
+                    }
+                    if ((dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32UniformTypeIdentifiersInstallName(
+                            dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus =
+                            detail::resolveWin32UniformTypeIdentifiersSymbol(
+                                imported.name, providerAddress, handled);
+                        if (!providerStatus) {
+                            context.bridgeFailure = providerStatus;
+                            return std::nullopt;
+                        }
                         if (handled) return providerAddress;
                     }
                     if (context.translatedBridge != nullptr &&

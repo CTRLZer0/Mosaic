@@ -278,6 +278,32 @@ uint64_t win32FoundationStringConstant(std::string_view text) {
     return createString(std::string(text));
 }
 
+bool win32FoundationStringValue(
+    const exec::AArch64GuestServiceCallFrame& frame,
+    uint64_t objectToken, std::string& out) {
+    {
+        std::lock_guard lock(state().mutex);
+        const auto found = state().objects.find(objectToken);
+        if (found != state().objects.end() &&
+            found->second.kind == ObjectKind::String) {
+            out = found->second.text;
+            return true;
+        }
+    }
+    const auto* header = readableGuestBytes(frame, objectToken, 32);
+    if (header == nullptr) return false;
+    uint64_t bytesAddress = 0;
+    int64_t length = 0;
+    std::memcpy(&bytesAddress, header + 16, sizeof(bytesAddress));
+    std::memcpy(&length, header + 24, sizeof(length));
+    if (bytesAddress == 0 || length < 0 || length > (1 << 20)) return false;
+    const auto* bytes = readableGuestBytes(
+        frame, bytesAddress, static_cast<size_t>(length));
+    if (bytes == nullptr) return false;
+    out.assign(reinterpret_cast<const char*>(bytes), static_cast<size_t>(length));
+    return true;
+}
+
 Win32FoundationRuntimeData win32FoundationRuntimeData() noexcept {
     auto& value = state();
     return {reinterpret_cast<uint64_t>(value.stringArena.data()),

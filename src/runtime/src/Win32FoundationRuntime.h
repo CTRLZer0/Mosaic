@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 #include <mosaic/core/Status.h>
@@ -23,6 +24,9 @@ struct Win32FoundationRuntimeData {
 };
 Win32FoundationRuntimeData win32FoundationRuntimeData() noexcept;
 uint64_t win32FoundationStringConstant(std::string_view text);
+bool win32FoundationStringValue(
+    const exec::AArch64GuestServiceCallFrame& frame,
+    uint64_t objectToken, std::string& out);
 
 bool allocateWin32FoundationObject(uint64_t classToken,
                                    uint64_t& objectToken);

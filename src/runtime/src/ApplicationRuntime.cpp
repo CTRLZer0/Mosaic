@@ -42,6 +42,7 @@
 #include "Win32LibSystemProvider.h"
 #include "Win32CoreFoundationRuntime.h"
 #include "Win32FoundationRuntime.h"
+#include "Win32UniformTypeIdentifiersProvider.h"
 #endif
 
 namespace mosaic::runtime {
@@ -540,6 +541,13 @@ ApplicationRuntime::ApplicationRuntime(
     const auto objcMessageABI = exec::darwinBridgeABIForSymbol("_objc_msgSend");
     const exec::AArch64TypedHostCallHandler objcMessageHandler = [this](auto& frame) {
 #if defined(_WIN32)
+        bool utiHandled = false;
+        auto utiStatus =
+            detail::dispatchWin32UniformTypeIdentifiersMessage(frame, utiHandled);
+        if (!utiStatus || utiHandled) {
+            frame.scratch16 = frame.linkRegister;
+            return utiStatus;
+        }
         bool foundationHandled = false;
         auto foundationStatus = detail::dispatchWin32FoundationMessage(frame, foundationHandled);
         if (!foundationStatus || foundationHandled) {
@@ -1038,6 +1046,12 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             appendReadOnlyHostRegion(
                 reinterpret_cast<const void*>(foundationData.stringArenaAddress),
                 foundationData.stringArenaSize, translatedMemory);
+        }
+        const auto utiData = detail::win32UniformTypeIdentifiersRuntimeData();
+        if (utiData.address != 0 && utiData.size != 0) {
+            appendReadOnlyHostRegion(
+                reinterpret_cast<const void*>(utiData.address),
+                utiData.size, translatedMemory);
         }
         if (win32SystemProviderState != nullptr) {
             const auto data = detail::win32LibSystemProviderData(win32SystemProviderState);
