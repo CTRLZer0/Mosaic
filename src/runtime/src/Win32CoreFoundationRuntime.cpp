@@ -24,7 +24,8 @@ namespace {
 constexpr size_t kArenaSize = 64U * 1024U;
 constexpr uint64_t kStringTypeId = 0x4d5343460001ULL;
 constexpr uint64_t kArrayTypeId = 0x4d5343460002ULL;
-enum class ObjectKind { String, Array };
+constexpr uint64_t kBooleanTypeId = 0x4d5343460003ULL;
+enum class ObjectKind { String, Array, Boolean, Opaque };
 
 struct Object {
     ObjectKind kind = ObjectKind::String;
@@ -32,6 +33,7 @@ struct Object {
     bool immortal = false;
     std::string text;
     std::vector<uint64_t> values;
+    bool booleanValue = false;
 };
 
 std::string_view bareSymbol(std::string_view symbol) {
@@ -44,6 +46,7 @@ struct State {
     alignas(16) std::array<uint8_t, kArenaSize> arena{};
     size_t offset = 0;
     std::unordered_map<uint64_t, Object> objects;
+    std::unordered_map<std::string, uint64_t> dataSymbols;
     uint64_t currentApplication = 0;
     uint64_t currentApplicationSlot = 0;
     uint64_t englishLanguage = 0;
@@ -78,6 +81,27 @@ struct State {
         objects.emplace(address, std::move(object));
         return address;
     }
+
+    uint64_t createBoolean(bool value) {
+        const uint64_t address = allocate(16, 8);
+        if (address == 0) return 0;
+        Object object;
+        object.kind = ObjectKind::Boolean;
+        object.immortal = true;
+        object.booleanValue = value;
+        objects.emplace(address, std::move(object));
+        return address;
+    }
+
+    uint64_t createOpaque() {
+        const uint64_t address = allocate(16, 8);
+        if (address == 0) return 0;
+        Object object;
+        object.kind = ObjectKind::Opaque;
+        object.immortal = true;
+        objects.emplace(address, std::move(object));
+        return address;
+    }
 };
 
 State::State() {
@@ -93,6 +117,43 @@ State::State() {
 State& state() {
     static State value;
     return value;
+}
+
+uint64_t pointerSlotLocked(State& value, uint64_t pointer) {
+    const uint64_t slot = value.allocate(sizeof(uint64_t), alignof(uint64_t));
+    if (slot != 0) std::memcpy(reinterpret_cast<void*>(slot), &pointer, sizeof(pointer));
+    return slot;
+}
+
+uint64_t stringDataSymbolLocked(State& value, std::string_view symbol) {
+    const uint64_t object = value.createString(std::string(symbol), true);
+    return object == 0 ? 0 : pointerSlotLocked(value, object);
+}
+
+uint64_t resolveDataSymbolLocked(State& value, std::string_view symbol) {
+    if (const auto found = value.dataSymbols.find(std::string(symbol));
+        found != value.dataSymbols.end()) return found->second;
+
+    uint64_t address = 0;
+    if (symbol == "kCFAbsoluteTimeIntervalSince1970") {
+        constexpr double interval = 978307200.0;
+        address = value.allocate(sizeof(interval), alignof(double));
+        if (address != 0) std::memcpy(reinterpret_cast<void*>(address), &interval, sizeof(interval));
+    } else if (symbol == "kCFTypeArrayCallBacks" ||
+               symbol == "kCFTypeDictionaryKeyCallBacks" ||
+               symbol == "kCFTypeDictionaryValueCallBacks") {
+        address = value.allocate(64, 8);
+    } else if (symbol == "kCFAllocatorDefault" || symbol == "kCFAllocatorNull") {
+        const uint64_t object = value.createOpaque();
+        address = object == 0 ? 0 : pointerSlotLocked(value, object);
+    } else if (symbol == "kCFBooleanFalse" || symbol == "kCFBooleanTrue") {
+        const uint64_t object = value.createBoolean(symbol == "kCFBooleanTrue");
+        address = object == 0 ? 0 : pointerSlotLocked(value, object);
+    } else if (symbol == "NSCurrentLocaleDidChangeNotification" || symbol.starts_with("kCF")) {
+        address = stringDataSymbolLocked(value, symbol);
+    }
+    if (address != 0) value.dataSymbols.emplace(std::string(symbol), address);
+    return address;
 }
 
 bool readConstantString(const exec::AArch64GuestServiceCallFrame& frame,
@@ -129,8 +190,12 @@ uint64_t typeIdFor(const exec::AArch64GuestServiceCallFrame& frame,
     {
         std::lock_guard lock(state().mutex);
         const auto found = state().objects.find(address);
-        if (found != state().objects.end())
-            return found->second.kind == ObjectKind::String ? kStringTypeId : kArrayTypeId;
+        if (found != state().objects.end()) {
+            if (found->second.kind == ObjectKind::String) return kStringTypeId;
+            if (found->second.kind == ObjectKind::Array) return kArrayTypeId;
+            if (found->second.kind == ObjectKind::Boolean) return kBooleanTypeId;
+            return 0;
+        }
     }
     std::string ignored;
     return readConstantString(frame, address, ignored) ? kStringTypeId : 0;
@@ -148,6 +213,17 @@ core::Status bindCall(std::string_view symbolName,
             }
             if (symbol == "CFArrayGetTypeID") {
                 frame.generalPurpose[0] = kArrayTypeId;
+                return core::Status::ok();
+            }
+            if (symbol == "CFBooleanGetTypeID") {
+                frame.generalPurpose[0] = kBooleanTypeId;
+                return core::Status::ok();
+            }
+            if (symbol == "CFBooleanGetValue") {
+                std::lock_guard lock(state().mutex);
+                const auto found = state().objects.find(frame.generalPurpose[0]);
+                frame.generalPurpose[0] = found != state().objects.end() &&
+                    found->second.kind == ObjectKind::Boolean && found->second.booleanValue ? 1 : 0;
                 return core::Status::ok();
             }
             if (symbol == "CFGetTypeID") {
@@ -240,8 +316,11 @@ core::Status resolveWin32CoreFoundationDataSymbol(
         guestAddress = state().currentApplicationSlot;
         return core::Status::ok();
     }
-    handled = false;
-    guestAddress = 0;
+    {
+        std::lock_guard lock(state().mutex);
+        guestAddress = resolveDataSymbolLocked(state(), symbol);
+    }
+    handled = guestAddress != 0;
     return core::Status::ok();
 }
 
@@ -251,6 +330,7 @@ core::Status bindWin32CoreFoundationSymbol(
     const auto symbol = bareSymbol(symbolName);
     const bool supported = symbol == "CFArrayGetCount" ||
         symbol == "CFArrayGetValueAtIndex" || symbol == "CFArrayGetTypeID" ||
+        symbol == "CFBooleanGetTypeID" || symbol == "CFBooleanGetValue" ||
         symbol == "CFGetTypeID" || symbol == "CFLocaleCopyPreferredLanguages";
     const bool supportedTail = symbol == "CFPreferencesCopyAppValue" ||
         symbol == "CFRelease" || symbol == "CFRetain" ||
