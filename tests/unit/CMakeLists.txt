@@ -372,6 +372,15 @@ if(WIN32)
     set_tests_properties(win32_uti_provider_contracts PROPERTIES
         LABELS "runtime;uti;compatibility;provider;unit;host")
 
+    add_executable(mosaic_win32_iokit_provider_test win32_iokit_provider_test.cpp)
+    target_link_libraries(mosaic_win32_iokit_provider_test PRIVATE mosaic::runtime mosaic::exec)
+    target_include_directories(mosaic_win32_iokit_provider_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/runtime/src")
+    mosaic_enable_warnings(mosaic_win32_iokit_provider_test)
+    add_test(NAME win32_iokit_provider_contracts COMMAND mosaic_win32_iokit_provider_test)
+    set_tests_properties(win32_iokit_provider_contracts PROPERTIES
+        LABELS "runtime;iokit;compatibility;provider;unit;host")
+
     add_executable(mosaic_win32_libobjc_provider_test win32_libobjc_provider_test.cpp)
     target_link_libraries(mosaic_win32_libobjc_provider_test PRIVATE
         mosaic::runtime mosaic::appkit mosaic::exec mosaic::objc)

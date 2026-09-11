@@ -43,6 +43,7 @@
 #include "Win32CoreFoundationRuntime.h"
 #include "Win32FoundationRuntime.h"
 #include "Win32UniformTypeIdentifiersProvider.h"
+#include "Win32IOKitProvider.h"
 #endif
 
 namespace mosaic::runtime {
@@ -1053,6 +1054,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 reinterpret_cast<const void*>(utiData.address),
                 utiData.size, translatedMemory);
         }
+        const auto ioKitData = detail::win32IOKitProviderData();
+        if (ioKitData.address != 0 && ioKitData.size != 0) {
+            appendReadWriteHostRegion(reinterpret_cast<void*>(ioKitData.address),
+                                      ioKitData.size, translatedMemory);
+        }
         if (win32SystemProviderState != nullptr) {
             const auto data = detail::win32LibSystemProviderData(win32SystemProviderState);
             appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.stackGuardAddress),
@@ -1076,6 +1082,10 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             if (data.mbCurMaxAddress != 0 && data.mbCurMaxSize != 0) {
                 appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.mbCurMaxAddress),
                                          data.mbCurMaxSize, translatedMemory);
+            }
+            if (data.machTaskSelfAddress != 0 && data.machTaskSelfSize != 0) {
+                appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.machTaskSelfAddress),
+                                         data.machTaskSelfSize, translatedMemory);
             }
             if (data.heapAddress != 0 && data.heapSize != 0) {
                 translatedMemory.push_back({

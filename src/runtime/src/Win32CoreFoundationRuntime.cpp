@@ -303,6 +303,15 @@ core::Status bindCall(std::string_view symbolName,
 }
 
 }  // namespace
+uint64_t win32CoreFoundationCreateString(std::string_view text, bool immortal) {
+    std::lock_guard lock(state().mutex);
+    return state().createString(std::string(text), immortal);
+}
+bool win32CoreFoundationStringValue(
+    const exec::AArch64GuestServiceCallFrame& frame,
+    uint64_t address, std::string& out) {
+    return stringValue(frame, address, out);
+}
 Win32CoreFoundationRuntimeData win32CoreFoundationRuntimeData() noexcept {
     auto& value = state();
     return {reinterpret_cast<uint64_t>(value.arena.data()), value.arena.size()};

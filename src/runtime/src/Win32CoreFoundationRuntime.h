@@ -6,12 +6,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 #include <mosaic/core/Status.h>
 
 namespace mosaic::exec {
 class AArch64HostCallBridge;
+struct AArch64GuestServiceCallFrame;
 }
 
 namespace mosaic::runtime::detail {
@@ -22,6 +24,10 @@ struct Win32CoreFoundationRuntimeData {
 };
 
 Win32CoreFoundationRuntimeData win32CoreFoundationRuntimeData() noexcept;
+uint64_t win32CoreFoundationCreateString(std::string_view text, bool immortal = true);
+bool win32CoreFoundationStringValue(
+    const exec::AArch64GuestServiceCallFrame& frame,
+    uint64_t address, std::string& out);
 core::Status resolveWin32CoreFoundationDataSymbol(
     std::string_view symbolName,
     uint64_t& guestAddress,
