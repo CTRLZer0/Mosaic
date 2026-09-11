@@ -17,6 +17,7 @@ struct ImportedSymbol {
     int32_t libraryOrdinal = 0;
     int64_t addend = 0;
     bool weakImport = false;
+    bool lazyBind = false;
 };
 
 enum class FixupKind {

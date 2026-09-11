@@ -266,10 +266,12 @@ void testLegacyApplication(const std::string& path) {
 
     mosaic::loader::ChainedFixupsInfo fixupInfo;
     bool sawPuts = false;
+    bool sawLazyPuts = false;
     status = mosaic::loader::LegacyDyldFixups().apply(
         path, mapped,
-        [&sawPuts](const auto& imported) {
+        [&sawPuts, &sawLazyPuts](const auto& imported) {
             sawPuts = sawPuts || imported.name == "_puts";
+            sawLazyPuts = sawLazyPuts || (imported.name == "_puts" && imported.lazyBind);
             require(imported.name == "_puts" ||
                         imported.name == "_mosaic_legacy_answer" ||
                         imported.name == "dyld_stub_binder",
@@ -287,6 +289,7 @@ void testLegacyApplication(const std::string& path) {
     require(fixupInfo.bindCount() > 0,
             "legacy test app applies its puts bind");
     require(sawPuts, "legacy lazy-bind stream resolves puts eagerly");
+    require(sawLazyPuts, "legacy resolver is told when an import comes from lazy-bind");
     for (size_t index = 0; index < fixupInfo.fixups.size(); ++index) {
         const auto& fixup = fixupInfo.fixups[index];
         const bool overwrittenLater = std::any_of(

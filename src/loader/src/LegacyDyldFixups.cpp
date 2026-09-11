@@ -317,7 +317,7 @@ struct BindState : LocationState {
 };
 
 core::Status applyBind(MappedImage& image, BindState& state,
-                       const SymbolResolver& resolver, bool weakLookupStream,
+                       const SymbolResolver& resolver, bool lazyStream, bool weakLookupStream,
                        ChainedFixupsInfo& info) {
     if (state.type != kPointerType) {
         return core::Status::error(core::StatusCode::Unsupported,
@@ -339,6 +339,7 @@ core::Status applyBind(MappedImage& image, BindState& state,
     imported.libraryOrdinal = state.libraryOrdinal;
     imported.addend = state.addend;
     imported.weakImport = (state.symbolFlags & kWeakImportFlag) != 0;
+    imported.lazyBind = lazyStream;
     const auto resolved = resolver ? resolver(imported) : std::nullopt;
     if (!resolved.has_value() && weakLookupStream) {
         return advance(state, kPointerSize);
@@ -400,7 +401,7 @@ core::Status applyThreadedChain(MappedImage& image, const BindState& locationSta
             target.segmentIndex = location.segmentIndex;
             target.segmentOffset = location.segmentOffset;
             target.hasSegment = true;
-            status = applyBind(image, target, resolver, false, info);
+            status = applyBind(image, target, resolver, false, false, info);
             if (!status) {
                 return status;
             }
@@ -525,13 +526,13 @@ core::Status decodeBinds(std::span<const uint8_t> stream, MappedImage& image,
                     }
                     threadedOrdinalTable.push_back(state);
                 } else {
-                    if (!(status = applyBind(image, state, resolver, weakLookupStream, info))) {
+                    if (!(status = applyBind(image, state, resolver, lazyStream, weakLookupStream, info))) {
                         return status;
                     }
                 }
                 break;
             case kBindDoAndAddAddress:
-                if (!(status = applyBind(image, state, resolver, weakLookupStream, info))) {
+                if (!(status = applyBind(image, state, resolver, lazyStream, weakLookupStream, info))) {
                     return status;
                 }
                 status = readULEB128(stream, cursor, value);
@@ -540,7 +541,7 @@ core::Status decodeBinds(std::span<const uint8_t> stream, MappedImage& image,
                 }
                 break;
             case kBindDoAndAddAddressScaled:
-                if (!(status = applyBind(image, state, resolver, weakLookupStream, info)) ||
+                if (!(status = applyBind(image, state, resolver, lazyStream, weakLookupStream, info)) ||
                     !(status = advance(state,
                                        static_cast<uint64_t>(immediate) * kPointerSize))) {
                     return status;
@@ -554,7 +555,7 @@ core::Status decodeBinds(std::span<const uint8_t> stream, MappedImage& image,
                     return status;
                 }
                 for (uint64_t index = 0; index < count; ++index) {
-                    if (!(status = applyBind(image, state, resolver, weakLookupStream, info)) ||
+                    if (!(status = applyBind(image, state, resolver, lazyStream, weakLookupStream, info)) ||
                         !(status = advance(state, skip))) {
                         return status;
                     }
