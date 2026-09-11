@@ -21,6 +21,7 @@
 
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
+#include <mosaic/objc/WindowsHostRuntime.h>
 
 #include "Win32LibSystemPrimitives.h"
 #include "Win32ProviderBridge.h"
@@ -619,6 +620,19 @@ core::Status bindWin32LibSystemProviderSymbol(
     }
     if (symbol == "tzname") {
         guestAddress = reinterpret_cast<uint64_t>(state->timezoneData.names.data());
+        return core::Status::ok();
+    }
+    if (symbol == "_NSConcreteGlobalBlock" ||
+        symbol == "_NSConcreteStackBlock" ||
+        symbol == "_NSConcreteMallocBlock" ||
+        symbol == "_NSConcreteAutoBlock" ||
+        symbol == "_NSConcreteFinalizingBlock") {
+        const auto storage = objc::windowsHostBlockClassStorage(symbol);
+        if (!storage.has_value()) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "libobjc2 concrete Block class is unavailable");
+        }
+        guestAddress = *storage;
         return core::Status::ok();
     }
     if (symbol == "_DefaultRuneLocale") {

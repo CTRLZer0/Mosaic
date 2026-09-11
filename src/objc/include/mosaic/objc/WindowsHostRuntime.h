@@ -28,6 +28,8 @@ core::Status addWindowsGuestMethod(void* hostClass, uint64_t selector,
                                    std::string_view typeEncoding, bool& added);
 bool isWindowsHostClass(void* hostClass);
 bool isWindowsHostSubclassOf(void* hostClass, void* superclass);
+core::Status ensureWindowsHostBlockClasses();
+std::optional<uint64_t> windowsHostBlockClassStorage(std::string_view symbolName);
 std::optional<ObjectiveCMethodResolution> resolveWindowsHostMethod(
     uint64_t receiver, uint64_t selector);
 core::Status dispatchWindowsHostRuntimeMessage(

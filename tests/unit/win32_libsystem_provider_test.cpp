@@ -10,6 +10,7 @@
 
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
+#include <mosaic/objc/WindowsHostRuntime.h>
 
 namespace {
 
@@ -125,6 +126,25 @@ int main() {
     const auto providerData = runtime::win32LibSystemProviderData(state);
     require(providerData.heapAddress != 0 && providerData.heapSize >= 64U * 1024U * 1024U,
             "libSystem exposes a mapped translated guest heap");
+
+    for (const std::string_view symbol : {
+             "__NSConcreteGlobalBlock", "__NSConcreteStackBlock",
+             "__NSConcreteMallocBlock", "__NSConcreteAutoBlock",
+             "__NSConcreteFinalizingBlock"}) {
+        handled = false;
+        guestAddress = 0;
+        status = runtime::bindWin32LibSystemProviderSymbol(
+            symbol, bridge, state, guestAddress, handled);
+        std::string_view className = symbol;
+        className.remove_prefix(1);
+        void* blockClass = mosaic::objc::nativeClass(className);
+        require(status && handled && guestAddress != 0 &&
+                    guestAddress == reinterpret_cast<uint64_t>(blockClass),
+                "libSystem concrete Block storage is owned by libobjc2");
+        require(mosaic::objc::isWindowsHostSubclassOf(
+                    blockClass, mosaic::objc::nativeClass("NSObject")),
+                "libobjc2 concrete Block class preserves NSObject ancestry");
+    }
 
     uint64_t strncpyTrampoline = 0;
     handled = false;

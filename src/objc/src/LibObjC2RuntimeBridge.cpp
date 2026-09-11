@@ -8,6 +8,8 @@
 #include "LibObjC2ABI.h"
 #include "RuntimeBridgeInternal.h"
 
+#include <algorithm>
+#include <array>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -463,6 +465,54 @@ bool isWindowsHostSubclassOf(void* hostClass, void* superclass) {
         if (cls == target) return true;
     }
     return false;
+}
+
+core::Status ensureWindowsHostBlockClasses() {
+    runtime::ensureRuntimeInitialized();
+    static std::mutex blockMutex;
+    static bool initialized = false;
+    std::lock_guard blockLock(blockMutex);
+    if (initialized) return core::Status::ok();
+
+    void* nsObject = nullptr;
+    auto status = ensureWindowsHostClass("NSObject", {}, nsObject);
+    if (!status) return status;
+    (void)runtime::objc_create_block_classes_as_subclasses_of(
+        static_cast<runtime::Class>(nsObject));
+
+    constexpr std::array<std::string_view, 5> kBlockClasses{
+        "_NSConcreteGlobalBlock", "_NSConcreteStackBlock",
+        "_NSConcreteMallocBlock", "_NSConcreteAutoBlock",
+        "_NSConcreteFinalizingBlock"};
+    auto& state = bridgeState();
+    std::lock_guard stateLock(state.mutex);
+    for (const auto name : kBlockClasses) {
+        const auto object = runtime::objc_getClass(std::string(name).c_str());
+        if (object == nullptr) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "libobjc2 did not register concrete Block classes");
+        }
+        const auto cls = runtime::classFromObject(object);
+        state.hostClasses.insert(cls);
+        if (const auto meta = runtime::object_getClass(runtime::objectFromClass(cls));
+            meta != nullptr) {
+            state.hostClasses.insert(meta);
+        }
+    }
+    initialized = true;
+    return core::Status::ok();
+}
+
+std::optional<uint64_t> windowsHostBlockClassStorage(std::string_view symbolName) {
+    const auto status = ensureWindowsHostBlockClasses();
+    if (!status) return std::nullopt;
+    constexpr std::array<std::string_view, 5> kBlockClasses{
+        "_NSConcreteGlobalBlock", "_NSConcreteStackBlock",
+        "_NSConcreteMallocBlock", "_NSConcreteAutoBlock",
+        "_NSConcreteFinalizingBlock"};
+    if (std::find(kBlockClasses.begin(), kBlockClasses.end(), symbolName) ==
+        kBlockClasses.end()) return std::nullopt;
+    return reinterpret_cast<uint64_t>(nativeClass(symbolName));
 }
 
 std::optional<ObjectiveCMethodResolution> resolveWindowsHostMethod(

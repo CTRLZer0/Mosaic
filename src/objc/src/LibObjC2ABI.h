@@ -34,6 +34,7 @@ void objc_release(Object object);
 Object objc_retainAutorelease(Object object);
 Object objc_autoreleaseReturnValue(Object object);
 void objc_enumerationMutation(Object object);
+int objc_create_block_classes_as_subclasses_of(Class superclass);
 Class object_getClass(Object object);
 Class class_getSuperclass(Class cls);
 Class class_setSuperclass(Class cls, Class superclass);
