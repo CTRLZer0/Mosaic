@@ -122,6 +122,32 @@ int main() {
     std::memcpy(&orderValue, scratch.data() + 132, sizeof(orderValue));
     require(orderValue < 0, "file2 sorts before file10 with numeric collation");
 
+    const uint64_t lsErrorOut = addressOf(scratch, 2000);
+    std::memset(scratch.data() + 2000, 0xff, sizeof(uint64_t));
+    require(invoke("_LSCopyDefaultApplicationURLForURL", {0, 0, lsErrorOut}) == 0,
+            "LaunchServices reports no Darwin application association");
+    uint64_t lsError = ~uint64_t{0};
+    std::memcpy(&lsError, scratch.data() + 2000, sizeof(lsError));
+    require(lsError == 0, "LaunchServices clears the optional CFError output");
+
+    const uint64_t eventStream = invoke("_FSEventStreamCreate",
+        {0, 0x1111, 0x2222, 0x3333, 0, 0});
+    require(eventStream != 0, "FSEventStreamCreate returns a stable stream handle");
+    require(invoke("_FSEventStreamStart", {eventStream}) == 1,
+            "FSEventStreamStart activates a valid stream");
+    require(invoke("_FSEventStreamGetLatestEventId", {eventStream}) != 0,
+            "FSEvent stream exposes a coherent event id");
+    require(invoke("_FSEventsGetCurrentEventId", {}) != 0,
+            "FSEvents global event id is available");
+    require(invoke("_FSEventStreamStop", {eventStream}) == 0,
+            "FSEventStreamStop succeeds");
+    require(invoke("_FSEventStreamInvalidate", {eventStream}) == 0,
+            "FSEventStreamInvalidate succeeds");
+    require(invoke("_FSEventStreamStart", {eventStream}) == 0,
+            "invalidated FSEvent stream cannot restart");
+    require(invoke("_FSEventStreamRelease", {eventStream}) == 0,
+            "FSEventStreamRelease disposes the stream");
+
     uint64_t unknown = 0;
     bool handled = true;
     auto status = runtime::bindWin32CoreServicesProviderSymbol(

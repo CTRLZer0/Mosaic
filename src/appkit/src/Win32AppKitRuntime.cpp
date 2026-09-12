@@ -14,6 +14,11 @@
 #include <string_view>
 #include <unordered_map>
 
+#include <mosaic/appkit/SemanticWindow.h>
+#include <mosaic/appkit/SemanticView.h>
+#include <mosaic/appkit/SemanticOpenGL.h>
+#include <mosaic/graphics/AngleProvider.h>
+#include <mosaic/graphics/GraphicsBackendC.h>
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/objc/RuntimeBridge.h>
 #include <mosaic/objc/WindowsHostRuntime.h>
@@ -29,6 +34,8 @@ enum class HostClassKind : uint8_t {
     Button,
     Event,
     Alert,
+    OpenGLPixelFormat,
+    OpenGLContext,
 };
 struct HostObject {
     HostClassKind kind;
@@ -37,6 +44,11 @@ struct HostObject {
     uint64_t contentViewObject = 0;
     uint64_t messageTextObject = 0;
     uint64_t informativeTextObject = 0;
+    MosaicAppKitWindowSemanticState windowSemantic{};
+    MosaicAppKitViewSemanticState viewSemantic{};
+    MosaicAppKitOpenGLPixelFormatSemanticState pixelFormatSemantic{};
+    MosaicAppKitOpenGLContextSemanticState openGLContextSemantic{};
+    MOSAICAngleContext* angleContext = nullptr;
 };
 
 struct Win32AppKitState {
@@ -48,7 +60,10 @@ struct Win32AppKitState {
     void* buttonClass = nullptr;
     void* eventClass = nullptr;
     void* alertClass = nullptr;
+    void* openGLPixelFormatClass = nullptr;
+    void* openGLContextClass = nullptr;
     uint64_t applicationObject = 0;
+    int64_t nextWindowNumber = 1;
     std::mutex mutex;
     std::unordered_map<uint64_t, std::unique_ptr<HostObject>> objects;
 };
@@ -57,6 +72,8 @@ Win32AppKitState& state() {
     static auto* value = new Win32AppKitState;
     return *value;
 }
+
+thread_local uint64_t currentOpenGLContext = 0;
 
 std::optional<HostClassKind> classKindForToken(uint64_t token) {
     auto& value = state();
@@ -85,6 +102,12 @@ std::optional<HostClassKind> classKindForToken(uint64_t token) {
     if (matches(value.alertClass)) {
         return HostClassKind::Alert;
     }
+    if (matches(value.openGLPixelFormatClass)) {
+        return HostClassKind::OpenGLPixelFormat;
+    }
+    if (matches(value.openGLContextClass)) {
+        return HostClassKind::OpenGLContext;
+    }
     return std::nullopt;
 }
 
@@ -102,6 +125,42 @@ double vectorDouble(const exec::AArch64GuestServiceCallFrame& frame,
     return value;
 }
 
+void setVectorDouble(exec::AArch64GuestServiceCallFrame& frame,
+                     size_t index, double value) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    frame.vectors[index][0] = bits;
+}
+
+MosaicAppKitSemanticRect vectorRect(
+    const exec::AArch64GuestServiceCallFrame& frame) {
+    return {vectorDouble(frame, 0), vectorDouble(frame, 1),
+            vectorDouble(frame, 2), vectorDouble(frame, 3)};
+}
+
+MosaicAppKitSemanticSize vectorSize(
+    const exec::AArch64GuestServiceCallFrame& frame) {
+    return {vectorDouble(frame, 0), vectorDouble(frame, 1)};
+}
+
+void setVectorRect(exec::AArch64GuestServiceCallFrame& frame,
+                   MosaicAppKitSemanticRect value) {
+    setVectorDouble(frame, 0, value.x);
+    setVectorDouble(frame, 1, value.y);
+    setVectorDouble(frame, 2, value.width);
+    setVectorDouble(frame, 3, value.height);
+}
+
+void setVectorSize(exec::AArch64GuestServiceCallFrame& frame,
+                   MosaicAppKitSemanticSize value) {
+    setVectorDouble(frame, 0, value.width);
+    setVectorDouble(frame, 1, value.height);
+}
+
+WindowRect platformRect(MosaicAppKitSemanticRect value) {
+    return {value.x, value.y, value.width, value.height};
+}
+
 bool readGuestBytes(const exec::AArch64GuestServiceCallFrame& frame,
                     uint64_t address, void* out, size_t size) {
     for (const auto& region : frame.memory) {
@@ -111,6 +170,20 @@ bool readGuestBytes(const exec::AArch64GuestServiceCallFrame& frame,
         const uint64_t offset = address - region.guestBase;
         if (offset > region.size || size > region.size - static_cast<size_t>(offset)) continue;
         std::memcpy(out, region.hostBase + static_cast<size_t>(offset), size);
+        return true;
+    }
+    return false;
+}
+
+bool writeGuestBytes(exec::AArch64GuestServiceCallFrame& frame,
+                     uint64_t address, const void* source, size_t size) {
+    for (const auto& region : frame.memory) {
+        if (region.hostBase == nullptr ||
+            !exec::hasAccess(region.access, exec::GuestMemoryAccess::Write) ||
+            address < region.guestBase) continue;
+        const uint64_t offset = address - region.guestBase;
+        if (offset > region.size || size > region.size - static_cast<size_t>(offset)) continue;
+        std::memcpy(region.hostBase + static_cast<size_t>(offset), source, size);
         return true;
     }
     return false;
@@ -144,6 +217,19 @@ core::Status registerObject(uint64_t objectToken, HostClassKind kind) {
     object->kind = kind;
     auto& value = state();
     std::lock_guard lock(value.mutex);
+    if (kind == HostClassKind::Window) {
+        MosaicAppKitWindowSemanticInit(&object->windowSemantic);
+        MosaicAppKitWindowSemanticSetWindowNumber(
+            &object->windowSemantic, value.nextWindowNumber++);
+    }
+    if (kind == HostClassKind::View || kind == HostClassKind::TextField ||
+        kind == HostClassKind::Button) {
+        MosaicAppKitViewSemanticInit(&object->viewSemantic);
+    }
+    if (kind == HostClassKind::OpenGLPixelFormat)
+        MosaicAppKitOpenGLPixelFormatInit(&object->pixelFormatSemantic);
+    if (kind == HostClassKind::OpenGLContext)
+        MosaicAppKitOpenGLContextInit(&object->openGLContextSemantic, 0, 0);
     value.objects.emplace(objectToken, std::move(object));
     return core::Status::ok();
 }
@@ -168,6 +254,10 @@ core::Status initializeWin32AppKitRuntime(
     if (!status) return status;
     status = ensureClass("NSAlert", "NSObject", value.alertClass);
     if (!status) return status;
+    status = ensureClass("NSOpenGLPixelFormat", "NSObject", value.openGLPixelFormatClass);
+    if (!status) return status;
+    status = ensureClass("NSOpenGLContext", "NSObject", value.openGLContextClass);
+    if (!status) return status;
 
     void* application = objc::createWindowsHostObject(value.applicationClass);
     value.applicationObject = reinterpret_cast<uint64_t>(application);
@@ -187,6 +277,10 @@ core::Status initializeWin32AppKitRuntime(
                     reinterpret_cast<uint64_t>(value.eventClass));
     symbols.emplace("_OBJC_CLASS_$_NSAlert",
                     reinterpret_cast<uint64_t>(value.alertClass));
+    symbols.emplace("_OBJC_CLASS_$_NSOpenGLPixelFormat",
+                    reinterpret_cast<uint64_t>(value.openGLPixelFormatClass));
+    symbols.emplace("_OBJC_CLASS_$_NSOpenGLContext",
+                    reinterpret_cast<uint64_t>(value.openGLContextClass));
     return core::Status::ok();
 }
 
@@ -262,6 +356,31 @@ core::Status dispatchWin32AppKitMessage(
             handled = true;
             return core::Status::ok();
         }
+        if (*kind == HostClassKind::OpenGLContext && selector == "currentContext") {
+            frame.generalPurpose[0] = currentOpenGLContext;
+            handled = true;
+            return core::Status::ok();
+        }
+        if (*kind == HostClassKind::OpenGLContext && selector == "clearCurrentContext") {
+            (void)MOSAICAngleClearCurrent(MOSAICGraphicsAPIOpenGL);
+            currentOpenGLContext = 0;
+            handled = true;
+            return core::Status::ok();
+        }
+        if (*kind == HostClassKind::Window &&
+            selector == "standardWindowButton:forStyleMask:") {
+            uint64_t button = 0;
+            if (!allocateWin32AppKitObject(
+                    reinterpret_cast<uint64_t>(state().buttonClass), button))
+                return core::Status::error(core::StatusCode::InternalError,
+                                           "could not allocate standard NSWindow button");
+            auto* hostButton = objectForToken(button);
+            hostButton->platformView = presenter.createButton(nullptr, reinterpret_cast<void*>(button));
+            presenter.setViewFrame(hostButton->platformView, {0.0, 0.0, 14.0, 14.0});
+            frame.generalPurpose[0] = button;
+            handled = true;
+            return core::Status::ok();
+        }
         return core::Status::ok();
     }
 
@@ -270,6 +389,161 @@ core::Status dispatchWin32AppKitMessage(
     handled = true;
     if (selector == "init") {
         frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (object->kind == HostClassKind::OpenGLPixelFormat) {
+        auto& semantic = object->pixelFormatSemantic;
+        if (selector == "initWithAttributes:") {
+            const uint64_t base = frame.generalPurpose[2];
+            for (uint32_t index = 0; base != 0 && index < 256;) {
+                uint32_t attribute = 0;
+                if (!readGuestBytes(frame, base + index * sizeof(uint32_t),
+                                    &attribute, sizeof(attribute))) break;
+                ++index;
+                if (attribute == 0) break;
+                int32_t value = 1;
+                if (MosaicAppKitOpenGLPixelAttributeConsumesValue(attribute)) {
+                    if (index >= 256 ||
+                        !readGuestBytes(frame, base + index * sizeof(uint32_t),
+                                        &value, sizeof(value))) break;
+                    ++index;
+                }
+                MosaicAppKitOpenGLPixelFormatSet(&semantic, attribute, value);
+            }
+            frame.generalPurpose[0] = receiver;
+            return core::Status::ok();
+        }
+        if (selector == "getValues:forAttribute:forVirtualScreen:") {
+            const auto attribute = static_cast<uint32_t>(frame.generalPurpose[3]);
+            const auto screen = static_cast<int32_t>(frame.generalPurpose[4]);
+            const int32_t value = MosaicAppKitOpenGLPixelFormatGet(&semantic, attribute, screen);
+            if (!writeGuestBytes(frame, frame.generalPurpose[2], &value, sizeof(value))) {
+                return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "NSOpenGLPixelFormat output is not writable guest memory");
+            }
+            return core::Status::ok();
+        }
+        if (selector == "numberOfVirtualScreens") {
+            frame.generalPurpose[0] = 1;
+            return core::Status::ok();
+        }
+        if (selector == "CGLPixelFormatObj") {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        handled = false;
+        return core::Status::ok();
+    }
+    if (object->kind == HostClassKind::OpenGLContext) {
+        auto& semantic = object->openGLContextSemantic;
+        if (selector == "initWithFormat:shareContext:") {
+            uint64_t pixelFormat = frame.generalPurpose[2];
+            const uint64_t shareContext = frame.generalPurpose[3];
+            if (pixelFormat == 0) {
+                if (!allocateWin32AppKitObject(
+                        reinterpret_cast<uint64_t>(state().openGLPixelFormatClass), pixelFormat))
+                    return core::Status::error(core::StatusCode::InternalError,
+                                               "could not allocate default NSOpenGLPixelFormat");
+            }
+            MosaicAppKitOpenGLContextInit(&semantic, pixelFormat, shareContext);
+            MOSAICAngleContext* sharedBackend = nullptr;
+            if (auto* shared = objectForToken(shareContext); shared != nullptr &&
+                shared->kind == HostClassKind::OpenGLContext)
+                sharedBackend = shared->angleContext;
+            if (MOSAICAngleProviderIsReady())
+                object->angleContext = MOSAICAngleContextCreate(
+                    MOSAICGraphicsAPIOpenGL, sharedBackend, 64, 64);
+            frame.generalPurpose[0] = receiver;
+            return core::Status::ok();
+        }
+        if (selector == "pixelFormat") {
+            frame.generalPurpose[0] = semantic.pixelFormat;
+            return core::Status::ok();
+        }
+        if (selector == "shareContext") {
+            frame.generalPurpose[0] = semantic.shareContext;
+            return core::Status::ok();
+        }
+        if (selector == "setView:") {
+            MosaicAppKitOpenGLContextSetView(&semantic, frame.generalPurpose[2]);
+            if (object->angleContext != nullptr) {
+                if (auto* view = objectForToken(semantic.view); view != nullptr) {
+                    const auto bounds = MosaicAppKitViewSemanticBounds(&view->viewSemantic);
+                    const uint32_t width = bounds.width > 1.0 ? static_cast<uint32_t>(bounds.width) : 1u;
+                    const uint32_t height = bounds.height > 1.0 ? static_cast<uint32_t>(bounds.height) : 1u;
+                    (void)MOSAICAngleContextResize(object->angleContext, width, height);
+                }
+            }
+            return core::Status::ok();
+        }
+        if (selector == "view") {
+            frame.generalPurpose[0] = semantic.view;
+            return core::Status::ok();
+        }
+        if (selector == "makeCurrentContext") {
+            const bool current = object->angleContext != nullptr &&
+                MOSAICAngleContextMakeCurrent(object->angleContext) != 0;
+            currentOpenGLContext = current ? receiver : 0;
+            return core::Status::ok();
+        }
+        if (selector == "update") {
+            if (object->angleContext != nullptr) {
+                if (auto* view = objectForToken(semantic.view); view != nullptr) {
+                    const auto bounds = MosaicAppKitViewSemanticBounds(&view->viewSemantic);
+                    const uint32_t width = bounds.width > 1.0 ? static_cast<uint32_t>(bounds.width) : 1u;
+                    const uint32_t height = bounds.height > 1.0 ? static_cast<uint32_t>(bounds.height) : 1u;
+                    (void)MOSAICAngleContextResize(object->angleContext, width, height);
+                }
+            }
+            return core::Status::ok();
+        }
+        if (selector == "flushBuffer") {
+            using FlushFunction = void (*)();
+            if (auto* symbol = MOSAICAngleResolveGLSymbol("glFlush"); symbol != nullptr)
+                reinterpret_cast<FlushFunction>(symbol)();
+            return core::Status::ok();
+        }
+        if (selector == "setValues:forParameter:") {
+            int32_t value = 0;
+            if (!readGuestBytes(frame, frame.generalPurpose[2], &value, sizeof(value)))
+                return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "NSOpenGLContext parameter input is not readable guest memory");
+            (void)MosaicAppKitOpenGLContextSetParameter(
+                &semantic, static_cast<int64_t>(frame.generalPurpose[3]), value);
+            return core::Status::ok();
+        }
+        if (selector == "getValues:forParameter:") {
+            int32_t value = 0;
+            if (MosaicAppKitOpenGLContextGetParameter(
+                    &semantic, static_cast<int64_t>(frame.generalPurpose[3]), &value) &&
+                !writeGuestBytes(frame, frame.generalPurpose[2], &value, sizeof(value)))
+                return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "NSOpenGLContext parameter output is not writable guest memory");
+            return core::Status::ok();
+        }
+        if (selector == "currentVirtualScreen") {
+            frame.generalPurpose[0] = static_cast<uint64_t>(semantic.virtualScreen);
+            return core::Status::ok();
+        }
+        if (selector == "setCurrentVirtualScreen:") {
+            (void)MosaicAppKitOpenGLContextSetVirtualScreen(
+                &semantic, static_cast<int32_t>(frame.generalPurpose[2]));
+            return core::Status::ok();
+        }
+        if (selector == "clearDrawable") {
+            MosaicAppKitOpenGLContextSetView(&semantic, 0);
+            return core::Status::ok();
+        }
+        if (selector == "CGLContextObj") {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        if (selector == "setFullScreen") return core::Status::ok();
+        if (selector == "isCurrentContext") {
+            frame.generalPurpose[0] = currentOpenGLContext == receiver;
+            return core::Status::ok();
+        }
+        handled = false;
         return core::Status::ok();
     }
     if (object->kind == HostClassKind::Alert) {
@@ -298,35 +572,117 @@ core::Status dispatchWin32AppKitMessage(
     if (object->kind == HostClassKind::View ||
         object->kind == HostClassKind::TextField ||
         object->kind == HostClassKind::Button) {
+        auto& semantic = object->viewSemantic;
         if (selector == "initWithFrame:") {
-            const WindowRect rect{vectorDouble(frame, 0), vectorDouble(frame, 1),
-                                  vectorDouble(frame, 2), vectorDouble(frame, 3)};
+            const auto rect = vectorRect(frame);
+            MosaicAppKitViewSemanticSetFrame(&semantic, rect);
+            const WindowRect hostRect = platformRect(rect);
             if (object->kind == HostClassKind::TextField)
                 object->platformView = presenter.createLabel(nullptr);
             else if (object->kind == HostClassKind::Button)
                 object->platformView = presenter.createButton(nullptr, reinterpret_cast<void*>(receiver));
             else
-                object->platformView = presenter.createView(rect);
-            presenter.setViewFrame(object->platformView, rect);
+                object->platformView = presenter.createView(hostRect);
+            presenter.setViewFrame(object->platformView, hostRect);
             frame.generalPurpose[0] = receiver;
             return core::Status::ok();
         }
-        if (selector == "setFrame:") {
-            presenter.setViewFrame(object->platformView,
-                {vectorDouble(frame, 0), vectorDouble(frame, 1),
-                 vectorDouble(frame, 2), vectorDouble(frame, 3)});
+        if (selector == "frame") {
+            setVectorRect(frame, MosaicAppKitViewSemanticFrame(&semantic));
             return core::Status::ok();
         }
-        if (selector == "addSubview:") {
-            if (auto* child = objectForToken(frame.generalPurpose[2]); child != nullptr)
+        if (selector == "setFrame:") {
+            const auto rect = vectorRect(frame);
+            MosaicAppKitViewSemanticSetFrame(&semantic, rect);
+            presenter.setViewFrame(object->platformView, platformRect(rect));
+            return core::Status::ok();
+        }
+        if (selector == "setFrameOrigin:") {
+            MosaicAppKitViewSemanticSetFrameOrigin(&semantic, vectorDouble(frame, 0), vectorDouble(frame, 1));
+            presenter.setViewFrame(object->platformView, platformRect(MosaicAppKitViewSemanticFrame(&semantic)));
+            return core::Status::ok();
+        }
+        if (selector == "setFrameSize:") {
+            MosaicAppKitViewSemanticSetFrameSize(&semantic, vectorDouble(frame, 0), vectorDouble(frame, 1));
+            presenter.setViewFrame(object->platformView, platformRect(MosaicAppKitViewSemanticFrame(&semantic)));
+            return core::Status::ok();
+        }
+        if (selector == "bounds" || selector == "visibleRect") {
+            setVectorRect(frame, MosaicAppKitViewSemanticBounds(&semantic));
+            return core::Status::ok();
+        }
+        if (selector == "setBounds:") {
+            MosaicAppKitViewSemanticSetBounds(&semantic, vectorRect(frame));
+            return core::Status::ok();
+        }
+        if (selector == "convertRectToBacking:" || selector == "convertRectFromBacking:" ||
+            selector == "convertRect:toView:" || selector == "convertRect:fromView:") {
+            return core::Status::ok();
+        }
+        if (selector == "convertSizeToBacking:" || selector == "convertSizeFromBacking:") {
+            return core::Status::ok();
+        }
+        if (selector == "addSubview:" || selector == "addSubview:positioned:relativeTo:") {
+            if (auto* child = objectForToken(frame.generalPurpose[2]); child != nullptr) {
+                MosaicAppKitViewSemanticSetSuperview(&child->viewSemantic, receiver);
+                MosaicAppKitViewSemanticSetWindow(&child->viewSemantic,
+                                                   MosaicAppKitViewSemanticWindow(&semantic));
                 presenter.addSubview(object->platformView, child->platformView);
+            }
+            return core::Status::ok();
+        }
+        if (selector == "superview") {
+            frame.generalPurpose[0] = MosaicAppKitViewSemanticSuperview(&semantic);
+            return core::Status::ok();
+        }
+        if (selector == "window") {
+            frame.generalPurpose[0] = MosaicAppKitViewSemanticWindow(&semantic);
+            return core::Status::ok();
+        }
+        if (selector == "isHidden") {
+            frame.generalPurpose[0] = MosaicAppKitViewSemanticIsHidden(&semantic);
+            return core::Status::ok();
+        }
+        if (selector == "setHidden:") {
+            MosaicAppKitViewSemanticSetHidden(&semantic, frame.generalPurpose[2] != 0);
+            return core::Status::ok();
+        }
+        if (selector == "wantsLayer") {
+            frame.generalPurpose[0] = MosaicAppKitViewSemanticWantsLayer(&semantic);
+            return core::Status::ok();
+        }
+        if (selector == "setWantsLayer:") {
+            MosaicAppKitViewSemanticSetWantsLayer(&semantic, frame.generalPurpose[2] != 0);
+            return core::Status::ok();
+        }
+        if (selector == "layer") {
+            frame.generalPurpose[0] = MosaicAppKitViewSemanticLayer(&semantic);
+            return core::Status::ok();
+        }
+        if (selector == "setLayer:") {
+            MosaicAppKitViewSemanticSetLayer(&semantic, frame.generalPurpose[2]);
+            return core::Status::ok();
+        }
+        if (selector == "wantsBestResolutionOpenGLSurface") {
+            frame.generalPurpose[0] = MosaicAppKitViewSemanticBestResolutionOpenGL(&semantic);
+            return core::Status::ok();
+        }
+        if (selector == "setWantsBestResolutionOpenGLSurface:") {
+            MosaicAppKitViewSemanticSetBestResolutionOpenGL(&semantic, frame.generalPurpose[2] != 0);
+            return core::Status::ok();
+        }
+        if (selector == "isFlipped") {
+            frame.generalPurpose[0] = 1;
+            return core::Status::ok();
+        }
+        if (selector == "setNeedsDisplay:" || selector == "setNeedsDisplayInRect:" ||
+            selector == "displayIfNeeded" || selector == "addTrackingArea:" ||
+            selector == "removeTrackingArea:") {
             return core::Status::ok();
         }
         if (object->kind == HostClassKind::TextField && selector == "setStringValue:") {
             const auto text = guestConstantString(frame, frame.generalPurpose[2]);
-            if (!text.has_value()) return core::Status::error(core::StatusCode::InvalidFormat,
-                                                               "NSTextField string is not a readable constant NSString");
-            presenter.setLabelTextUTF8(object->platformView, *text);
+            if (text.has_value()) presenter.setLabelTextUTF8(object->platformView, *text);
             return core::Status::ok();
         }
         if (object->kind == HostClassKind::TextField && selector == "setAlignment:") {
@@ -335,9 +691,7 @@ core::Status dispatchWin32AppKitMessage(
         }
         if (object->kind == HostClassKind::Button && selector == "setTitle:") {
             const auto text = guestConstantString(frame, frame.generalPurpose[2]);
-            if (!text.has_value()) return core::Status::error(core::StatusCode::InvalidFormat,
-                                                               "NSButton title is not a readable constant NSString");
-            presenter.setTitleUTF8(object->platformView, *text);
+            if (text.has_value()) presenter.setTitleUTF8(object->platformView, *text);
             return core::Status::ok();
         }
         handled = false;
@@ -348,11 +702,14 @@ core::Status dispatchWin32AppKitMessage(
         return core::Status::ok();
     }
 
-    if (selector == "initWithContentRect:styleMask:backing:defer:") {
-
-        const WindowRect rect{vectorDouble(frame, 0), vectorDouble(frame, 1),
-                              vectorDouble(frame, 2), vectorDouble(frame, 3)};
-        object->platformWindow = presenter.createWindow(rect);
+    auto& semantic = object->windowSemantic;
+    if (selector == "initWithContentRect:styleMask:backing:defer:" ||
+        selector == "initWithContentRect:styleMask:backing:defer:screen:" ||
+        selector == "initWithContentRect:styleMask:backing:defer:screen:platformWindow:") {
+        const auto rect = vectorRect(frame);
+        MosaicAppKitWindowSemanticSetContentRect(&semantic, rect);
+        MosaicAppKitWindowSemanticSetStyleMask(&semantic, frame.generalPurpose[2]);
+        object->platformWindow = presenter.createWindow(platformRect(rect));
         if (object->platformWindow == nullptr) {
             return core::Status::error(core::StatusCode::InternalError,
                                        "Win32 could not create NSWindow host surface");
@@ -360,11 +717,8 @@ core::Status dispatchWin32AppKitMessage(
         frame.generalPurpose[0] = receiver;
         return core::Status::ok();
     }
-    if (selector == "center") {
-        return core::Status::ok();
-    }
-    if (selector == "makeKeyAndOrderFront:") {
-        presenter.present(object->platformWindow);
+    if (selector == "center" || selector == "orderBack:" ||
+        selector == "performWindowDragWithEvent:" || selector == "sendEvent:") {
         return core::Status::ok();
     }
     if (selector == "contentView") {
@@ -375,15 +729,354 @@ core::Status dispatchWin32AppKitMessage(
             if (!status) return status;
             auto* content = objectForToken(object->contentViewObject);
             content->platformView = presenter.windowContentView(object->platformWindow);
+            MosaicAppKitViewSemanticSetWindow(&content->viewSemantic, receiver);
+            MosaicAppKitViewSemanticSetFrame(&content->viewSemantic,
+                MosaicAppKitWindowSemanticContentRect(&object->windowSemantic));
         }
         frame.generalPurpose[0] = object->contentViewObject;
         return core::Status::ok();
     }
+    if (selector == "setContentView:") {
+        object->contentViewObject = frame.generalPurpose[2];
+        if (auto* content = objectForToken(object->contentViewObject); content != nullptr) {
+            if (content->platformView == nullptr)
+                content->platformView = presenter.windowContentView(object->platformWindow);
+            MosaicAppKitViewSemanticSetWindow(&content->viewSemantic, receiver);
+            MosaicAppKitViewSemanticSetFrame(&content->viewSemantic,
+                MosaicAppKitWindowSemanticContentRect(&semantic));
+        }
+        return core::Status::ok();
+    }
     if (selector == "setTitle:") {
         const auto title = guestConstantString(frame, frame.generalPurpose[2]);
-        if (!title.has_value()) return core::Status::error(core::StatusCode::InvalidFormat,
-                                                           "NSWindow title is not a readable constant NSString");
-        presenter.setTitleUTF8(object->platformWindow, *title);
+        if (title.has_value()) presenter.setTitleUTF8(object->platformWindow, *title);
+        return core::Status::ok();
+    }
+    if (selector == "contentRect") {
+        setVectorRect(frame, MosaicAppKitWindowSemanticContentRect(&semantic));
+        return core::Status::ok();
+    }
+    if (selector == "frame") {
+        setVectorRect(frame, MosaicAppKitWindowSemanticFrame(&semantic));
+        return core::Status::ok();
+    }
+    if (selector == "setFrame:" || selector == "setFrame:display:" ||
+        selector == "setFrame:display:animate:") {
+        const auto rect = vectorRect(frame);
+        MosaicAppKitWindowSemanticSetFrame(&semantic, rect);
+        presenter.setWindowFrame(object->platformWindow, platformRect(rect));
+        return core::Status::ok();
+    }
+    if (selector == "backingScaleFactor") {
+        setVectorDouble(frame, 0, 1.0);
+        return core::Status::ok();
+    }
+    if (selector == "contentRectForFrameRect:" ||
+        selector == "frameRectForContentRect:" ||
+        selector == "frameRectForContentRect:styleMask:" ||
+        selector == "convertRectToBacking:" ||
+        selector == "convertRectToScreen:" ||
+        selector == "convertRectFromScreen:") {
+        return core::Status::ok();
+    }
+    if (selector == "makeKeyAndOrderFront:" || selector == "makeKeyWindow" ||
+        selector == "orderFrontRegardless" || selector == "orderFront:") {
+        MosaicAppKitWindowSemanticOrderFront(&semantic);
+        presenter.present(object->platformWindow);
+        return core::Status::ok();
+    }
+    if (selector == "orderOut:" || selector == "close" || selector == "performClose:") {
+        MosaicAppKitWindowSemanticOrderOut(&semantic);
+        presenter.hide(object->platformWindow);
+        return core::Status::ok();
+    }
+    if (selector == "isVisible") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticIsVisible(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "isKeyWindow") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticIsKeyWindow(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "isMainWindow") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticIsMainWindow(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "releasedWhenClosed") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticReleasedWhenClosed(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "setReleasedWhenClosed:") {
+        MosaicAppKitWindowSemanticSetReleasedWhenClosed(&semantic, frame.generalPurpose[2] != 0);
+        return core::Status::ok();
+    }
+    if (selector == "styleMask") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticStyleMask(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "setStyleMask:") {
+        MosaicAppKitWindowSemanticSetStyleMask(&semantic, frame.generalPurpose[2]);
+        return core::Status::ok();
+    }
+    if (selector == "collectionBehavior") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticCollectionBehavior(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "setCollectionBehavior:") {
+        MosaicAppKitWindowSemanticSetCollectionBehavior(&semantic, frame.generalPurpose[2]);
+        return core::Status::ok();
+    }
+    if (selector == "level") {
+        frame.generalPurpose[0] = static_cast<uint64_t>(MosaicAppKitWindowSemanticLevel(&semantic));
+        return core::Status::ok();
+    }
+    if (selector == "setLevel:") {
+        MosaicAppKitWindowSemanticSetLevel(&semantic, static_cast<int64_t>(frame.generalPurpose[2]));
+        return core::Status::ok();
+    }
+    if (selector == "hasShadow") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticHasShadow(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "setHasShadow:") {
+        MosaicAppKitWindowSemanticSetHasShadow(&semantic, frame.generalPurpose[2] != 0);
+        return core::Status::ok();
+    }
+    if (selector == "ignoresMouseEvents") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticIgnoresMouseEvents(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "setIgnoresMouseEvents:") {
+        MosaicAppKitWindowSemanticSetIgnoresMouseEvents(&semantic, frame.generalPurpose[2] != 0);
+        return core::Status::ok();
+    }
+    if (selector == "contentMinSize") {
+        setVectorSize(frame, MosaicAppKitWindowSemanticContentMinSize(&semantic));
+        return core::Status::ok();
+    }
+    if (selector == "setContentMinSize:") {
+        MosaicAppKitWindowSemanticSetContentMinSize(&semantic, vectorSize(frame));
+        return core::Status::ok();
+    }
+    if (selector == "contentMaxSize") {
+        setVectorSize(frame, MosaicAppKitWindowSemanticContentMaxSize(&semantic));
+        return core::Status::ok();
+    }
+    if (selector == "setContentMaxSize:") {
+        MosaicAppKitWindowSemanticSetContentMaxSize(&semantic, vectorSize(frame));
+        return core::Status::ok();
+    }
+    if (selector == "resizeIncrements") {
+        setVectorSize(frame, MosaicAppKitWindowSemanticResizeIncrements(&semantic));
+        return core::Status::ok();
+    }
+    if (selector == "setResizeIncrements:") {
+        MosaicAppKitWindowSemanticSetResizeIncrements(&semantic, vectorSize(frame));
+        return core::Status::ok();
+    }
+    if (selector == "alphaValue") {
+        setVectorDouble(frame, 0, MosaicAppKitWindowSemanticAlphaValue(&semantic));
+        return core::Status::ok();
+    }
+    if (selector == "setAlphaValue:") {
+        MosaicAppKitWindowSemanticSetAlphaValue(&semantic, vectorDouble(frame, 0));
+        return core::Status::ok();
+    }
+    if (selector == "titlebarAppearsTransparent") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticTitlebarAppearsTransparent(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "setTitlebarAppearsTransparent:") {
+        MosaicAppKitWindowSemanticSetTitlebarAppearsTransparent(&semantic, frame.generalPurpose[2] != 0);
+        return core::Status::ok();
+    }
+    if (selector == "representedFilename") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticRepresentedFilename(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "setRepresentedFilename:" || selector == "setTitleWithRepresentedFilename:") {
+        MosaicAppKitWindowSemanticSetRepresentedFilename(&semantic, frame.generalPurpose[2]);
+        return core::Status::ok();
+    }
+    if (selector == "setContentBorderThickness:forEdge:") {
+        MosaicAppKitWindowSemanticSetBorderThickness(&semantic, frame.generalPurpose[2],
+                                                      vectorDouble(frame, 0));
+        return core::Status::ok();
+    }
+    if (selector == "contentBorderThicknessForEdge:") {
+        setVectorDouble(frame, 0, MosaicAppKitWindowSemanticBorderThickness(
+                                      &semantic, frame.generalPurpose[2]));
+        return core::Status::ok();
+    }
+    if (selector == "setAutorecalculatesContentBorderThickness:forEdge:") {
+        MosaicAppKitWindowSemanticSetBorderAutorecalculates(
+            &semantic, frame.generalPurpose[3], frame.generalPurpose[2] != 0);
+        return core::Status::ok();
+    }
+    if (selector == "autorecalculatesContentBorderThicknessForEdge:") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticBorderAutorecalculates(
+            &semantic, frame.generalPurpose[2]);
+        return core::Status::ok();
+    }
+    if (selector == "isOpaque" || selector == "canBecomeKeyWindow" ||
+        selector == "canBecomeMainWindow") {
+        frame.generalPurpose[0] = 1;
+        return core::Status::ok();
+    }
+    if (selector == "backgroundColor") {
+        frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }
+    if (selector == "firstResponder") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticFirstResponder(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "setFirstResponder:" || selector == "makeFirstResponder:") {
+        MosaicAppKitWindowSemanticSetFirstResponder(&semantic, frame.generalPurpose[2]);
+        if (selector == "makeFirstResponder:") frame.generalPurpose[0] = 1;
+        return core::Status::ok();
+    }
+    if (selector == "windowNumber") {
+        frame.generalPurpose[0] = static_cast<uint64_t>(MosaicAppKitWindowSemanticWindowNumber(&semantic));
+        return core::Status::ok();
+    }
+    if (selector == "delegate") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticDelegate(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "setDelegate:") {
+        MosaicAppKitWindowSemanticSetDelegate(&semantic, frame.generalPurpose[2]);
+        return core::Status::ok();
+    }
+    if (selector == "acceptsMouseMovedEvents") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticAcceptsMouseMovedEvents(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "setAcceptsMouseMovedEvents:") {
+        MosaicAppKitWindowSemanticSetAcceptsMouseMovedEvents(&semantic, frame.generalPurpose[2] != 0);
+        return core::Status::ok();
+    }
+    if (selector == "hidesOnDeactivate") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticHidesOnDeactivate(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "setHidesOnDeactivate:") {
+        MosaicAppKitWindowSemanticSetHidesOnDeactivate(&semantic, frame.generalPurpose[2] != 0);
+        return core::Status::ok();
+    }
+    if (selector == "mouseLocationOutsideOfEventStream") {
+        setVectorDouble(frame, 0, 0.0);
+        setVectorDouble(frame, 1, 0.0);
+        return core::Status::ok();
+    }
+    if (selector == "isMiniaturized") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticIsMiniaturized(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "miniaturize:") {
+        MosaicAppKitWindowSemanticSetMiniaturized(&semantic, 1);
+        presenter.minimize(object->platformWindow);
+        return core::Status::ok();
+    }
+    if (selector == "deminiaturize:") {
+        MosaicAppKitWindowSemanticSetMiniaturized(&semantic, 0);
+        MosaicAppKitWindowSemanticOrderFront(&semantic);
+        presenter.restore(object->platformWindow);
+        presenter.present(object->platformWindow);
+        return core::Status::ok();
+    }
+    if (selector == "isZoomed") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticIsZoomed(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "zoom:") {
+        MosaicAppKitWindowSemanticToggleZoom(&semantic);
+        presenter.setZoomed(object->platformWindow,
+                            MosaicAppKitWindowSemanticIsZoomed(&semantic) != 0);
+        return core::Status::ok();
+    }
+    if (selector == "toggleFullScreen:") {
+        const bool entering = MosaicAppKitWindowSemanticToggleFullScreen(&semantic) != 0;
+        presenter.setFullScreen(object->platformWindow, entering);
+        return core::Status::ok();
+    }
+    if (selector == "sheetParent") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticSheetParent(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "attachedSheet") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticAttachedSheet(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "isSheet") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticSheetParent(&semantic) != 0;
+        return core::Status::ok();
+    }
+    if (selector == "beginSheet:completionHandler:" ||
+        selector == "beginCriticalSheet:completionHandler:") {
+        const uint64_t sheetToken = frame.generalPurpose[2];
+        if (auto* sheet = objectForToken(sheetToken); sheet != nullptr &&
+            sheet->kind == HostClassKind::Window) {
+            MosaicAppKitWindowSemanticAttachSheet(&semantic, sheetToken);
+            MosaicAppKitWindowSemanticSetSheetParent(&sheet->windowSemantic, receiver);
+            MosaicAppKitWindowSemanticOrderFront(&sheet->windowSemantic);
+            presenter.present(sheet->platformWindow);
+        }
+        return core::Status::ok();
+    }
+    if (selector == "endSheet:") {
+        const uint64_t sheetToken = frame.generalPurpose[2];
+        if (MosaicAppKitWindowSemanticAttachedSheet(&semantic) == sheetToken) {
+            if (auto* sheet = objectForToken(sheetToken); sheet != nullptr) {
+                presenter.hide(sheet->platformWindow);
+                MosaicAppKitWindowSemanticOrderOut(&sheet->windowSemantic);
+                MosaicAppKitWindowSemanticDetachSheet(&semantic, &sheet->windowSemantic);
+            }
+        }
+        return core::Status::ok();
+    }
+    if (selector == "parentWindow") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticParentWindow(&semantic);
+        return core::Status::ok();
+    }
+    if (selector == "addChildWindow:ordered:") {
+        if (auto* child = objectForToken(frame.generalPurpose[2]); child != nullptr &&
+            child->kind == HostClassKind::Window)
+            MosaicAppKitWindowSemanticSetParentWindow(&child->windowSemantic, receiver);
+        return core::Status::ok();
+    }
+    if (selector == "removeChildWindow:") {
+        if (auto* child = objectForToken(frame.generalPurpose[2]); child != nullptr &&
+            child->kind == HostClassKind::Window &&
+            MosaicAppKitWindowSemanticParentWindow(&child->windowSemantic) == receiver)
+            MosaicAppKitWindowSemanticSetParentWindow(&child->windowSemantic, 0);
+        return core::Status::ok();
+    }
+    if (selector == "childWindows") {
+        frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }
+    if (selector == "occlusionState") {
+        frame.generalPurpose[0] = MosaicAppKitWindowSemanticIsVisible(&semantic) ? (1ULL << 1) : 0;
+        return core::Status::ok();
+    }
+    if (selector == "worksWhenModal") {
+        frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }
+    if (selector == "screen") {
+        frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }
+    if (selector == "standardWindowButton:") {
+        uint64_t button = 0;
+        if (!allocateWin32AppKitObject(reinterpret_cast<uint64_t>(state().buttonClass), button))
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "could not allocate standard NSWindow button");
+        auto* hostButton = objectForToken(button);
+        hostButton->platformView = presenter.createButton(nullptr, reinterpret_cast<void*>(button));
+        presenter.setViewFrame(hostButton->platformView, {0.0, 0.0, 14.0, 14.0});
+        frame.generalPurpose[0] = button;
         return core::Status::ok();
     }
     handled = false;

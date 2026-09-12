@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Win32LibSystemProvider.h"
 
+#include <bit>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -127,6 +129,46 @@ int main() {
     require(providerData.heapAddress != 0 && providerData.heapSize >= 64U * 1024U * 1024U,
             "libSystem exposes a mapped translated guest heap");
 
+
+    uint64_t exp2Trampoline = 0;
+    handled = false;
+    status = runtime::bindWin32LibSystemProviderSymbol(
+        "_exp2", bridge, state, exp2Trampoline, handled);
+    require(status && handled && exp2Trampoline != 0,
+            "exp2 binds through the typed Darwin math facade");
+    exec::AArch64GuestCall exp2Call;
+    exp2Call.entryPoint = exp2Trampoline;
+    exp2Call.vectorArguments[0][0] = std::bit_cast<uint64_t>(3.0);
+    exp2Call.vectorArgumentCount = 1;
+    exp2Call.serviceDispatcher = &bridge;
+    lifetimeMemory[0] = bridge.memoryRegion();
+    exec::AArch64GuestCallResult exp2Result;
+    auto exp2Status = lifetimeExecutor->invoke(
+        exp2Call, lifetimeMemory, exp2Result);
+    const double exp2Value = std::bit_cast<double>(exp2Result.v0[0]);
+    require(exp2Status && std::abs(exp2Value - 8.0) < 1e-12,
+            "exp2 preserves the Darwin ARM64 FP argument/result ABI");
+
+    uint64_t hypotTrampoline = 0;
+    handled = false;
+    status = runtime::bindWin32LibSystemProviderSymbol(
+        "_hypot", bridge, state, hypotTrampoline, handled);
+    require(status && handled && hypotTrampoline != 0,
+            "hypot binds through the typed Darwin math facade");
+    exec::AArch64GuestCall hypotCall;
+    hypotCall.entryPoint = hypotTrampoline;
+    hypotCall.vectorArguments[0][0] = std::bit_cast<uint64_t>(3.0);
+    hypotCall.vectorArguments[1][0] = std::bit_cast<uint64_t>(4.0);
+    hypotCall.vectorArgumentCount = 2;
+    hypotCall.serviceDispatcher = &bridge;
+    lifetimeMemory[0] = bridge.memoryRegion();
+    exec::AArch64GuestCallResult hypotResult;
+    auto hypotStatus = lifetimeExecutor->invoke(
+        hypotCall, lifetimeMemory, hypotResult);
+    const double hypotValue = std::bit_cast<double>(hypotResult.v0[0]);
+    require(hypotStatus && std::abs(hypotValue - 5.0) < 1e-12,
+            "hypot preserves two FP arguments through v0/v1");
+
     for (const std::string_view symbol : {
              "__NSConcreteGlobalBlock", "__NSConcreteStackBlock",
              "__NSConcreteMallocBlock", "__NSConcreteAutoBlock",
@@ -174,7 +216,8 @@ int main() {
     for (const std::string_view symbol : {
              "_malloc", "_calloc", "_realloc", "_free", "_aligned_alloc",
              "_memcpy", "_memmove", "_memset", "_memcmp", "_memchr",
-             "_bzero", "_strlen", "_strcmp", "_fflush", "___assert_rtn",
+             "_bzero", "_strlen", "_strcmp", "_fflush", "_asin", "_atan2",
+             "_cos", "_exp2", "_hypot", "_log10", "_pow", "_sin", "___assert_rtn",
              "_pthread_rwlock_rdlock", "_pthread_rwlock_wrlock",
              "_pthread_rwlock_unlock", "_pthread_mutex_destroy", "_snprintf"}) {
         handled = false;

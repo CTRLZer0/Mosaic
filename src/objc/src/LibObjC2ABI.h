@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 
 namespace mosaic::objc::detail::libobjc2 {
@@ -31,9 +32,13 @@ Object objc_alloc(Class cls);
 size_t object_getRetainCount_np(Object object);
 Object objc_retain(Object object);
 void objc_release(Object object);
+Object objc_autorelease(Object object);
 Object objc_retainAutorelease(Object object);
 Object objc_autoreleaseReturnValue(Object object);
+void* objc_autoreleasePoolPush(void);
+void objc_autoreleasePoolPop(void* pool);
 void objc_enumerationMutation(Object object);
+void objc_setAssociatedObject(Object object, const void* key, Object value, uintptr_t policy);
 int objc_create_block_classes_as_subclasses_of(Class superclass);
 Class object_getClass(Object object);
 Class class_getSuperclass(Class cls);

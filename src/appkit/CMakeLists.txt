@@ -1,4 +1,5 @@
-mosaic_add_module(mosaic_appkit DEPS core foundation)
+mosaic_add_module(mosaic_appkit DEPS core foundation graphics)
+target_sources(mosaic_appkit PRIVATE src/SemanticWindow.c src/SemanticView.c src/SemanticOpenGL.c)
 
 if(APPLE)
     find_library(MOSAIC_APPKIT_FOUNDATION_FRAMEWORK Foundation REQUIRED)

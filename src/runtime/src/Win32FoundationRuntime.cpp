@@ -363,13 +363,27 @@ core::Status dispatchWin32FoundationMessage(
     uint64_t& guestAddress,
     bool& handled) {
     const auto symbol = bareSymbol(symbolName);
-    if (symbol != "NSSearchPathForDirectoriesInDomains") {
+    if (symbol != "NSSearchPathForDirectoriesInDomains" &&
+        symbol != "NSTemporaryDirectory") {
         handled = false;
         guestAddress = 0;
         return core::Status::ok();
     }
 
     handled = true;
+    if (symbol == "NSTemporaryDirectory") {
+        return bindWin32ProviderCall(
+            "Foundation", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = createString("/tmp/");
+                if (frame.generalPurpose[0] == 0) {
+                    return core::Status::error(
+                        core::StatusCode::InternalError,
+                        "Foundation temporary-directory allocation failed");
+                }
+                return core::Status::ok();
+            }, guestAddress);
+    }
     return bindWin32ProviderCall(
         "Foundation", symbolName, bridge,
         [](auto& frame) {

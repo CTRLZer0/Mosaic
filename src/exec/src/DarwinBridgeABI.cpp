@@ -67,6 +67,34 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     if (symbol == "NSApplicationMain") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
+    if (symbol == "NSTemporaryDirectory") return cABI(Value::GPR, {});
+
+    if (symbol == "CFAbsoluteTimeGetCurrent") {
+        return cABI(Value::FPR64, {});
+    }
+
+    if (symbol == "CFArrayCreate") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+
+    if (symbol == "CFBundleGetMainBundle") return cABI(Value::GPR, {});
+    if (symbolIsAny(symbol, {"CFBundleGetIdentifier", "CFBundleCopyBuiltInPlugInsURL",
+                             "CFBundleCopyBundleURL", "CFBundleCopyExecutableURL",
+                             "CFBundleCopyResourcesDirectoryURL", "CFURLCopyAbsoluteURL",
+                             "CFURLGetString"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "CFBundleCreate" || symbol == "CFURLCopyFileSystemPath") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "CFURLCreateWithString") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"CFURLCreateFromFileSystemRepresentation",
+                             "CFURLCreateWithFileSystemPath",
+                             "CFURLGetFileSystemRepresentation"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
 
     if (symbol == "strlen") return cABI(Value::GPR, {Value::GPR});
     if (symbolIsAny(symbol, {"strcmp", "strchr", "strrchr", "strstr", "strcpy",
@@ -224,6 +252,39 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
 
+    if (symbolIsAny(symbol, {"SecRequirementCreateWithString", "SecStaticCodeCreateWithPath"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "SecStaticCodeCheckValidityWithErrors") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+
+    if (symbolIsAny(symbol, {"asin", "cos", "exp2", "log10", "sin"})) {
+        return cABI(Value::FPR64, {Value::FPR64});
+    }
+    if (symbolIsAny(symbol, {"atan2", "hypot", "pow"})) {
+        return cABI(Value::FPR64, {Value::FPR64, Value::FPR64});
+    }
+
+    if (symbol == "FSEventStreamCreate") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR,
+                                Value::GPR, Value::FPR64, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"FSEventStreamStart", "FSEventStreamGetLatestEventId"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"FSEventStreamStop", "FSEventStreamInvalidate",
+                             "FSEventStreamRelease", "FSEventStreamFlushSync"})) {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbol == "FSEventStreamSetDispatchQueue") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "FSEventsGetCurrentEventId") return cABI(Value::GPR, {});
+    if (symbol == "LSCopyDefaultApplicationURLForURL") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+
     if (symbolIsAny(symbol, {"os_unfair_lock_lock", "os_unfair_lock_unlock"})) {
         return cABI(Value::Void, {Value::GPR});
     }
@@ -263,7 +324,7 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
 
     if (symbolIsAny(symbol, {"sel_registerName", "sel_getName", "objc_getClass",
                              "objc_lookUpClass", "objc_getMetaClass", "class_getName",
-                             "class_getSuperclass", "object_getClass",
+                             "class_getSuperclass", "object_getClass", "object_getClassName",
                              "method_getImplementation", "method_getTypeEncoding"})) {
         return cABI(Value::GPR, {Value::GPR});
     }
@@ -275,6 +336,10 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     }
     if (symbol == "class_addMethod") {
         return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "objc_setAssociatedObject") {
+        return cABI(Value::Void,
                     {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
     }
 

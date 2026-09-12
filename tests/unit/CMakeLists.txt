@@ -371,6 +371,15 @@ if(WIN32)
     set_tests_properties(win32_coreservices_provider_contracts PROPERTIES
         LABELS "runtime;coreservices;compatibility;provider;unit;host")
 
+    add_executable(mosaic_win32_security_provider_test win32_security_provider_test.cpp)
+    target_link_libraries(mosaic_win32_security_provider_test PRIVATE mosaic::runtime mosaic::exec)
+    target_include_directories(mosaic_win32_security_provider_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/runtime/src")
+    mosaic_enable_warnings(mosaic_win32_security_provider_test)
+    add_test(NAME win32_security_provider_contracts COMMAND mosaic_win32_security_provider_test)
+    set_tests_properties(win32_security_provider_contracts PROPERTIES
+        LABELS "runtime;security;compatibility;provider;unit;host")
+
     add_executable(mosaic_win32_uti_provider_test win32_uti_provider_test.cpp)
     target_link_libraries(mosaic_win32_uti_provider_test PRIVATE mosaic::runtime mosaic::exec mosaic::objc)
     target_include_directories(mosaic_win32_uti_provider_test PRIVATE

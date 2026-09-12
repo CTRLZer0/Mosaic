@@ -29,6 +29,9 @@ public:
     virtual void* createLabel(void* text) = 0;
     virtual void* createButton(void* title, void* guestButton) = 0;
     virtual void setViewFrame(void* view, const WindowRect& frame) = 0;
+    virtual void setWindowFrame(void* window, const WindowRect& frame) {
+        setViewFrame(window, frame);
+    }
     virtual void addSubview(void* parent, void* child) = 0;
     virtual void setLabelText(void* label, void* text) = 0;
     virtual void setLabelTextUTF8(void*, std::string_view) {}
@@ -36,6 +39,11 @@ public:
     virtual void setTitle(void* window, void* title) = 0;
     virtual void setTitleUTF8(void*, std::string_view) {}
     virtual void present(void* window) = 0;
+    virtual void hide(void*) {}
+    virtual void minimize(void*) {}
+    virtual void restore(void*) {}
+    virtual void setZoomed(void*, bool) {}
+    virtual void setFullScreen(void*, bool) {}
     virtual void runEventLoop() {}
     virtual void setHostScene(void* scene) = 0;
     virtual PlatformWindowBackend backend() const = 0;

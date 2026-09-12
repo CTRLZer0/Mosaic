@@ -18,6 +18,8 @@ namespace {
 constexpr uint32_t kEmbeddedSignatureMagic = 0xfade0cc0;
 constexpr uint32_t kCodeDirectoryMagic = 0xfade0c02;
 constexpr uint32_t kCodeDirectorySlot = 0;
+constexpr uint32_t kEntitlementsSlot = 5;
+constexpr uint32_t kEntitlementsMagic = 0xfade7171;
 constexpr uint32_t kAlternateCodeDirectoryFirst = 0x1000;
 constexpr uint32_t kAlternateCodeDirectoryLast = 0x1004;
 constexpr uint32_t kSupportsTeamIdentifier = 0x20200;
@@ -237,6 +239,19 @@ core::Status CodeSignatureVerifier::verify(const std::string& path, const ImageI
         const uint32_t blobLength = readBig32(signature, blobOffset + 4);
         if (blobLength < 8 || !rangeFits(blobOffset, blobLength, signature.size())) {
             return invalid("embedded signature blob exceeds SuperBlob bounds");
+        }
+        if (slot == kEntitlementsSlot) {
+            if (readBig32(signature, blobOffset) != kEntitlementsMagic) {
+                return invalid("embedded entitlements blob has invalid magic");
+            }
+            const auto payload = signature.subspan(blobOffset + 8, blobLength - 8);
+            parsed.entitlementsXml.assign(
+                reinterpret_cast<const char*>(payload.data()), payload.size());
+            while (!parsed.entitlementsXml.empty() &&
+                   parsed.entitlementsXml.back() == '\0') {
+                parsed.entitlementsXml.pop_back();
+            }
+            continue;
         }
         if (!isCodeDirectorySlot(slot)) {
             continue;

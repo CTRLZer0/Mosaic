@@ -1,5 +1,5 @@
-/*
- * Mosaic — graphics backend registry and selection policy.
+﻿/*
+ * Mosaic â€” graphics backend registry and selection policy.
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
@@ -344,7 +344,7 @@ bool GraphicsBridge::moltenVKAvailable() { return false; }
 bool GraphicsBridge::dawnAvailable() { return false; }
 bool GraphicsBridge::dawnGuestFacadeReady() { return false; }
 void* GraphicsBridge::resolveBackendSymbol(Backend, std::string_view) { return nullptr; }
-void* GraphicsBridge::forwardMetalDevice() { return nullptr; }
+void* GraphicsBridge::nativeMetalDevice() { return nullptr; }
 #endif
 
 }  // namespace mosaic::graphics

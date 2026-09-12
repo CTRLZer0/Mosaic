@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -25,7 +27,7 @@ constexpr size_t kArenaSize = 64U * 1024U;
 constexpr uint64_t kStringTypeId = 0x4d5343460001ULL;
 constexpr uint64_t kArrayTypeId = 0x4d5343460002ULL;
 constexpr uint64_t kBooleanTypeId = 0x4d5343460003ULL;
-enum class ObjectKind { String, Array, Boolean, Opaque };
+enum class ObjectKind { String, Array, Boolean, URL, Bundle, Opaque };
 
 struct Object {
     ObjectKind kind = ObjectKind::String;
@@ -50,6 +52,10 @@ struct State {
     uint64_t currentApplication = 0;
     uint64_t currentApplicationSlot = 0;
     uint64_t englishLanguage = 0;
+    uint64_t mainBundle = 0;
+    uint64_t bundleIdentifier = 0;
+    std::string bundlePath;
+    std::string executablePath;
 
     State();
     uint64_t allocate(size_t size, size_t alignment = 8) {
@@ -89,6 +95,28 @@ struct State {
         object.kind = ObjectKind::Boolean;
         object.immortal = true;
         object.booleanValue = value;
+        objects.emplace(address, std::move(object));
+        return address;
+    }
+
+    uint64_t createURL(std::string path, bool immortal = false) {
+        const uint64_t address = allocate(16, 8);
+        if (address == 0) return 0;
+        Object object;
+        object.kind = ObjectKind::URL;
+        object.immortal = immortal;
+        object.text = std::move(path);
+        objects.emplace(address, std::move(object));
+        return address;
+    }
+
+    uint64_t createBundle(std::string path, bool immortal = false) {
+        const uint64_t address = allocate(16, 8);
+        if (address == 0) return 0;
+        Object object;
+        object.kind = ObjectKind::Bundle;
+        object.immortal = immortal;
+        object.text = std::move(path);
         objects.emplace(address, std::move(object));
         return address;
     }
@@ -172,6 +200,14 @@ bool readConstantString(const exec::AArch64GuestServiceCallFrame& frame,
     return true;
 }
 
+bool objectText(uint64_t address, ObjectKind kind, std::string& out) {
+    std::lock_guard lock(state().mutex);
+    const auto found = state().objects.find(address);
+    if (found == state().objects.end() || found->second.kind != kind) return false;
+    out = found->second.text;
+    return true;
+}
+
 bool stringValue(const exec::AArch64GuestServiceCallFrame& frame,
                  uint64_t address, std::string& out) {
     {
@@ -207,6 +243,16 @@ core::Status bindCall(std::string_view symbolName,
     const std::string symbol(bareSymbol(symbolName));
     return bindWin32ProviderCall("CoreFoundation", symbolName, bridge,
         [symbol](auto& frame) -> core::Status {
+            if (symbol == "CFAbsoluteTimeGetCurrent") {
+                constexpr double kCFAbsoluteTimeIntervalSince1970 = 978307200.0;
+                const double unixSeconds = std::chrono::duration<double>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+                const double absoluteTime = unixSeconds - kCFAbsoluteTimeIntervalSince1970;
+                static_assert(sizeof(absoluteTime) == sizeof(frame.vectors[0][0]));
+                std::memcpy(&frame.vectors[0][0], &absoluteTime, sizeof(absoluteTime));
+                frame.vectors[0][1] = 0;
+                return core::Status::ok();
+            }
             if (symbol == "CFStringGetTypeID") {
                 frame.generalPurpose[0] = kStringTypeId;
                 return core::Status::ok();
@@ -238,6 +284,140 @@ core::Status bindCall(std::string_view symbolName,
             if (symbol == "CFPreferencesCopyAppValue") {
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
+            }
+            if (symbol == "CFBundleGetMainBundle") {
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = state().mainBundle;
+                return core::Status::ok();
+            }
+            if (symbol == "CFBundleGetIdentifier") {
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = frame.generalPurpose[0] == state().mainBundle
+                    ? state().bundleIdentifier : 0;
+                return core::Status::ok();
+            }
+            if (symbol == "CFBundleCreate") {
+                std::string path;
+                if (!objectText(frame.generalPurpose[1], ObjectKind::URL, path)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = state().createBundle(std::move(path));
+                return core::Status::ok();
+            }
+            if (symbol == "CFBundleCopyBuiltInPlugInsURL" ||
+                symbol == "CFBundleCopyBundleURL" ||
+                symbol == "CFBundleCopyExecutableURL" ||
+                symbol == "CFBundleCopyResourcesDirectoryURL") {
+                std::string bundlePath;
+                if (!objectText(frame.generalPurpose[0], ObjectKind::Bundle, bundlePath)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                std::string path;
+                if (symbol == "CFBundleCopyBundleURL") path = bundlePath;
+                else if (symbol == "CFBundleCopyExecutableURL") {
+                    std::lock_guard lock(state().mutex);
+                    path = state().executablePath;
+                } else if (symbol == "CFBundleCopyResourcesDirectoryURL") {
+                    path = (std::filesystem::path(bundlePath) / "Contents" / "Resources").generic_string();
+                } else {
+                    path = (std::filesystem::path(bundlePath) / "Contents" / "PlugIns").generic_string();
+                }
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = state().createURL(std::move(path));
+                return core::Status::ok();
+            }
+            if (symbol == "CFURLCopyAbsoluteURL") {
+                std::string path;
+                if (!objectText(frame.generalPurpose[0], ObjectKind::URL, path)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = state().createURL(std::move(path));
+                return core::Status::ok();
+            }
+            if (symbol == "CFURLCreateFromFileSystemRepresentation") {
+                const size_t length = static_cast<size_t>(frame.generalPurpose[2]);
+                const auto* bytes = readableGuestBytes(frame, frame.generalPurpose[1], length);
+                if (bytes == nullptr && length != 0) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "CFURL file-system representation is unmapped");
+                }
+                std::string path(reinterpret_cast<const char*>(bytes), length);
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = state().createURL(std::move(path));
+                return core::Status::ok();
+            }
+            if (symbol == "CFURLCreateWithFileSystemPath" || symbol == "CFURLCreateWithString") {
+                std::string path;
+                if (!stringValue(frame, frame.generalPurpose[1], path)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = state().createURL(std::move(path));
+                return core::Status::ok();
+            }
+            if (symbol == "CFURLCopyFileSystemPath" || symbol == "CFURLGetString") {
+                std::string path;
+                if (!objectText(frame.generalPurpose[0], ObjectKind::URL, path)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = state().createString(std::move(path));
+                return core::Status::ok();
+            }
+            if (symbol == "CFURLGetFileSystemRepresentation") {
+                std::string path;
+                if (!objectText(frame.generalPurpose[0], ObjectKind::URL, path)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                const size_t capacity = static_cast<size_t>(frame.generalPurpose[3]);
+                if (frame.generalPurpose[2] == 0 || capacity == 0 || path.size() + 1U > capacity) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                auto* destination = writableGuestBytes(frame, frame.generalPurpose[2], capacity);
+                if (destination == nullptr) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "CFURL file-system destination is unmapped");
+                }
+                std::memcpy(destination, path.c_str(), path.size() + 1U);
+                frame.generalPurpose[0] = 1;
+                return core::Status::ok();
+            }
+            if (symbol == "CFArrayCreate") {
+                const uint64_t valuesAddress = frame.generalPurpose[1];
+                const int64_t count = static_cast<int64_t>(frame.generalPurpose[2]);
+                if (count < 0 || count > (1 << 20)) {
+                    return core::Status::error(core::StatusCode::InvalidArgument,
+                                               "CFArrayCreate count is outside the supported range");
+                }
+                std::vector<uint64_t> values(static_cast<size_t>(count));
+                if (count != 0) {
+                    if (valuesAddress == 0) {
+                        return core::Status::error(core::StatusCode::InvalidArgument,
+                                                   "CFArrayCreate values are null for a non-empty array");
+                    }
+                    const size_t byteCount = values.size() * sizeof(uint64_t);
+                    const auto* source = readableGuestBytes(frame, valuesAddress, byteCount);
+                    if (source == nullptr) {
+                        return core::Status::error(core::StatusCode::InvalidFormat,
+                                                   "CFArrayCreate values are unmapped");
+                    }
+                    std::memcpy(values.data(), source, byteCount);
+                }
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = state().createArray(std::move(values));
+                return frame.generalPurpose[0] != 0
+                    ? core::Status::ok()
+                    : core::Status::error(core::StatusCode::InternalError,
+                                          "CoreFoundation guest arena is exhausted");
             }
             if (symbol == "CFArrayGetCount") {
                 std::lock_guard lock(state().mutex);
@@ -303,14 +483,41 @@ core::Status bindCall(std::string_view symbolName,
 }
 
 }  // namespace
+core::Status win32CoreFoundationSetApplicationContext(
+    std::string_view bundlePath, std::string_view executablePath,
+    std::string_view bundleIdentifier) {
+    if (bundlePath.empty() || executablePath.empty()) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "CoreFoundation application context requires bundle and executable paths");
+    }
+    std::lock_guard lock(state().mutex);
+    state().bundlePath = std::filesystem::path(bundlePath).generic_string();
+    state().executablePath = std::filesystem::path(executablePath).generic_string();
+    state().mainBundle = state().createBundle(state().bundlePath, true);
+    state().bundleIdentifier = state().createString(std::string(bundleIdentifier), true);
+    if (state().mainBundle == 0 || state().bundleIdentifier == 0) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "CoreFoundation guest arena cannot store application context");
+    }
+    return core::Status::ok();
+}
 uint64_t win32CoreFoundationCreateString(std::string_view text, bool immortal) {
     std::lock_guard lock(state().mutex);
     return state().createString(std::string(text), immortal);
+}
+uint64_t win32CoreFoundationCreateURL(std::string_view path, bool immortal) {
+    std::lock_guard lock(state().mutex);
+    return state().createURL(std::string(path), immortal);
 }
 bool win32CoreFoundationStringValue(
     const exec::AArch64GuestServiceCallFrame& frame,
     uint64_t address, std::string& out) {
     return stringValue(frame, address, out);
+}
+bool win32CoreFoundationURLValue(
+    const exec::AArch64GuestServiceCallFrame&,
+    uint64_t address, std::string& out) {
+    return objectText(address, ObjectKind::URL, out);
 }
 Win32CoreFoundationRuntimeData win32CoreFoundationRuntimeData() noexcept {
     auto& value = state();
@@ -337,7 +544,16 @@ core::Status bindWin32CoreFoundationSymbol(
     std::string_view symbolName, exec::AArch64HostCallBridge& bridge,
     uint64_t& guestAddress, bool& handled) {
     const auto symbol = bareSymbol(symbolName);
-    const bool supported = symbol == "CFArrayGetCount" ||
+    const bool supported = symbol == "CFAbsoluteTimeGetCurrent" ||
+        symbol == "CFBundleGetMainBundle" || symbol == "CFBundleGetIdentifier" ||
+        symbol == "CFBundleCreate" || symbol == "CFBundleCopyBuiltInPlugInsURL" ||
+        symbol == "CFBundleCopyBundleURL" || symbol == "CFBundleCopyExecutableURL" ||
+        symbol == "CFBundleCopyResourcesDirectoryURL" ||
+        symbol == "CFURLCopyAbsoluteURL" || symbol == "CFURLCreateFromFileSystemRepresentation" ||
+        symbol == "CFURLCreateWithFileSystemPath" || symbol == "CFURLCreateWithString" ||
+        symbol == "CFURLCopyFileSystemPath" || symbol == "CFURLGetString" ||
+        symbol == "CFURLGetFileSystemRepresentation" ||
+        symbol == "CFArrayCreate" || symbol == "CFArrayGetCount" ||
         symbol == "CFArrayGetValueAtIndex" || symbol == "CFArrayGetTypeID" ||
         symbol == "CFBooleanGetTypeID" || symbol == "CFBooleanGetValue" ||
         symbol == "CFGetTypeID" || symbol == "CFLocaleCopyPreferredLanguages";
@@ -345,9 +561,14 @@ core::Status bindWin32CoreFoundationSymbol(
         symbol == "CFRelease" || symbol == "CFRetain" ||
         symbol == "CFStringGetCString" || symbol == "CFStringGetTypeID";
     if (!supported && !supportedTail) {
-        handled = false;
-        guestAddress = 0;
-        return core::Status::ok();
+        // Strong CoreFoundation imports must be linkable before their first use.
+        // Bind a fail-closed trampoline so unsupported APIs stop only when
+        // actually executed, never by fabricating a return value during fixups.
+        if (!symbol.starts_with("CF")) {
+            handled = false;
+            guestAddress = 0;
+            return core::Status::ok();
+        }
     }
     handled = true;
     return bindCall(symbolName, bridge, guestAddress);

@@ -44,6 +44,15 @@ int main() {
     require(validTranslatedBridgeABI(appMainABI),
             "NSApplicationMain ABI validates");
 
+    const auto absoluteTimeABI = darwinBridgeABIForSymbol("_CFAbsoluteTimeGetCurrent");
+    require(absoluteTimeABI.callingConvention ==
+                TranslatedBridgeCallingConvention::DarwinC &&
+                absoluteTimeABI.result == TranslatedBridgeValueClass::FPR64 &&
+                absoluteTimeABI.argumentCount == 0,
+            "CFAbsoluteTimeGetCurrent preserves its floating-point return ABI");
+    require(validTranslatedBridgeABI(absoluteTimeABI),
+            "CFAbsoluteTimeGetCurrent ABI validates");
+
     const auto openABI = darwinBridgeABIForSymbol("_open");
     require(openABI.variadic && openABI.argumentCount == 2,
             "open remains explicitly variadic");

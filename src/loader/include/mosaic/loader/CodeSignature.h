@@ -28,6 +28,7 @@ struct CodeDirectoryInfo {
 struct CodeSignatureInfo {
     bool present = false;
     bool codeSlotsValid = false;
+    std::string entitlementsXml;
     std::vector<CodeDirectoryInfo> codeDirectories;
 };
 
