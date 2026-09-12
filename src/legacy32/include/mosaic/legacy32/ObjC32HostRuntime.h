@@ -49,7 +49,14 @@ public:
     virtual ~ObjC32HostRuntime() = default;
 
     virtual uintptr_t resolveClass(std::string_view className) = 0;
+    virtual uintptr_t resolveMetaClass(std::string_view className) = 0;
     virtual uintptr_t resolveSelector(std::string_view selectorName) = 0;
+    virtual core::Status selectorName(uintptr_t selector, std::string& out) = 0;
+
+    /// Resolves the canonical class name for a host object/class receiver.
+    /// `classObject` distinguishes a Class receiver from an instance receiver.
+    virtual core::Status className(uintptr_t receiver, bool classObject,
+                                   std::string& out) = 0;
 
     /// Describes the real method installed in the host Objective-C runtime.
     /// `receiver` is either a host object or a host Class according to

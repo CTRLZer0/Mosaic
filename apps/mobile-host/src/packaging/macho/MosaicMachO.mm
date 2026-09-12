@@ -770,15 +770,6 @@ static NSData* PatchGuestImage(NSData* machO, NSString* dylibName,
         return nil;
     }
 
-    // Once an MH_EXECUTE becomes a dylib, dyld's @executable_path points at the
-    // runner extension rather than the staged Guest.app. For the converted main
-    // image, @loader_path is exactly the original app-relative anchor because
-    // the dylib remains at the guest executable's original bundle location.
-    // The replacement is shorter, so this preserves all load-command offsets.
-    if (convertExecutable && !RewriteConvertedExecutableLoaderPaths(header, error)) {
-        return nil;
-    }
-
     if (!convertExecutable) {
         if (imageRelativePath != nil && executableRelativePath != nil &&
             !RewriteConvertedExecutableAnchors(header, error, imageRelativePath,

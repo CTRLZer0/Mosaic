@@ -353,7 +353,8 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
                                    "only little-endian 64-bit Mach-O images are supported");
     }
     const uint32_t cpuType = readLittle32(slice, 4);
-    const uint32_t cpuSubtype = readLittle32(slice, 8) & ~kCpuSubtypeMask;
+    const uint32_t rawCpuSubtype = readLittle32(slice, 8);
+    const uint32_t cpuSubtype = rawCpuSubtype & ~kCpuSubtypeMask;
     if (cpuType != kCpuTypeArm64 && cpuType != kCpuTypeX86_64) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "Mach-O image is not ARM64/ARM64e or x86-64");
@@ -367,6 +368,8 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
     parsed.path = path;
     parsed.sliceOffset = sliceOffset;
     parsed.sliceSize = sliceSize;
+    parsed.cpuType = cpuType;
+    parsed.cpuSubtype = rawCpuSubtype;
     if (cpuType == kCpuTypeX86_64) parsed.architecture = Architecture::X86_64;
     else parsed.architecture = cpuSubtype == kCpuSubtypeArm64e ? Architecture::Arm64e : Architecture::Arm64;
     parsed.type = imageType(readLittle32(slice, 12));

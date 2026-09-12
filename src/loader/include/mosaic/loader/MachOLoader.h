@@ -113,6 +113,8 @@ struct ImageInfo {
     uint64_t sliceSize = 0;
     uint64_t slide = 0;
     Architecture architecture = Architecture::Arm64;
+    uint32_t cpuType = 0;
+    uint32_t cpuSubtype = 0;
     ImageType type = ImageType::Unknown;
     std::optional<uint64_t> entryPointOffset;
     std::optional<uint64_t> entryPointStackSize;

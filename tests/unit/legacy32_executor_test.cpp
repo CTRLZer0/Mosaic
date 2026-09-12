@@ -47,7 +47,7 @@ AOT32Artifact makeArtifact() {
 
 class ScriptedInvoker final : public AOT32BlockInvoker {
 public:
-    core::Status invoke(const AOT32Artifact&,
+    mosaic::core::Status invoke(const AOT32Artifact&,
                         const AOT32BlockRecord& block,
                         Arm32State& state,
                         AOT32RuntimeExit& exit) override {
@@ -59,7 +59,7 @@ public:
             exit.resumePC = 0x1002U;
             exit.immediate = 0x80U;
             exit.targetMode = AOT32TargetMode::Thumb;
-            return core::Status::ok();
+            return mosaic::core::Status::ok();
         }
         if (block.guestPC == 0x1002U) {
             state.r[0] = 42U;
@@ -69,9 +69,9 @@ public:
             exit.resumePC = 0x1004U;
             exit.immediate = 0x80U;
             exit.targetMode = AOT32TargetMode::Thumb;
-            return core::Status::ok();
+            return mosaic::core::Status::ok();
         }
-        return core::Status::error(core::StatusCode::InternalError,
+        return mosaic::core::Status::error(mosaic::core::StatusCode::InternalError,
                                    "unexpected AOT32 test block");
     }
 

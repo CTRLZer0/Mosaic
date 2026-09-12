@@ -25,6 +25,8 @@
 
 #include <mosaic/legacy32/AOT32Executor.h>
 #include <mosaic/legacy32/AOT32MemoryArena.h>
+#include <mosaic/legacy32/Legacy32PlatformRuntime.h>
+#include <mosaic/legacy32/AppleObjC32HostRuntime.h>
 #include <mosaic/legacy32/Darwin32Commpage.h>
 #include <mosaic/legacy32/Darwin32ProcessBootstrap.h>
 #include <mosaic/legacy32/Darwin32Syscall.h>
@@ -326,6 +328,14 @@ extern "C" int32_t MosaicLegacy32RunPreparedGuest(
     state.setThumb((artifact.header.flags & kAOT32FlagEntryThumb) != 0U);
     state.sp = bootstrap.stackPointer;
 
+    ObjC32ABICatalog objcCatalog;
+    status = buildLegacy32ObjCCatalog(memory, imageSet, objcCatalog);
+    if (!status) {
+        ::dlclose(carrierHandle);
+        CopyError(status.message, errorBuffer, errorCapacity);
+        return kRuntimeFailure;
+    }
+
     AOT32MemoryArena arena;
     status = arena.populate(memory);
     if (!status) {
@@ -333,6 +343,10 @@ extern "C" int32_t MosaicLegacy32RunPreparedGuest(
         CopyError(status.message, errorBuffer, errorCapacity);
         return kRuntimeFailure;
     }
+
+    auto objcRuntime = makeAppleObjC32HostRuntime();
+    Legacy32PlatformRuntime platformRuntime(
+        imageSet.platformImports, arena, std::move(objcRuntime), std::move(objcCatalog));
 
     mosaic::vfs::VirtualFileSystem vfs;
     const auto guestRootEnd = std::string(mainGuestPath).find_last_of('/');
@@ -342,6 +356,7 @@ extern "C" int32_t MosaicLegacy32RunPreparedGuest(
     Darwin32SyscallDispatcher syscalls(arena, vfs);
     CarrierBlockInvoker invoker(carrierCode, arena.base());
     AOT32ExecuteConfig executeConfig;
+    executeConfig.externalRuntime = &platformRuntime;
     AOT32ExecuteResult result;
     status = AOT32Executor::run(
         artifact, state, invoker, syscalls, executeConfig, result);

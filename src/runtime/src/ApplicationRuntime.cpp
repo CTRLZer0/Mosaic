@@ -25,6 +25,7 @@
 #include <mosaic/exec/ScriptedRegions.h>
 #include <mosaic/aot/AOTImage.h>
 #include <mosaic/foundation/FoundationOverlay.h>
+#include <mosaic/loader/AppleProtectedImageMaterializer.h>
 #include <mosaic/objc/RuntimeBridge.h>
 #if defined(_WIN32)
 #include <mosaic/objc/WindowsHostRuntime.h>
@@ -470,7 +471,14 @@ ApplicationRuntime::ApplicationRuntime()
 
 ApplicationRuntime::ApplicationRuntime(
     std::shared_ptr<exec::ExecutionProvider> executionProvider)
-    : executionProvider_(std::move(executionProvider)) {
+    : ApplicationRuntime(std::move(executionProvider),
+                         loader::makeHostProtectedImageMaterializer()) {}
+
+ApplicationRuntime::ApplicationRuntime(
+    std::shared_ptr<exec::ExecutionProvider> executionProvider,
+    std::shared_ptr<const loader::ProtectedImageMaterializer> protectedImageMaterializer)
+    : executionProvider_(std::move(executionProvider)),
+      protectedImageMaterializer_(std::move(protectedImageMaterializer)) {
 #if defined(_WIN32)
     shimRegistry_ = compatibility::ShimRegistry::makeDefault();
 #else

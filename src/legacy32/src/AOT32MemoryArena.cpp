@@ -225,6 +225,80 @@ core::Status AOT32MemoryArena::populate(const GuestAddressSpace& source) {
     return core::Status::ok();
 }
 
+
+core::Status AOT32MemoryArena::mapDataRegion(uint32_t address, uint32_t size,
+                                             MemoryAccess access) {
+    if (size == 0U) return invalid("AOT32 dynamic data mapping is empty");
+    auto status = reserve();
+    if (!status) return status;
+    if (hasAccess(access, MemoryAccess::Execute)) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "AOT32 dynamic data mappings cannot be executable");
+    }
+    if (hostPageSize_ == 0 || (address % hostPageSize_) != 0 ||
+        (size % hostPageSize_) != 0 || !rangeFits32(address, size)) {
+        return invalid("AOT32 dynamic data mapping must be host-page aligned");
+    }
+
+    const uint64_t end = static_cast<uint64_t>(address) + size;
+    for (const auto& region : regions_) {
+        const uint64_t regionEnd = static_cast<uint64_t>(region.address) + region.size;
+        if (address < regionEnd && region.address < end) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "AOT32 dynamic data mapping overlaps an existing guest region");
+        }
+    }
+
+    // Zero the new guest allocation before installing its final permissions.
+    status = protectRange(base_, address, size, PROT_READ | PROT_WRITE);
+    if (!status) return status;
+    std::memset(base_ + address, 0, size);
+
+    uint8_t hostPermissions = 0;
+    if (hasAccess(access, MemoryAccess::Read)) hostPermissions |= kHostRead;
+    if (hasAccess(access, MemoryAccess::Write)) hostPermissions |= kHostRead | kHostWrite;
+    status = protectRange(base_, address, size, nativeProtection(hostPermissions));
+    if (!status) {
+        (void)protectRange(base_, address, size, PROT_NONE);
+        return status;
+    }
+
+    regions_.push_back({address, size, access});
+    std::sort(regions_.begin(), regions_.end(),
+              [](const MemoryRegionInfo& lhs, const MemoryRegionInfo& rhs) {
+                  return lhs.address < rhs.address;
+              });
+    return core::Status::ok();
+}
+
+core::Status AOT32MemoryArena::unmapDataRegion(uint32_t address, uint32_t size) {
+    if (base_ == nullptr || size == 0U) {
+        return invalid("AOT32 dynamic data unmap is invalid");
+    }
+    auto it = std::find_if(regions_.begin(), regions_.end(),
+                           [&](const MemoryRegionInfo& region) {
+                               return region.address == address && region.size == size;
+                           });
+    if (it == regions_.end()) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "AOT32 dynamic data region is not mapped");
+    }
+    if (hasAccess(it->access, MemoryAccess::Execute)) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "AOT32 executable image mappings cannot be dynamically unmapped");
+    }
+    if ((address % hostPageSize_) != 0 || (size % hostPageSize_) != 0) {
+        return invalid("AOT32 dynamic data unmap is not host-page aligned");
+    }
+    auto status = protectRange(base_, address, size, PROT_READ | PROT_WRITE);
+    if (!status) return status;
+    std::memset(base_ + address, 0, size);
+    status = protectRange(base_, address, size, PROT_NONE);
+    if (!status) return status;
+    regions_.erase(it);
+    return core::Status::ok();
+}
+
 const MemoryRegionInfo* AOT32MemoryArena::findRegion(uint32_t address,
                                                       size_t size) const {
     if (base_ == nullptr || !rangeFits32(address, size)) return nullptr;

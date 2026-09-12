@@ -416,6 +416,10 @@ if(WIN32)
         LABELS "runtime;compatibility;provider;unit;host")
 endif()
 
+if(MOSAIC_BUILD_LEGACY32)
+    include("${CMAKE_CURRENT_LIST_DIR}/Legacy32Tests.cmake")
+endif()
+
 mosaic_label_current_directory_tests(BASE_LABELS unit host)
 
 if(UNIX)

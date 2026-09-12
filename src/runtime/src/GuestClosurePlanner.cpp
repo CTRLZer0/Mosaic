@@ -43,13 +43,15 @@ GuestClosurePlanner::GuestClosurePlanner(
     const loader::CodeSignatureVerifier& verifier,
     FrameworkRouteLookup routeLookup,
     bool allowUnverifiedSignatures,
-    std::string systemRuntimeRoot)
+    std::string systemRuntimeRoot,
+    const loader::ProtectedImageMaterializer* protectedImageMaterializer)
     : application_(application),
       loader_(loader),
       verifier_(verifier),
       routeLookup_(std::move(routeLookup)),
       allowUnverifiedSignatures_(allowUnverifiedSignatures),
-      systemRuntimeRoot_(std::move(systemRuntimeRoot)) {
+      systemRuntimeRoot_(std::move(systemRuntimeRoot)),
+      protectedImageMaterializer_(protectedImageMaterializer) {
     if (systemRuntimeRoot_.empty()) {
         if (const char* root = std::getenv("MOSAIC_DARWIN_RUNTIME_ROOT");
             root != nullptr && root[0] != '\0') {
@@ -219,7 +221,7 @@ core::Status GuestClosurePlanner::inspectGuestImage(
         guest.codeSignatureValid = signature.codeSlotsValid;
     }
     loader::MappedImage mapping;
-    status = loader_.materializeImage(path, 0, mapping);
+    status = loader_.materializeImage(path, 0, mapping, protectedImageMaterializer_);
     if (!status) return status;
     guest.mappedImageSize = mapping.bytes().size();
 

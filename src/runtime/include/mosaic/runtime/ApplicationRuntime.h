@@ -117,6 +117,9 @@ class ApplicationRuntime {
 public:
     ApplicationRuntime();
     explicit ApplicationRuntime(std::shared_ptr<exec::ExecutionProvider> executionProvider);
+    ApplicationRuntime(
+        std::shared_ptr<exec::ExecutionProvider> executionProvider,
+        std::shared_ptr<const loader::ProtectedImageMaterializer> protectedImageMaterializer);
 
     core::Status preflight(const std::string& bundlePath, LaunchPlan& out) const;
     core::Status prepare(const std::string& bundlePath, uint64_t loadAddress,
@@ -251,6 +254,7 @@ private:
     routing::FrameworkRouter router_;
     appkit::AppKitCompat appKit_;
     std::shared_ptr<exec::ExecutionProvider> executionProvider_;
+    std::shared_ptr<const loader::ProtectedImageMaterializer> protectedImageMaterializer_;
     std::unordered_map<std::string, uint64_t> compatibilitySymbols_;
     std::unordered_map<std::string, CompatibilityDataSymbol> compatibilityDataSymbols_;
     std::unordered_map<std::string, CompatibilityHostCall> compatibilityHostCalls_;

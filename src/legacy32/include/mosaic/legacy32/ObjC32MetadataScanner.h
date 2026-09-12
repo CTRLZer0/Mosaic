@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include <mosaic/core/Status.h>
@@ -24,6 +25,14 @@ struct ObjC32MetadataReport {
     size_t classObjectsVisited = 0;
     size_t methodListsVisited = 0;
     size_t methodsVisited = 0;
+};
+
+struct ObjC32MethodMetadata {
+    std::string className;
+    std::string selector;
+    std::string typeEncoding;
+    bool classMethod = false;
+    uint32_t imp = 0;
 };
 
 class ObjC32MetadataScanner {
@@ -46,6 +55,15 @@ public:
                                     ObjC32MetadataReport* report = nullptr) {
         return collectIMPs(memory, image, 0, encodedIMPs, report);
     }
+
+    // Collects absolute Objective-C method descriptors after dyld rebasing/binding.
+    // The selector/type strings are read from guest metadata and can therefore
+    // drive an ARM32 ABI bridge without a generated global signature catalog.
+    static core::Status collectMethods(const GuestAddressSpace& memory,
+                                       const loader::ImageInfo& image,
+                                       int64_t slide,
+                                       std::vector<ObjC32MethodMetadata>& methods,
+                                       ObjC32MetadataReport* report = nullptr);
 };
 
 }  // namespace mosaic::legacy32

@@ -30,6 +30,12 @@ public:
 
     core::Status reserve();
     core::Status populate(const GuestAddressSpace& source);
+
+    /// Maps runtime-owned guest data into the reserved 32-bit arena. Dynamic
+    /// mappings are host-page aligned and can never be executable.
+    core::Status mapDataRegion(uint32_t address, uint32_t size, MemoryAccess access);
+    core::Status unmapDataRegion(uint32_t address, uint32_t size);
+
     void release();
 
     // Runtime services must access the same backing bytes as translated AOT

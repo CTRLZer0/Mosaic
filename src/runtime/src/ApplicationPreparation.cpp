@@ -475,8 +475,9 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         return core::Status::error(core::StatusCode::Unsupported,
                                    "Mach-O executable has no supported relocation metadata");
     }
-    status = loader_.materializeImage(prepared.plan.application.executablePath, loadAddress,
-                                      prepared.image);
+    status = loader_.materializeImage(
+        prepared.plan.application.executablePath, loadAddress, prepared.image,
+        protectedImageMaterializer_.get());
     if (!status) {
         return status;
     }
@@ -495,7 +496,8 @@ core::Status ApplicationRuntime::prepareAtAddresses(
             address != guestLoadAddresses.end()) {
             guestLoadAddress = address->second;
         }
-        status = loader_.materializeImage(guestPlan.path, guestLoadAddress, guest.image);
+        status = loader_.materializeImage(
+            guestPlan.path, guestLoadAddress, guest.image, protectedImageMaterializer_.get());
         if (!status) {
             return status;
         }
@@ -503,7 +505,10 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         prepared.guestImages.push_back(std::move(guest));
     }
 
-    const auto* appKitDescriptor = shimRegistry_.resolve("AppKit");
+    const compatibility::ShimDescriptor* appKitDescriptor = nullptr;
+#if defined(_WIN32)
+    appKitDescriptor = shimRegistry_.resolve("AppKit");
+#endif
     const auto usesAppKitProvider = [appKitDescriptor](const auto& dependency) {
         if (dependency.disposition != DependencyDisposition::CompatibilityLayer) return false;
         if (dependency.targetInstallName == "@mosaic/AppKit") return true;

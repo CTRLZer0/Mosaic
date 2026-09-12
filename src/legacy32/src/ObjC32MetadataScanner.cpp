@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <string>
 #include <unordered_set>
 #include <vector>
 
@@ -24,6 +25,7 @@ constexpr size_t kClassIsaOffset = 0U;
 constexpr size_t kClassDataBitsOffset = 4U * kPointerSize;
 constexpr uint32_t kClassDataPointerMask = ~uint32_t{0x3U};
 
+constexpr size_t kClassRONameOffset = 4U * kPointerSize;
 constexpr size_t kClassROBaseMethodsOffset = 5U * kPointerSize;
 constexpr size_t kCategoryMinimumSize = 4U * kPointerSize;
 constexpr size_t kCategoryClassOffset = 1U * kPointerSize;
@@ -31,6 +33,8 @@ constexpr size_t kCategoryInstanceMethodsOffset = 2U * kPointerSize;
 constexpr size_t kCategoryClassMethodsOffset = 3U * kPointerSize;
 
 constexpr size_t kMethodListHeaderSize = 2U * sizeof(uint32_t);
+constexpr size_t kMethodNameAbsoluteOffset = 0U;
+constexpr size_t kMethodTypesAbsoluteOffset = sizeof(uint32_t);
 constexpr size_t kMethodIMPAbsoluteOffset = 2U * sizeof(uint32_t);
 constexpr uint32_t kMethodListRelativeFlag = 0x80000000U;
 constexpr uint32_t kMethodListEntrySizeMask = 0x0000FFFFU;
@@ -42,6 +46,7 @@ constexpr size_t kMaximumListEntries = 262'144U;
 constexpr size_t kMaximumClassObjects = 524'288U;
 constexpr size_t kMaximumMethodLists = 524'288U;
 constexpr size_t kMaximumMethods = 1'000'000U;
+constexpr size_t kMaximumObjCStringLength = 16U * 1024U;
 
 core::Status invalid(const char* message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
@@ -104,8 +109,10 @@ public:
             const loader::ImageInfo& image,
             int64_t slide,
             std::vector<uint32_t>& imps,
-            ObjC32MetadataReport& report)
-        : memory_(memory), image_(image), slide_(slide), imps_(imps), report_(report) {}
+            ObjC32MetadataReport& report,
+            std::vector<ObjC32MethodMetadata>* methods = nullptr)
+        : memory_(memory), image_(image), slide_(slide), imps_(imps),
+          report_(report), methods_(methods) {}
 
     core::Status run() {
         if (!loader::is32BitArchitecture(image_.architecture)) {
@@ -219,6 +226,24 @@ private:
         return core::Status::ok();
     }
 
+    core::Status classNameForObject(uint32_t classPointer, std::string& className) const {
+        auto status = memory_.validate(classPointer, kClassObjectSize, MemoryAccess::Read);
+        if (!status) return status;
+        uint32_t dataBits = 0;
+        if (!(status = read32(memory_, classPointer + kClassDataBitsOffset, dataBits))) return status;
+        const uint32_t classRO = dataBits & kClassDataPointerMask;
+        if (classRO == 0) return invalid("Objective-C ARM32 class has no class_ro_t pointer");
+        uint32_t nameField = 0;
+        if (!(status = checkedAddress(classRO, kClassRONameOffset, nameField))) return status;
+        uint32_t namePointer = 0;
+        if (!(status = read32(memory_, nameField, namePointer))) return status;
+        if (namePointer == 0) return invalid("Objective-C ARM32 class has no name pointer");
+        status = memory_.readCString(namePointer, kMaximumObjCStringLength, className);
+        if (!status) return status;
+        if (className.empty()) return invalid("Objective-C ARM32 class name is empty");
+        return core::Status::ok();
+    }
+
     core::Status scanClassObject(uint32_t classPointer, bool scanMetaClass) {
         if (!visitedClasses_.insert(classPointer).second) return core::Status::ok();
         if (visitedClasses_.size() > kMaximumClassObjects) {
@@ -239,6 +264,12 @@ private:
             return invalid("Objective-C ARM32 class has no class_ro_t pointer");
         }
 
+        std::string className;
+        if (methods_ != nullptr) {
+            status = classNameForObject(classPointer, className);
+            if (!status) return status;
+        }
+
         uint32_t methodsAddress = 0;
         uint32_t fieldAddress = 0;
         if (!(status = checkedAddress(classRO, kClassROBaseMethodsOffset, fieldAddress))) {
@@ -246,7 +277,7 @@ private:
         }
         if (!(status = read32(memory_, fieldAddress, methodsAddress))) return status;
         if (methodsAddress != 0) {
-            status = scanMethodList(methodsAddress);
+            status = scanMethodList(methodsAddress, className, !scanMetaClass);
             if (!status) return status;
         }
 
@@ -274,18 +305,31 @@ private:
         if (classPointer == 0) {
             return invalid("Objective-C ARM32 category has no target class pointer");
         }
+        std::string className;
+        if (methods_ != nullptr) {
+            status = classNameForObject(classPointer, className);
+            if (!status) {
+                // Categories on imported platform classes can carry a virtual
+                // class token rather than a guest class object. IMP discovery
+                // remains valid; the ABI catalog simply omits descriptors whose
+                // target class name cannot be proven from guest metadata.
+                className.clear();
+            }
+        }
         if (instanceMethods != 0) {
-            status = scanMethodList(instanceMethods);
+            status = scanMethodList(instanceMethods, className, false);
             if (!status) return status;
         }
         if (classMethods != 0) {
-            status = scanMethodList(classMethods);
+            status = scanMethodList(classMethods, className, true);
             if (!status) return status;
         }
         return core::Status::ok();
     }
 
-    core::Status scanMethodList(uint32_t listPointer) {
+    core::Status scanMethodList(uint32_t listPointer,
+                                std::string_view className,
+                                bool classMethod) {
         if (!visitedMethodLists_.insert(listPointer).second) return core::Status::ok();
         if (visitedMethodLists_.size() > kMaximumMethodLists) {
             return invalid("Objective-C ARM32 method-list graph exceeds safety limit");
@@ -338,6 +382,32 @@ private:
                 return invalid("Objective-C ARM32 method metadata contains a null IMP");
             }
             imps_.push_back(impAddress);
+
+            if (methods_ != nullptr && !className.empty()) {
+                uint32_t nameAddress = 0;
+                uint32_t typesAddress = 0;
+                if (!(status = checkedAddress(listPointer,
+                        entryOffset + kMethodNameAbsoluteOffset, fieldAddress))) return status;
+                if (!(status = read32(memory_, fieldAddress, nameAddress))) return status;
+                if (!(status = checkedAddress(listPointer,
+                        entryOffset + kMethodTypesAbsoluteOffset, fieldAddress))) return status;
+                if (!(status = read32(memory_, fieldAddress, typesAddress))) return status;
+                if (nameAddress == 0 || typesAddress == 0) {
+                    return invalid("Objective-C ARM32 method has null name/type metadata");
+                }
+                ObjC32MethodMetadata method;
+                method.className.assign(className);
+                method.classMethod = classMethod;
+                method.imp = impAddress;
+                if (!(status = memory_.readCString(nameAddress, kMaximumObjCStringLength,
+                                                    method.selector))) return status;
+                if (!(status = memory_.readCString(typesAddress, kMaximumObjCStringLength,
+                                                    method.typeEncoding))) return status;
+                if (method.selector.empty() || method.typeEncoding.empty()) {
+                    return invalid("Objective-C ARM32 method has empty name/type metadata");
+                }
+                methods_->push_back(std::move(method));
+            }
             ++report_.methodsVisited;
         }
         return core::Status::ok();
@@ -348,6 +418,7 @@ private:
     int64_t slide_ = 0;
     std::vector<uint32_t>& imps_;
     ObjC32MetadataReport& report_;
+    std::vector<ObjC32MethodMetadata>* methods_ = nullptr;
     std::unordered_set<uint32_t> visitedClasses_;
     std::unordered_set<uint32_t> visitedMethodLists_;
 };
@@ -366,6 +437,26 @@ core::Status ObjC32MetadataScanner::collectIMPs(
     auto status = scanner.run();
     if (!status) {
         encodedIMPs.clear();
+        if (report != nullptr) *report = {};
+        return status;
+    }
+    if (report != nullptr) *report = localReport;
+    return core::Status::ok();
+}
+
+core::Status ObjC32MetadataScanner::collectMethods(
+    const GuestAddressSpace& memory,
+    const loader::ImageInfo& image,
+    int64_t slide,
+    std::vector<ObjC32MethodMetadata>& methods,
+    ObjC32MetadataReport* report) {
+    methods.clear();
+    std::vector<uint32_t> imps;
+    ObjC32MetadataReport localReport;
+    Scanner scanner(memory, image, slide, imps, localReport, &methods);
+    auto status = scanner.run();
+    if (!status) {
+        methods.clear();
         if (report != nullptr) *report = {};
         return status;
     }

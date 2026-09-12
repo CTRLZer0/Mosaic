@@ -13,14 +13,14 @@ public:
     bool available = true;
     bool prepared = true;
     bool enabled = true;
-    pid_t pid = 0;
+    mosaic::platform::ProcessId pid = 0;
     ProviderKind providerKind = ProviderKind::Native;
     bool isAvailable() override { return available; }
     bool isPrepared() const override { return prepared; }
     bool prepare() override { std::abort(); }
-    bool enableForProcess(pid_t) override { std::abort(); }
+    bool enableForProcess(mosaic::platform::ProcessId) override { std::abort(); }
     ProviderKind kind() const override { return providerKind; }
-    pid_t capabilitiesProcessID() const override { return pid; }
+    mosaic::platform::ProcessId capabilitiesProcessID() const override { return pid; }
     JITCapabilities capabilities() override {
         JITCapabilities result;
         result.jitEnabled = enabled;
