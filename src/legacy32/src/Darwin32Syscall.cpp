@@ -1,0 +1,443 @@
+/*
+ * Mosaic — legacy iOS ARM32 runtime.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Syscall numbers and ARM32 Darwin ABI behavior were cross-checked against
+ * unidbg's ARM32SyscallHandler, Apache-2.0. Host integration is Mosaic-owned.
+ */
+#include <mosaic/legacy32/Darwin32Syscall.h>
+
+#include <mosaic/legacy32/AOT32MemoryArena.h>
+#include <mosaic/vfs/VirtualFileSystem.h>
+
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <fcntl.h>
+#include <limits>
+#include <vector>
+#include <unistd.h>
+
+#if defined(__APPLE__)
+#include <mach/mach_time.h>
+#endif
+
+namespace mosaic::legacy32 {
+namespace {
+
+constexpr uint32_t kDarwinSvcImmediate = 0x80;
+constexpr uint32_t kCpsrCarry = 1U << 29U;
+constexpr size_t kMaximumIoTransfer = 16U * 1024U * 1024U;
+constexpr size_t kMaximumPathBytes = 4096;
+
+constexpr int32_t kSysExit = 1;
+constexpr int32_t kSysRead = 3;
+constexpr int32_t kSysWrite = 4;
+constexpr int32_t kSysOpen = 5;
+constexpr int32_t kSysClose = 6;
+constexpr int32_t kSysGetPid = 20;
+constexpr int32_t kSysGetUid = 24;
+constexpr int32_t kSysGetEuid = 25;
+constexpr int32_t kSysAccess = 33;
+constexpr int32_t kSysGetPpid = 39;
+constexpr int32_t kSysGetEgid = 43;
+constexpr int32_t kSysGetGid = 47;
+
+constexpr int32_t kMachAbsoluteTime = -3;
+constexpr int32_t kThreadSelfTrap = -27;
+constexpr int32_t kTaskSelfTrap = -28;
+constexpr int32_t kHostSelfTrap = -29;
+constexpr int32_t kMachMsgTrap = -31;
+constexpr int32_t kMachTimebaseInfo = -89;
+constexpr uint32_t kKernNotSupported = 0x2e;
+
+constexpr uint32_t kVirtualHostPort = 0x101;
+constexpr uint32_t kVirtualTaskPort = 0x102;
+constexpr uint32_t kVirtualThreadPort = 0x103;
+
+int translateDarwinOpenFlags(uint32_t flags) {
+    int host = 0;
+    switch (flags & 0x3U) {
+        case 0: host |= O_RDONLY; break;
+        case 1: host |= O_WRONLY; break;
+        case 2: host |= O_RDWR; break;
+        default: return -1;
+    }
+    if ((flags & 0x00000004U) != 0) host |= O_NONBLOCK;
+    if ((flags & 0x00000008U) != 0) host |= O_APPEND;
+    if ((flags & 0x00000200U) != 0) host |= O_CREAT;
+    if ((flags & 0x00000400U) != 0) host |= O_TRUNC;
+    if ((flags & 0x00000800U) != 0) host |= O_EXCL;
+#ifdef O_NOFOLLOW
+    if ((flags & 0x00000100U) != 0) host |= O_NOFOLLOW;
+#endif
+    return host;
+}
+
+uint64_t monotonicTicks() {
+#if defined(__APPLE__)
+    return mach_absolute_time();
+#else
+    return static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+#endif
+}
+
+std::pair<uint32_t, uint32_t> timebase() {
+#if defined(__APPLE__)
+    mach_timebase_info_data_t info{};
+    if (mach_timebase_info(&info) == KERN_SUCCESS && info.denom != 0) {
+        return {info.numer, info.denom};
+    }
+#endif
+    return {1, 1};
+}
+
+}  // namespace
+
+Darwin32SyscallDispatcher::Darwin32SyscallDispatcher(GuestAddressSpace& memory,
+                                                       const vfs::VirtualFileSystem& vfs)
+    : sparseMemory_(&memory), vfs_(vfs) {}
+
+Darwin32SyscallDispatcher::Darwin32SyscallDispatcher(AOT32MemoryArena& memory,
+                                                       const vfs::VirtualFileSystem& vfs)
+    : directMemory_(&memory), vfs_(vfs) {}
+
+Darwin32SyscallDispatcher::~Darwin32SyscallDispatcher() {
+    for (const auto& [guestFd, hostFd] : fileDescriptors_) {
+        (void)guestFd;
+        if (hostFd >= 0) ::close(hostFd);
+    }
+}
+
+core::Status Darwin32SyscallDispatcher::memoryRead(uint32_t address,
+                                                    std::span<uint8_t> out) const {
+    if (directMemory_ != nullptr) return directMemory_->read(address, out);
+    if (sparseMemory_ != nullptr) return sparseMemory_->read(address, out);
+    return core::Status::error(core::StatusCode::InternalError,
+                               "Darwin32 syscall dispatcher has no guest-memory backing");
+}
+
+core::Status Darwin32SyscallDispatcher::memoryWrite(
+    uint32_t address, std::span<const uint8_t> data) {
+    if (directMemory_ != nullptr) return directMemory_->write(address, data);
+    if (sparseMemory_ != nullptr) return sparseMemory_->write(address, data);
+    return core::Status::error(core::StatusCode::InternalError,
+                               "Darwin32 syscall dispatcher has no guest-memory backing");
+}
+
+core::Status Darwin32SyscallDispatcher::memoryReadCString(
+    uint32_t address, size_t maximumBytes, std::string& out) const {
+    if (directMemory_ != nullptr) {
+        return directMemory_->readCString(address, maximumBytes, out);
+    }
+    if (sparseMemory_ != nullptr) {
+        return sparseMemory_->readCString(address, maximumBytes, out);
+    }
+    return core::Status::error(core::StatusCode::InternalError,
+                               "Darwin32 syscall dispatcher has no guest-memory backing");
+}
+
+core::Status Darwin32SyscallDispatcher::memoryValidate(uint32_t address,
+                                                        size_t size,
+                                                        MemoryAccess access) const {
+    if (directMemory_ != nullptr) return directMemory_->validate(address, size, access);
+    if (sparseMemory_ != nullptr) return sparseMemory_->validate(address, size, access);
+    return core::Status::error(core::StatusCode::InternalError,
+                               "Darwin32 syscall dispatcher has no guest-memory backing");
+}
+
+void Darwin32SyscallDispatcher::setSuccess(Arm32State& state, uint32_t value,
+                                            uint32_t second) {
+    state.r[0] = value;
+    state.r[1] = second;
+    state.cpsr &= ~kCpsrCarry;
+}
+
+void Darwin32SyscallDispatcher::setError(Arm32State& state, int errorNumber) {
+    state.r[0] = static_cast<uint32_t>(errorNumber > 0 ? errorNumber : EIO);
+    state.r[1] = 0;
+    state.cpsr |= kCpsrCarry;
+}
+
+int Darwin32SyscallDispatcher::allocateGuestFd(int hostFd) {
+    if (hostFd < 0) return -1;
+    while (fileDescriptors_.contains(nextGuestFd_)) {
+        if (nextGuestFd_ == std::numeric_limits<int>::max()) return -1;
+        ++nextGuestFd_;
+    }
+    const int guestFd = nextGuestFd_++;
+    fileDescriptors_.emplace(guestFd, hostFd);
+    return guestFd;
+}
+
+int Darwin32SyscallDispatcher::hostFdForGuest(int guestFd) const {
+    if (guestFd >= 0 && guestFd <= 2) return guestFd;
+    auto it = fileDescriptors_.find(guestFd);
+    return it == fileDescriptors_.end() ? -1 : it->second;
+}
+
+void Darwin32SyscallDispatcher::closeGuestFd(int guestFd) {
+    auto it = fileDescriptors_.find(guestFd);
+    if (it == fileDescriptors_.end()) return;
+    ::close(it->second);
+    fileDescriptors_.erase(it);
+}
+
+core::Status Darwin32SyscallDispatcher::dispatch(Arm32State& state, uint32_t svcImmediate,
+                                                  SyscallOutcome& outcome) {
+    outcome = {};
+    if (svcImmediate != 0 && svcImmediate != kDarwinSvcImmediate) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "unrecognized ARM32 SVC immediate");
+    }
+
+    const int32_t number = state.syscallNumber();
+    if (number < 0) return dispatchMachTrap(state, number, outcome);
+    return dispatchBsd(state, number, outcome);
+}
+
+core::Status Darwin32SyscallDispatcher::dispatchBsd(Arm32State& state, int32_t number,
+                                                     SyscallOutcome& outcome) {
+    outcome.handled = true;
+    switch (number) {
+        case kSysExit:
+            outcome.stopRequested = true;
+            outcome.exitCode = static_cast<int32_t>(state.r[0]);
+            setSuccess(state, 0);
+            return core::Status::ok();
+        case kSysRead: return sysRead(state);
+        case kSysWrite: return sysWrite(state);
+        case kSysOpen: return sysOpen(state);
+        case kSysClose: return sysClose(state);
+        case kSysGetPid:
+            setSuccess(state, static_cast<uint32_t>(::getpid()));
+            return core::Status::ok();
+        case kSysGetPpid:
+            setSuccess(state, static_cast<uint32_t>(::getppid()));
+            return core::Status::ok();
+        case kSysGetUid:
+            setSuccess(state, static_cast<uint32_t>(::getuid()));
+            return core::Status::ok();
+        case kSysGetEuid:
+            setSuccess(state, static_cast<uint32_t>(::geteuid()));
+            return core::Status::ok();
+        case kSysGetGid:
+            setSuccess(state, static_cast<uint32_t>(::getgid()));
+            return core::Status::ok();
+        case kSysGetEgid:
+            setSuccess(state, static_cast<uint32_t>(::getegid()));
+            return core::Status::ok();
+        case kSysAccess: return sysAccess(state);
+        default:
+            outcome.handled = false;
+            setError(state, ENOSYS);
+            return core::Status::ok();
+    }
+}
+
+core::Status Darwin32SyscallDispatcher::dispatchMachTrap(Arm32State& state, int32_t number,
+                                                          SyscallOutcome& outcome) {
+    outcome.handled = true;
+    switch (number) {
+        case kMachAbsoluteTime: {
+            const uint64_t ticks = monotonicTicks();
+            setSuccess(state, static_cast<uint32_t>(ticks), static_cast<uint32_t>(ticks >> 32U));
+            return core::Status::ok();
+        }
+        case kHostSelfTrap:
+            setSuccess(state, kVirtualHostPort);
+            return core::Status::ok();
+        case kTaskSelfTrap:
+            setSuccess(state, kVirtualTaskPort);
+            return core::Status::ok();
+        case kThreadSelfTrap:
+            setSuccess(state, kVirtualThreadPort);
+            return core::Status::ok();
+        case kMachTimebaseInfo: {
+            const uint32_t destination = state.r[0];
+            const auto [numer, denom] = timebase();
+            const std::array<uint8_t, 8> bytes = {
+                static_cast<uint8_t>(numer), static_cast<uint8_t>(numer >> 8U),
+                static_cast<uint8_t>(numer >> 16U), static_cast<uint8_t>(numer >> 24U),
+                static_cast<uint8_t>(denom), static_cast<uint8_t>(denom >> 8U),
+                static_cast<uint8_t>(denom >> 16U), static_cast<uint8_t>(denom >> 24U)};
+            auto status = memoryWrite(destination, bytes);
+            if (!status) {
+                setSuccess(state, kKernNotSupported);
+                return core::Status::ok();
+            }
+            setSuccess(state, 0);
+            return core::Status::ok();
+        }
+        case kMachMsgTrap:
+            // The port namespace remains virtual. A later milestone routes
+            // validated messages through Mosaic's XPC/Mach service boundary.
+            setSuccess(state, kKernNotSupported);
+            return core::Status::ok();
+        default:
+            outcome.handled = false;
+            setSuccess(state, kKernNotSupported);
+            return core::Status::ok();
+    }
+}
+
+core::Status Darwin32SyscallDispatcher::sysRead(Arm32State& state) {
+    const int guestFd = static_cast<int>(state.r[0]);
+    const uint32_t guestAddress = state.r[1];
+    const size_t requested = state.r[2];
+    if (requested > kMaximumIoTransfer) {
+        setError(state, EINVAL);
+        return core::Status::ok();
+    }
+    const int hostFd = hostFdForGuest(guestFd);
+    if (hostFd < 0) {
+        setError(state, EBADF);
+        return core::Status::ok();
+    }
+    if (requested == 0) {
+        setSuccess(state, 0);
+        return core::Status::ok();
+    }
+    if (!memoryValidate(guestAddress, requested, MemoryAccess::Write)) {
+        setError(state, EFAULT);
+        return core::Status::ok();
+    }
+
+    std::vector<uint8_t> buffer;
+    try {
+        buffer.resize(requested);
+    } catch (...) {
+        setError(state, ENOMEM);
+        return core::Status::ok();
+    }
+    const ssize_t count = ::read(hostFd, buffer.data(), buffer.size());
+    if (count < 0) {
+        setError(state, errno);
+        return core::Status::ok();
+    }
+    if (count > 0) {
+        auto status = memoryWrite(
+            guestAddress,
+            std::span<const uint8_t>(buffer.data(), static_cast<size_t>(count)));
+        if (!status) {
+            setError(state, EFAULT);
+            return core::Status::ok();
+        }
+    }
+    setSuccess(state, static_cast<uint32_t>(count));
+    return core::Status::ok();
+}
+
+core::Status Darwin32SyscallDispatcher::sysWrite(Arm32State& state) {
+    const int guestFd = static_cast<int>(state.r[0]);
+    const uint32_t guestAddress = state.r[1];
+    const size_t requested = state.r[2];
+    if (requested > kMaximumIoTransfer) {
+        setError(state, EINVAL);
+        return core::Status::ok();
+    }
+    const int hostFd = hostFdForGuest(guestFd);
+    if (hostFd < 0) {
+        setError(state, EBADF);
+        return core::Status::ok();
+    }
+    if (requested == 0) {
+        setSuccess(state, 0);
+        return core::Status::ok();
+    }
+
+    std::vector<uint8_t> buffer;
+    try {
+        buffer.resize(requested);
+    } catch (...) {
+        setError(state, ENOMEM);
+        return core::Status::ok();
+    }
+    auto status = memoryRead(guestAddress, buffer);
+    if (!status) {
+        setError(state, EFAULT);
+        return core::Status::ok();
+    }
+    const ssize_t count = ::write(hostFd, buffer.data(), buffer.size());
+    if (count < 0) {
+        setError(state, errno);
+        return core::Status::ok();
+    }
+    setSuccess(state, static_cast<uint32_t>(count));
+    return core::Status::ok();
+}
+
+core::Status Darwin32SyscallDispatcher::sysOpen(Arm32State& state) {
+    std::string guestPath;
+    auto status = memoryReadCString(state.r[0], kMaximumPathBytes, guestPath);
+    if (!status) {
+        setError(state, EFAULT);
+        return core::Status::ok();
+    }
+    auto resolved = vfs_.resolve(guestPath);
+    if (!resolved.has_value()) {
+        setError(state, ENOENT);
+        return core::Status::ok();
+    }
+
+    const int flags = translateDarwinOpenFlags(state.r[1]);
+    if (flags < 0) {
+        setError(state, EINVAL);
+        return core::Status::ok();
+    }
+    const mode_t mode = static_cast<mode_t>(state.r[2] & 0777U);
+    const int hostFd = ::open(resolved->c_str(), flags, mode);
+    if (hostFd < 0) {
+        setError(state, errno);
+        return core::Status::ok();
+    }
+    const int guestFd = allocateGuestFd(hostFd);
+    if (guestFd < 0) {
+        ::close(hostFd);
+        setError(state, EMFILE);
+        return core::Status::ok();
+    }
+    setSuccess(state, static_cast<uint32_t>(guestFd));
+    return core::Status::ok();
+}
+
+core::Status Darwin32SyscallDispatcher::sysClose(Arm32State& state) {
+    const int guestFd = static_cast<int>(state.r[0]);
+    if (guestFd >= 0 && guestFd <= 2) {
+        // Keep runner stdio owned by Mosaic; guest close behaves successfully
+        // without destroying the generation's logging transport.
+        setSuccess(state, 0);
+        return core::Status::ok();
+    }
+    if (hostFdForGuest(guestFd) < 0) {
+        setError(state, EBADF);
+        return core::Status::ok();
+    }
+    closeGuestFd(guestFd);
+    setSuccess(state, 0);
+    return core::Status::ok();
+}
+
+core::Status Darwin32SyscallDispatcher::sysAccess(Arm32State& state) {
+    std::string guestPath;
+    auto status = memoryReadCString(state.r[0], kMaximumPathBytes, guestPath);
+    if (!status) {
+        setError(state, EFAULT);
+        return core::Status::ok();
+    }
+    auto resolved = vfs_.resolve(guestPath);
+    if (!resolved.has_value()) {
+        setError(state, ENOENT);
+        return core::Status::ok();
+    }
+    const int result = ::access(resolved->c_str(), static_cast<int>(state.r[1]));
+    if (result != 0) {
+        setError(state, errno);
+        return core::Status::ok();
+    }
+    setSuccess(state, 0);
+    return core::Status::ok();
+}
+
+}  // namespace mosaic::legacy32

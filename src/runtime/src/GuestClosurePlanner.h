@@ -26,7 +26,8 @@ public:
                         const loader::CodeSignatureVerifier& verifier,
                         FrameworkRouteLookup routeLookup,
                         bool allowUnverifiedSignatures,
-                        std::string systemRuntimeRoot = {});
+                        std::string systemRuntimeRoot = {},
+                        const loader::ProtectedImageMaterializer* protectedImageMaterializer = nullptr);
 
     core::Status classifyDependencies(
         const std::string& requesterPath, const loader::ImageInfo& requester,
@@ -67,6 +68,7 @@ private:
     FrameworkRouteLookup routeLookup_;
     bool allowUnverifiedSignatures_ = false;
     std::string systemRuntimeRoot_;
+    const loader::ProtectedImageMaterializer* protectedImageMaterializer_ = nullptr;
     std::set<std::string> visiting_;
     std::set<std::string> completed_;
     std::vector<GuestImagePlan> images_;

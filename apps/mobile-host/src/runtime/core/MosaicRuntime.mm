@@ -5,6 +5,10 @@
  *
  * Module: presentation-neutral bridge to analysis, planning and preparation.
  * Changelog:
+ * - 2026-08-31: gate native-mobile planning on architecture and MinimumOSVersion.
+ * - 2026-08-31: surface native IPA capability findings through the shared compatibility report.
+ * - 2026-08-31: expose native iOS/iPadOS runner readiness without synthetic AOT artifacts.
+ * - 2026-08-31: resolve both macOS and native iOS/iPadOS bundle executables.
  * - 2026-08-27: route AOT generation through the shared preparation service.
  */
 #import "MosaicRuntime.h"
@@ -25,6 +29,7 @@
 #include <mosaic/exec/ExecutionProvider.h>
 #include <mosaic/exec/ProviderRegistry.h>
 #include <mosaic/loader/MachOLoader.h>
+#include <mosaic/process/ApplicationBundle.h>
 #include <mosaic/runtime/ApplicationRuntime.h>
 
 #include <TargetConditionals.h>
@@ -39,6 +44,69 @@ static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 
 static NSString* AOTImagePathForBundle(NSString* bundlePath) {
     return [bundlePath stringByAppendingPathComponent:kAOTRelativePath];
+}
+
+static BOOL InspectApplicationBundle(NSString* bundlePath,
+                                     mosaic::process::ApplicationInfo& application) {
+    if (bundlePath.length == 0) return NO;
+    const auto status = mosaic::process::ApplicationBundle().inspect(
+        std::string(bundlePath.fileSystemRepresentation), application);
+    return !!status;
+}
+
+static BOOL NativeMobileBundle(NSString* bundlePath) {
+    mosaic::process::ApplicationInfo application;
+    return InspectApplicationBundle(bundlePath, application) &&
+           application.isNativeMobileApplication();
+}
+
+static BOOL ParseAppleSystemVersion(NSString* value, NSOperatingSystemVersion* version) {
+    if (value.length == 0 || version == nullptr) return NO;
+    NSArray<NSString*>* components = [value componentsSeparatedByString:@"."];
+    if (components.count == 0 || components.count > 3) return NO;
+
+    NSInteger numbers[3] = {0, 0, 0};
+    NSCharacterSet* digits = NSCharacterSet.decimalDigitCharacterSet;
+    for (NSUInteger index = 0; index < components.count; ++index) {
+        NSString* component = components[index];
+        if (component.length == 0 ||
+            [component rangeOfCharacterFromSet:digits.invertedSet].location != NSNotFound) {
+            return NO;
+        }
+        unsigned long long number = component.longLongValue;
+        if (number > NSIntegerMax) return NO;
+        numbers[index] = (NSInteger)number;
+    }
+    *version = (NSOperatingSystemVersion){numbers[0], numbers[1], numbers[2]};
+    return YES;
+}
+
+static NSString* CurrentSystemVersionLabel(void) {
+    NSOperatingSystemVersion version = NSProcessInfo.processInfo.operatingSystemVersion;
+    return [NSString stringWithFormat:@"%ld.%ld.%ld",
+                                      (long)version.majorVersion,
+                                      (long)version.minorVersion,
+                                      (long)version.patchVersion];
+}
+
+BOOL MOSAICSystemMeetsBundleMinimumVersion(
+    NSString* bundlePath,
+    NSString* _Nullable * _Nullable minimumVersion) {
+    if (minimumVersion != nullptr) *minimumVersion = nil;
+    mosaic::process::ApplicationInfo application;
+    if (!InspectApplicationBundle(bundlePath, application) ||
+        !application.isNativeMobileApplication() ||
+        application.minimumSystemVersion.empty()) {
+        return YES;
+    }
+
+    NSString* value = [NSString stringWithUTF8String:application.minimumSystemVersion.c_str()];
+    if (minimumVersion != nullptr) *minimumVersion = value;
+    NSOperatingSystemVersion required = {0, 0, 0};
+    // Invalid metadata is reported as a finding but is intentionally non-blocking;
+    // Apple bundles in the wild occasionally contain vendor-specific version text.
+    if (!ParseAppleSystemVersion(value, &required)) return YES;
+    return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:required];
 }
 
 static NSString* ArchitectureName(mosaic::loader::Architecture architecture) {
@@ -62,8 +130,6 @@ static size_t CountDisposition(const std::vector<mosaic::runtime::DependencyPlan
     return count;
 }
 
-/// Loads the AOT provider and runs preflight, filling `plan` and returning
-/// the provider (kept alive because the plan references its images).
 [[maybe_unused]] static std::shared_ptr<mosaic::aot::AOTExecutionProvider> LoadAndPreflight(
     NSString* bundlePath, mosaic::runtime::LaunchPlan& plan,
     mosaic::core::Status& status) {
@@ -76,9 +142,7 @@ static size_t CountDisposition(const std::vector<mosaic::runtime::DependencyPlan
     auto provider = std::make_shared<mosaic::aot::AOTExecutionProvider>();
     const std::string aotFile(aotPath.fileSystemRepresentation);
     status = provider->loadImage(aotFile);
-    if (!status) {
-        return nullptr;
-    }
+    if (!status) return nullptr;
     mosaic::runtime::ApplicationRuntime runtime(provider);
     const std::string path(bundlePath.fileSystemRepresentation);
     status = runtime.preflight(path, plan);
@@ -104,14 +168,10 @@ static size_t CountDisposition(const std::vector<mosaic::runtime::DependencyPlan
 MOSAICExecutionOutcome* MOSAICRunGuestExecution(NSString* bundlePath) {
     MOSAICExecutionOutcome* outcome = [[MOSAICExecutionOutcome alloc] init];
 
-    // Il vecchio percorso (mmap + mprotect dell'immagine AOT) è stato
-    // disattivato: su iOS il kernel nega a un processo non "debugged" di
-    // rendere eseguibile la memoria del guest (EACCES su mprotect).
-    // Al suo posto usiamo il flusso JIT-less ispirato a LiveContainer:
-    // il guest viene convertito in dylib, firmato con lo stesso certificato
-    // dell'host e caricato via dlopen — dyld mappa i segmenti eseguibili
-    // senza bisogno di un debugger. Il vecchio percorso resta disponibile
-    // negli strumenti host (mosaic-run) e nei test.
+    // The mobile path is JIT-less: Mosaic converts the selected ARM64 guest
+    // executable into a signed dylib and lets dyld map executable segments in
+    // an isolated runner slot. The mmap+mprotect AOT executor remains available
+    // to host-side tools and tests where the platform permits it.
     MOSAICGuestLaunchResult* launch = MOSAICLaunchGuest(bundlePath, @[], nil, nil);
     outcome.ran = launch.ran;
     outcome.title = launch.title;
@@ -121,8 +181,6 @@ MOSAICExecutionOutcome* MOSAICRunGuestExecution(NSString* bundlePath) {
 }
 
 #if 0
-// Percorso legacy (mantenuto come riferimento, non più usato dall'app):
-// esecuzione in-process dell'immagine AOT via mmap + fixup + mprotect.
 MOSAICExecutionOutcome* MOSAICRunGuestExecutionLegacy(NSString* bundlePath) {
     MOSAICExecutionOutcome* outcome = [[MOSAICExecutionOutcome alloc] init];
     NSDate* startedAt = [NSDate date];
@@ -171,6 +229,7 @@ MOSAICExecutionOutcome* MOSAICRunGuestExecutionLegacy(NSString* bundlePath) {
 #endif
 
 BOOL MOSAICBuildAOTImage(NSString* bundlePath, NSError** error) {
+    if (NativeMobileBundle(bundlePath)) return YES;
     mosaic::aot::AOTPreparationResult preparation;
     const mosaic::core::Status status = mosaic::aot::AOTPreparationService().ensureForBundle(
         std::string(bundlePath.fileSystemRepresentation), preparation);
@@ -187,25 +246,15 @@ BOOL MOSAICBuildAOTImage(NSString* bundlePath, NSError** error) {
 }
 
 static NSString* GuestExecutablePath(NSString* bundlePath) {
-    NSURL* bundleURL = [NSURL fileURLWithPath:bundlePath];
-    NSURL* infoPlistURL = [bundleURL URLByAppendingPathComponent:@"Contents/Info.plist"];
-    NSDictionary* info = [NSDictionary dictionaryWithContentsOfURL:infoPlistURL];
-    NSString* executableName = info[@"CFBundleExecutable"];
-    if (executableName.length == 0) {
-        return nil;
-    }
-    NSString* relative = [@"Contents/MacOS/" stringByAppendingString:executableName];
-    NSString* path = [bundlePath stringByAppendingPathComponent:relative];
+    mosaic::process::ApplicationInfo application;
+    if (!InspectApplicationBundle(bundlePath, application) || application.executablePath.empty()) return nil;
+    NSString* path = [NSString stringWithUTF8String:application.executablePath.c_str()];
     return [NSFileManager.defaultManager fileExistsAtPath:path] ? path : nil;
 }
 
 NSString* MOSAICDetectArchitecture(NSString* bundlePath) {
     NSString* executablePath = GuestExecutablePath(bundlePath);
-    if (executablePath == nil) {
-        return nil;
-    }
-    // Keep mobile detection on the same FAT/thin-slice parser used by the
-    // loader so architecture selection cannot drift between UI and runtime.
+    if (executablePath == nil) return nil;
     mosaic::loader::ImageInfo image;
     const mosaic::core::Status status = mosaic::loader::MachOLoader().inspectImage(
         std::string(executablePath.fileSystemRepresentation), image);
@@ -250,18 +299,74 @@ NSString* ISO8601DateString(NSDate* date) {
     return [formatter stringFromDate:date] ?: @"";
 }
 
-/// Profile packs are shipped as resources so the mobile analyzer uses the
-/// same declarative data as the desktop tools.  Resolve the directory on each
-/// request: importing or replacing a profile pack is immediately reflected in
-/// the next analysis without restarting Mosaic.
+NSArray<NSString*>* NativeMobileCapabilityFindings(NSString* bundlePath) {
+    if (!NativeMobileBundle(bundlePath)) return @[];
+    NSMutableArray<NSString*>* findings = [NSMutableArray array];
+    NSFileManager* fileManager = NSFileManager.defaultManager;
+    NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:
+        [bundlePath stringByAppendingPathComponent:@"Info.plist"]] ?: @{};
+
+    NSString* plugInsPath = [bundlePath stringByAppendingPathComponent:@"PlugIns"];
+    NSArray<NSString*>* plugIns = [fileManager contentsOfDirectoryAtPath:plugInsPath error:nil] ?: @[];
+    NSUInteger extensionCount = 0;
+    for (NSString* item in plugIns) {
+        if ([item.pathExtension.lowercaseString isEqualToString:@"appex"]) ++extensionCount;
+    }
+    if (extensionCount > 0) {
+        [findings addObject:[NSString stringWithFormat:
+            @"Contiene %lu app extension: il bundle viene preservato, ma la runner corrente non le ospita come processi separati.",
+            (unsigned long)extensionCount]];
+    }
+
+    for (NSString* component in @[@"AppClips", @"Watch"]) {
+        BOOL isDirectory = NO;
+        NSString* path = [bundlePath stringByAppendingPathComponent:component];
+        if ([fileManager fileExistsAtPath:path isDirectory:&isDirectory] && isDirectory) {
+            [findings addObject:[NSString stringWithFormat:
+                @"Contiene %@ components: richiedono lifecycle di sistema dedicato e non vengono promossi a guest separati.",
+                component]];
+        }
+    }
+
+    NSArray* backgroundModes = [info[@"UIBackgroundModes"] isKindOfClass:NSArray.class]
+        ? info[@"UIBackgroundModes"] : nil;
+    if (backgroundModes.count > 0) {
+        [findings addObject:[NSString stringWithFormat:
+            @"Dichiara background modes (%@): l'esecuzione resta vincolata al lifecycle della runner Mosaic.",
+            [backgroundModes componentsJoinedByString:@", "]]];
+    }
+
+    id requiredCapabilities = info[@"UIRequiredDeviceCapabilities"];
+    if ([requiredCapabilities isKindOfClass:NSArray.class] &&
+        [(NSArray*)requiredCapabilities count] > 0) {
+        [findings addObject:[NSString stringWithFormat:
+            @"Dichiara capability hardware obbligatorie: %@.",
+            [(NSArray*)requiredCapabilities componentsJoinedByString:@", "]]];
+    } else if ([requiredCapabilities isKindOfClass:NSDictionary.class] &&
+               [(NSDictionary*)requiredCapabilities count] > 0) {
+        NSArray* keys = [[(NSDictionary*)requiredCapabilities allKeys]
+            sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+        [findings addObject:[NSString stringWithFormat:
+            @"Dichiara capability hardware obbligatorie: %@.",
+            [keys componentsJoinedByString:@", "]]];
+    }
+
+    NSArray* backgroundTasks = [info[@"BGTaskSchedulerPermittedIdentifiers"] isKindOfClass:NSArray.class]
+        ? info[@"BGTaskSchedulerPermittedIdentifiers"] : nil;
+    if (backgroundTasks.count > 0) {
+        [findings addObject:[NSString stringWithFormat:
+            @"Dichiara %lu BGTaskScheduler identifier: la pianificazione di sistema non è ancora virtualizzata.",
+            (unsigned long)backgroundTasks.count]];
+    }
+    return findings;
+}
+
 bool LoadCompatibilityProfiles(mosaic::compatibility::CompatibilityDatabase& database) {
     NSMutableArray<NSString*>* candidates = [NSMutableArray array];
     NSString* directory = [[NSBundle mainBundle]
         pathForResource:@"CompatibilityProfiles" ofType:nil];
     if (directory.length > 0) [candidates addObject:directory];
 
-    // Xcode may flatten a single resource depending on the generator.  The
-    // direct lookup keeps the runtime compatible with both layouts.
     NSString* profile = [[NSBundle mainBundle] pathForResource:@"memdbg"
                                                           ofType:@"profile"];
     if (profile.length > 0) {
@@ -271,9 +376,7 @@ bool LoadCompatibilityProfiles(mosaic::compatibility::CompatibilityDatabase& dat
     NSFileManager* fileManager = NSFileManager.defaultManager;
     for (NSString* path in candidates) {
         BOOL isDirectory = NO;
-        if (![fileManager fileExistsAtPath:path isDirectory:&isDirectory] || !isDirectory) {
-            continue;
-        }
+        if (![fileManager fileExistsAtPath:path isDirectory:&isDirectory] || !isDirectory) continue;
         const mosaic::core::Status status = database.loadDirectory(
             std::string(path.fileSystemRepresentation));
         if (status) return true;
@@ -315,9 +418,6 @@ bool AnalyzeBundle(NSString* bundlePath,
     return true;
 }
 
-/// A read-only provider description used by the UI planner. The real launch
-/// path still owns provider lifecycles; keeping this snapshot provider local
-/// prevents opening files or enabling JIT merely by viewing a detail screen.
 class FrontendProvider final : public mosaic::exec::ExecutionProvider {
 public:
     FrontendProvider(mosaic::exec::ProviderKind kind, const char* name,
@@ -347,13 +447,20 @@ private:
 
 mosaic::exec::ProviderRegistry* FrontendProviderRegistry(NSString* bundlePath) {
     auto registry = std::make_unique<mosaic::exec::ProviderRegistry>();
-    const bool aotReady = [NSFileManager.defaultManager
+    const bool nativeMobile = NativeMobileBundle(bundlePath);
+    const bool aotArtifactReady = [NSFileManager.defaultManager
         fileExistsAtPath:AOTImagePathForBundle(bundlePath)];
-    // AOT is advertised as available even before its image exists: this is
-    // what lets the shared planner report "preparation required" instead of
-    // hiding the preferred path behind an interpreter fallback.
+    NSString* architecture = MOSAICDetectArchitecture(bundlePath);
+    NSString* minimumVersion = nil;
+    const bool nativePreflightReady = !nativeMobile ||
+        (MOSAICArchitectureIsSupported(architecture) &&
+         MOSAICSystemMeetsBundleMinimumVersion(bundlePath, &minimumVersion));
+    const bool launchAvailable = nativeMobile ? nativePreflightReady : true;
+    const bool launchPreparationReady = nativeMobile ? nativePreflightReady : aotArtifactReady;
     registry->registerProvider(std::make_shared<FrontendProvider>(
-        mosaic::exec::ProviderKind::AOT, "AOT", true, aotReady, false));
+        mosaic::exec::ProviderKind::AOT,
+        nativeMobile ? "Native iOS/iPadOS" : "AOT",
+        launchAvailable, launchPreparationReady, false));
 #if TARGET_OS_OSX || TARGET_OS_SIMULATOR
     const bool nativeAvailable = true;
 #else
@@ -364,10 +471,6 @@ mosaic::exec::ProviderRegistry* FrontendProviderRegistry(NSString* bundlePath) {
         nativeAvailable, nativeAvailable));
     registry->registerProvider(std::make_shared<FrontendProvider>(
         mosaic::exec::ProviderKind::DebugJIT, "Debug JIT", false, false, false));
-    // The mobile launcher currently has one concrete path: signed,
-    // file-backed AOT images loaded by the generation-bound runner slot. Keep the interpreter
-    // provider visible in the architecture, but do not advertise it as
-    // launchable until a real interpreter frontend is wired into this host.
     registry->registerProvider(std::make_shared<FrontendProvider>(
         mosaic::exec::ProviderKind::Interpreter, "Interpreter", false, false, false));
     return registry.release();
@@ -389,13 +492,9 @@ NSDictionary* ReportDictionary(const mosaic::compatibility::CompatibilityReport&
         }];
     }
     NSMutableArray* findings = [NSMutableArray arrayWithCapacity:report.findings.size()];
-    for (const auto& finding : report.findings) {
-        [findings addObject:StringFromUTF8(finding)];
-    }
+    for (const auto& finding : report.findings) [findings addObject:StringFromUTF8(finding)];
     NSMutableArray* dependencies = [NSMutableArray arrayWithCapacity:report.dependencies.size()];
-    for (const auto& dependency : report.dependencies) {
-        [dependencies addObject:StringFromUTF8(dependency)];
-    }
+    for (const auto& dependency : report.dependencies) [dependencies addObject:StringFromUTF8(dependency)];
 
     NSMutableDictionary* dependencySummary = [NSMutableDictionary dictionary];
     for (const auto& dependency : report.dependencyRecords) {
@@ -410,12 +509,29 @@ NSDictionary* ReportDictionary(const mosaic::compatibility::CompatibilityReport&
     NSNumber* aotSize = aotAttributes[NSFileSize] ?: @0;
     NSDate* aotModifiedAt = aotAttributes[NSFileModificationDate];
     NSString* architecture = ArchitectureName(report.architecture);
+    BOOL architectureSupported = MOSAICArchitectureIsSupported(architecture);
+    BOOL nativeMobile = NativeMobileBundle(bundlePath);
+    NSString* minimumVersion = nil;
+    BOOL minimumVersionSatisfied = !nativeMobile ||
+        MOSAICSystemMeetsBundleMinimumVersion(bundlePath, &minimumVersion);
+    BOOL nativePreflightReady = !nativeMobile ||
+        (architectureSupported && minimumVersionSatisfied);
+
+    if (nativeMobile) {
+        if (minimumVersion.length > 0 && !minimumVersionSatisfied) {
+            [findings addObject:[NSString stringWithFormat:
+                @"Richiede iOS/iPadOS %@ o successivo; il sistema corrente è %@.",
+                minimumVersion, CurrentSystemVersionLabel()]];
+        }
+        [findings addObjectsFromArray:NativeMobileCapabilityFindings(bundlePath)];
+    }
+
     return @{
         @"bundleIdentifier" : StringFromUTF8(report.identity.bundleIdentifier),
         @"executable" : StringFromUTF8(report.identity.executableName),
         @"version" : StringFromUTF8(report.identity.version),
         @"architecture" : architecture,
-        @"architectureSupported" : @(MOSAICArchitectureIsSupported(architecture)),
+        @"architectureSupported" : @(architectureSupported),
         @"state" : CompatibilityStateLabel(report.state),
         @"stateCode" : @(static_cast<NSInteger>(report.state)),
         @"executionPreference" : StringFromUTF8(
@@ -433,6 +549,12 @@ NSDictionary* ReportDictionary(const mosaic::compatibility::CompatibilityReport&
         @"aotImageSize" : aotSize,
         @"aotImageModifiedAt" : aotModifiedAt ? ISO8601DateString(aotModifiedAt) : @"",
         @"dependencySummary" : dependencySummary,
+        @"nativeMobileRuntime" : @(nativeMobile),
+        @"nativeMobilePreflightReady" : @(nativePreflightReady),
+        @"minimumSystemVersion" : minimumVersion ?: @"",
+        @"minimumSystemVersionSatisfied" : @(minimumVersionSatisfied),
+        @"hostSystemVersion" : CurrentSystemVersionLabel(),
+        @"platform" : nativeMobile ? @"iOS / iPadOS" : @"macOS",
     };
 }
 
@@ -449,13 +571,15 @@ NSDictionary* MOSAICExecutionPlanForBundle(NSString* bundlePath, NSError** error
     mosaic::compatibility::CompatibilityReport report;
     bool profilePackLoaded = false;
     if (!AnalyzeBundle(bundlePath, report, error, &profilePackLoaded)) return nil;
+    const BOOL nativeMobile = NativeMobileBundle(bundlePath);
     std::unique_ptr<mosaic::exec::ProviderRegistry> providers(
         FrontendProviderRegistry(bundlePath));
     mosaic::runtime::ApplicationRuntime runtime;
     report.executionPreference = UserExecutionPreference(report.executionPreference);
     mosaic::runtime::ExecutionPlan plan = runtime.planExecution(report, *providers);
+
     NSString* forced = [NSUserDefaults.standardUserDefaults objectForKey:@"MOSAICForcedProvider"];
-    if ([forced isKindOfClass:NSString.class] && ![forced isEqualToString:@"Auto"]) {
+    if (!nativeMobile && [forced isKindOfClass:NSString.class] && ![forced isEqualToString:@"Auto"]) {
         mosaic::exec::ProviderKind forcedKind = mosaic::exec::ProviderKind::Unknown;
         if ([forced isEqualToString:@"AOT"]) forcedKind = mosaic::exec::ProviderKind::AOT;
         else if ([forced isEqualToString:@"Native"]) forcedKind = mosaic::exec::ProviderKind::Native;
@@ -473,15 +597,48 @@ NSDictionary* MOSAICExecutionPlanForBundle(NSString* bundlePath, NSError** error
             break;
         }
     }
-    NSString* nextAction = @"Avvia l'app con il provider selezionato.";
-    if (plan.requiresPreparation) {
+
+    NSDictionary* analysis = ReportDictionary(report, bundlePath, profilePackLoaded);
+    if (nativeMobile) {
+        // Preserve the existing ProviderKind ABI used by current mobile UI
+        // consumers while advertising the concrete path by name/flags. The
+        // launcher dispatches from ApplicationBundle layout and never attempts
+        // to consume an AOT image for this bundle.
+        const BOOL nativeReady = [analysis[@"nativeMobilePreflightReady"] boolValue];
+        plan.provider = mosaic::exec::ProviderKind::AOT;
+        plan.providerName = "Native iOS/iPadOS";
+        plan.available = nativeReady;
+        plan.requiresPreparation = false;
+        plan.usesJIT = false;
+        if (nativeReady) {
+            plan.rationale =
+                "Native Apple mobile bundle: use the signed generation-bound runner slot, shared VFS, IOSurface compositor and Mosaic input transport.";
+        } else if (![analysis[@"architectureSupported"] boolValue]) {
+            plan.rationale = "Native Apple mobile bundle uses an architecture that this runner cannot execute.";
+        } else {
+            NSString* required = analysis[@"minimumSystemVersion"] ?: @"";
+            NSString* host = analysis[@"hostSystemVersion"] ?: @"";
+            plan.rationale = std::string([NSString stringWithFormat:
+                @"Native Apple mobile bundle requires iOS/iPadOS %@; current system is %@.",
+                required, host].UTF8String);
+        }
+    }
+
+    NSString* nextAction = nativeMobile
+        ? ([analysis[@"nativeMobilePreflightReady"] boolValue]
+            ? @"Avvia nativamente nella runner slot isolata."
+            : @"Il bundle non può essere avviato sul sistema corrente; verifica il preflight nativo.")
+        : @"Avvia l'app con il provider selezionato.";
+    if (!nativeMobile && plan.requiresPreparation) {
         nextAction = @"L'immagine AOT verrà generata automaticamente al primo avvio.";
     } else if (!plan.available || plan.provider == mosaic::exec::ProviderKind::Unknown) {
-        nextAction = @"Nessun provider pronto: verifica compatibilità e dipendenze.";
+        nextAction = nativeMobile
+            ? @"Il bundle non può essere avviato sul sistema corrente; verifica architettura e MinimumOSVersion."
+            : @"Nessun provider pronto: verifica compatibilità e dipendenze.";
     } else if (plan.usesJIT) {
         nextAction = @"Avvia con cautela: il provider selezionato usa JIT.";
     }
-    NSDictionary* analysis = ReportDictionary(report, bundlePath, profilePackLoaded);
+
     NSMutableArray* candidates = [NSMutableArray arrayWithCapacity:plan.candidates.size()];
     for (const auto& candidate : plan.candidates) {
         [candidates addObject:@{
@@ -513,22 +670,43 @@ NSDictionary* MOSAICExecutionPlanForBundle(NSString* bundlePath, NSError** error
         @"aotImagePresent" : analysis[@"aotImagePresent"] ?: @NO,
         @"candidates" : candidates,
         @"compatibilityState" : CompatibilityStateLabel(report.state),
+        @"nativeMobileRuntime" : @(nativeMobile),
+        @"nativeMobilePreflightReady" : analysis[@"nativeMobilePreflightReady"] ?: @YES,
     };
 }
 
 NSString* MOSAICCompatibilityMarkdownForBundle(NSString* bundlePath, NSError** error) {
     mosaic::compatibility::CompatibilityReport report;
-    if (!AnalyzeBundle(bundlePath, report, error, nullptr)) return nil;
-    return StringFromUTF8(report.toMarkdown());
+    bool profilePackLoaded = false;
+    if (!AnalyzeBundle(bundlePath, report, error, &profilePackLoaded)) return nil;
+    NSMutableString* markdown = [StringFromUTF8(report.toMarkdown()) mutableCopy];
+    NSDictionary* analysis = ReportDictionary(report, bundlePath, profilePackLoaded);
+    if ([analysis[@"nativeMobileRuntime"] boolValue]) {
+        [markdown appendString:@"\n\n## Native mobile preflight\n\n"];
+        [markdown appendFormat:@"- Architecture: %@ (%@)\n",
+            analysis[@"architecture"] ?: @"unknown",
+            [analysis[@"architectureSupported"] boolValue] ? @"supported" : @"unsupported"];
+        NSString* minimum = analysis[@"minimumSystemVersion"];
+        if (minimum.length > 0) {
+            [markdown appendFormat:@"- MinimumOSVersion: %@ (%@ on host %@)\n",
+                minimum,
+                [analysis[@"minimumSystemVersionSatisfied"] boolValue] ? @"satisfied" : @"not satisfied",
+                analysis[@"hostSystemVersion"] ?: @"unknown"];
+        }
+        NSArray* findings = analysis[@"findings"];
+        if (findings.count > 0) {
+            [markdown appendString:@"- Findings:\n"];
+            for (NSString* finding in findings) [markdown appendFormat:@"  - %@\n", finding];
+        }
+    }
+    return markdown;
 }
 
 MOSAICRuntimeSummary* MOSAICRuntimeSummaryForBundle(NSString* bundlePath) {
     mosaic::runtime::LaunchPlan plan;
     mosaic::core::Status status;
     auto provider = LoadAndPreflight(bundlePath, plan, status);
-    if (!provider) {
-        return nil;
-    }
+    if (!provider) return nil;
 
     MOSAICRuntimeSummary* summary = [[MOSAICRuntimeSummary alloc] init];
     summary.displayName = [NSString stringWithUTF8String:plan.application.displayName.c_str()];

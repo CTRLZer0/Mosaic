@@ -150,7 +150,8 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
         };
     detail::GuestClosurePlanner planner(
         bootstrap.plan.application, loader_, signatureVerifier_,
-        std::move(routeLookup), state.allowUnverifiedSignatures);
+        std::move(routeLookup), state.allowUnverifiedSignatures, {},
+        protectedImageMaterializer_.get());
     std::vector<GuestImagePlan> plans;
     auto status = allowExecutableRoot
         ? planner.planDynamicExecutable(
@@ -193,7 +194,8 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
 
         PreparedGuestImage guest;
         guest.plan = plan;
-        status = loader_.materializeImage(plan.path, memory->baseAddress(), guest.image);
+        status = loader_.materializeImage(
+            plan.path, memory->baseAddress(), guest.image, protectedImageMaterializer_.get());
         if (!status) return status;
         if (allowExecutableRoot && plan.path == rootPath) {
             const auto entry = guest.image.entryPointAddress();

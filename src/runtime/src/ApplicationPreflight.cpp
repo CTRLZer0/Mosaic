@@ -64,7 +64,8 @@ core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, La
     }
 
     loader::MappedImage mappedImage;
-    status = loader_.materializeImage(plan.application.executablePath, 0, mappedImage);
+    status = loader_.materializeImage(
+        plan.application.executablePath, 0, mappedImage, protectedImageMaterializer_.get());
     if (!status) {
         return status;
     }
@@ -82,7 +83,7 @@ core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, La
     };
     detail::GuestClosurePlanner closurePlanner(
         plan.application, loader_, signatureVerifier_, std::move(routeLookup),
-        allowUnverifiedSignatures);
+        allowUnverifiedSignatures, {}, protectedImageMaterializer_.get());
     status = closurePlanner.classifyDependencies(
         plan.application.executablePath, plan.mainImage, plan.dependencies);
     if (!status) return status;

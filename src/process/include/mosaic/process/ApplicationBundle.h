@@ -1,3 +1,13 @@
+/*
+ * Mosaic — Apple application bundle inspection.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: normalized metadata and executable resolution for Apple .app bundles.
+ * Changelog:
+ * - 2026-08-31: expose minimum system version through shared bundle metadata.
+ * - 2026-08-31: expose root-layout iOS/iPadOS bundles beside macOS Contents bundles.
+ */
 #pragma once
 
 #include <string>
@@ -5,6 +15,11 @@
 #include <mosaic/core/Status.h>
 
 namespace mosaic::process {
+
+enum class ApplicationBundleLayout {
+    MacOSContents,
+    AppleMobileRoot,
+};
 
 struct ApplicationInfo {
     std::string bundlePath;
@@ -14,6 +29,12 @@ struct ApplicationInfo {
     std::string version;
     std::string executableName;
     std::string executablePath;
+    std::string minimumSystemVersion;
+    ApplicationBundleLayout layout = ApplicationBundleLayout::MacOSContents;
+
+    [[nodiscard]] bool isNativeMobileApplication() const {
+        return layout == ApplicationBundleLayout::AppleMobileRoot;
+    }
 };
 
 class ApplicationBundle {

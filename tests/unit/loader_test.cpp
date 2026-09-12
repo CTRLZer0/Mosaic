@@ -11,7 +11,12 @@
 
 #include <mosaic/core/Status.h>
 #include <mosaic/loader/CodeSignature.h>
+#if defined(__APPLE__)
+#include <mosaic/loader/AppleProtectedImageMaterializer.h>
+#include <sys/mman.h>
+#endif
 #include <mosaic/loader/MachOLoader.h>
+#include <mosaic/loader/ProtectedImageMaterializerRegistry.h>
 #include <mosaic/loader/MachODependencyGraph.h>
 #include <mosaic/loader/MappedImage.h>
 
@@ -71,6 +76,64 @@ void appendLittle32(std::vector<uint8_t>& bytes, uint32_t value) {
     bytes.push_back(static_cast<uint8_t>(value >> 16U));
     bytes.push_back(static_cast<uint8_t>(value >> 24U));
 }
+
+void appendLittle64(std::vector<uint8_t>& bytes, uint64_t value) {
+    appendLittle32(bytes, static_cast<uint32_t>(value));
+    appendLittle32(bytes, static_cast<uint32_t>(value >> 32U));
+}
+
+#if defined(__APPLE__)
+size_t gProtectedRemapCalls = 0;
+size_t gProtectedRemapLength = 0;
+uint32_t gProtectedRemapCryptId = 0;
+uint32_t gProtectedRemapCpuType = 0;
+uint32_t gProtectedRemapCpuSubtype = 0;
+
+int testProtectedRemap(void* address, size_t length, uint32_t cryptId,
+                       int cpuType, int cpuSubtype) {
+    ++gProtectedRemapCalls;
+    gProtectedRemapLength = length;
+    gProtectedRemapCryptId = cryptId;
+    gProtectedRemapCpuType = static_cast<uint32_t>(cpuType);
+    gProtectedRemapCpuSubtype = static_cast<uint32_t>(cpuSubtype);
+    if (::mprotect(address, length, PROT_READ | PROT_WRITE) != 0) return -1;
+    std::fill_n(static_cast<uint8_t*>(address), length, 0x6c);
+    return 0;
+}
+#endif
+
+class UnsupportedProtectedMaterializer final
+    : public mosaic::loader::ProtectedImageMaterializer {
+public:
+    mosaic::core::Status materializeEncryptedRange(
+        std::string_view, const mosaic::loader::ImageInfo&, uint64_t,
+        std::span<const uint8_t>, std::span<uint8_t>) const override {
+        ++calls;
+        return mosaic::core::Status::error(
+            mosaic::core::StatusCode::Unsupported,
+            "test provider does not support image");
+    }
+
+    mutable size_t calls = 0;
+};
+
+class TestProtectedMaterializer final : public mosaic::loader::ProtectedImageMaterializer {
+public:
+    mosaic::core::Status materializeEncryptedRange(
+        std::string_view, const mosaic::loader::ImageInfo&, uint64_t fileOffset,
+        std::span<const uint8_t> protectedBytes,
+        std::span<uint8_t> destination) const override {
+        ++calls;
+        observedOffset = fileOffset;
+        observedProtectedBytes.assign(protectedBytes.begin(), protectedBytes.end());
+        std::fill(destination.begin(), destination.end(), 0x5a);
+        return mosaic::core::Status::ok();
+    }
+
+    mutable size_t calls = 0;
+    mutable uint64_t observedOffset = 0;
+    mutable std::vector<uint8_t> observedProtectedBytes;
+};
 
 }  // namespace
 
@@ -260,6 +323,138 @@ int main(int argc, char** argv) try {
         require(arm64eImage.architecture == mosaic::loader::Architecture::Arm64e,
                 "thin arm64e image is recognized independently of host ISA");
     }
+
+    // FairPlay-style encrypted ranges are metadata, never executable bytes.
+    {
+        constexpr uint64_t kVmAddress = 0x100000000ULL;
+        constexpr uint32_t kFileSize = 256;
+        constexpr uint32_t kCryptOffset = 128;
+        constexpr uint32_t kCryptSize = 16;
+        std::vector<uint8_t> encrypted;
+        for (auto value : {0xfeedfacfU, 0x0100000cU, 0U, 2U, 2U, 96U, 0U, 0U})
+            appendLittle32(encrypted, value);
+        appendLittle32(encrypted, 0x19); // LC_SEGMENT_64
+        appendLittle32(encrypted, 72);
+        encrypted.resize(encrypted.size() + 16, 0); // segname
+        appendLittle64(encrypted, kVmAddress);
+        appendLittle64(encrypted, kFileSize);
+        appendLittle64(encrypted, 0);
+        appendLittle64(encrypted, kFileSize);
+        for (auto value : {5U, 5U, 0U, 0U}) appendLittle32(encrypted, value);
+        appendLittle32(encrypted, 0x2c); // LC_ENCRYPTION_INFO_64
+        appendLittle32(encrypted, 24);
+        appendLittle32(encrypted, kCryptOffset);
+        appendLittle32(encrypted, kCryptSize);
+        appendLittle32(encrypted, 1); // cryptid
+        appendLittle32(encrypted, 0); // pad
+        encrypted.resize(kFileSize, 0x11);
+        std::fill(encrypted.begin() + kCryptOffset,
+                  encrypted.begin() + kCryptOffset + kCryptSize, 0xa5);
+
+        TemporaryFile encryptedFile(encrypted);
+        mosaic::loader::ImageInfo encryptedInfo;
+        status = loader.inspectImage(encryptedFile.path().string(), encryptedInfo);
+        require(static_cast<bool>(status), status.message);
+        require(encryptedInfo.isEncrypted() && encryptedInfo.encryption.has_value(),
+                "LC_ENCRYPTION_INFO_64 is exposed as protected image metadata");
+        require(encryptedInfo.cpuType == 0x0100000cU && encryptedInfo.cpuSubtype == 0U,
+                "Mach-O CPU metadata is preserved for protected image providers");
+        require(encryptedInfo.encryption->fileOffset == kCryptOffset &&
+                    encryptedInfo.encryption->size == kCryptSize &&
+                    encryptedInfo.encryption->cryptId == 1,
+                "encrypted range preserves cryptoff, cryptsize and cryptid");
+
+        mosaic::loader::MappedImage rejected;
+        status = loader.materializeImage(encryptedFile.path().string(), 0, rejected);
+        require(status.code == mosaic::core::StatusCode::Unsupported,
+                "raw materialization refuses encrypted executable bytes");
+
+        TestProtectedMaterializer materializer;
+        mosaic::loader::MappedImage materialized;
+        status = loader.materializeImage(
+            encryptedFile.path().string(), 0, materialized, &materializer);
+        require(static_cast<bool>(status), status.message);
+        require(materializer.calls == 1 && materializer.observedOffset == kCryptOffset &&
+                    materializer.observedProtectedBytes ==
+                        std::vector<uint8_t>(kCryptSize, 0xa5),
+                "protected materializer receives the original encrypted range exactly once");
+        const auto mappedCryptOffset = materialized.offsetForFileOffset(kCryptOffset, kCryptSize);
+        require(mappedCryptOffset.has_value(), "encrypted file range maps into guest memory");
+        require(std::all_of(materialized.bytes().begin() + *mappedCryptOffset,
+                            materialized.bytes().begin() + *mappedCryptOffset + kCryptSize,
+                            [](uint8_t byte) { return byte == 0x5a; }),
+                "protected materializer output replaces ciphertext only in guest memory");
+
+        auto unsupported = std::make_shared<UnsupportedProtectedMaterializer>();
+        auto fallback = std::make_shared<TestProtectedMaterializer>();
+        mosaic::loader::ProtectedImageMaterializerRegistry registry;
+        registry.add(unsupported);
+        registry.add(fallback);
+        mosaic::loader::MappedImage fallbackImage;
+        status = loader.materializeImage(
+            encryptedFile.path().string(), 0, fallbackImage, &registry);
+        require(static_cast<bool>(status), status.message);
+        require(unsupported->calls == 1 && fallback->calls == 1,
+                "protected materializer registry falls through unsupported providers");
+    }
+
+#if defined(__APPLE__)
+    // Apple FairPlay mappings may require a host-page-aligned superset of the
+    // guest-visible encrypted range. Preserve the exact ARM64e CPU subtype.
+    {
+        const long pageSizeRaw = ::sysconf(_SC_PAGESIZE);
+        require(pageSizeRaw > 0, "host page size is available");
+        const uint32_t pageSize = static_cast<uint32_t>(pageSizeRaw);
+        const uint32_t cryptOffset = pageSize + pageSize / 4;
+        const uint32_t cryptSize = pageSize / 2;
+        const uint32_t fileSize = pageSize * 2;
+
+        std::vector<uint8_t> protectedImage;
+        for (auto value : {0xfeedfacfU, 0x0100000cU, 0x80000002U, 2U, 2U, 96U, 0U, 0U})
+            appendLittle32(protectedImage, value);
+        appendLittle32(protectedImage, 0x19);
+        appendLittle32(protectedImage, 72);
+        protectedImage.resize(protectedImage.size() + 16, 0);
+        appendLittle64(protectedImage, 0x100000000ULL);
+        appendLittle64(protectedImage, fileSize);
+        appendLittle64(protectedImage, 0);
+        appendLittle64(protectedImage, fileSize);
+        for (auto value : {5U, 5U, 0U, 0U}) appendLittle32(protectedImage, value);
+        appendLittle32(protectedImage, 0x2c);
+        appendLittle32(protectedImage, 24);
+        appendLittle32(protectedImage, cryptOffset);
+        appendLittle32(protectedImage, cryptSize);
+        appendLittle32(protectedImage, 1);
+        appendLittle32(protectedImage, 0);
+        protectedImage.resize(fileSize, 0xa5);
+
+        TemporaryFile file(protectedImage);
+        mosaic::loader::ImageInfo info;
+        status = loader.inspectImage(file.path().string(), info);
+        require(static_cast<bool>(status), status.message);
+        require(info.architecture == mosaic::loader::Architecture::Arm64e &&
+                    info.cpuSubtype == 0x80000002U,
+                "protected provider receives original ARM64e subtype capabilities");
+
+        gProtectedRemapCalls = 0;
+        mosaic::loader::AppleProtectedImageMaterializer appleMaterializer(&testProtectedRemap);
+        mosaic::loader::MappedImage imageWithPlaintext;
+        status = loader.materializeImage(
+            file.path().string(), 0, imageWithPlaintext, &appleMaterializer);
+        require(static_cast<bool>(status), status.message);
+        require(gProtectedRemapCalls == 1 && gProtectedRemapLength == pageSize &&
+                    gProtectedRemapCryptId == 1 &&
+                    gProtectedRemapCpuType == 0x0100000cU &&
+                    gProtectedRemapCpuSubtype == 0x80000002U,
+                "Apple provider uses aligned remap and original CPU metadata");
+        const auto offset = imageWithPlaintext.offsetForFileOffset(cryptOffset, cryptSize);
+        require(offset.has_value(), "protected plaintext range maps into guest memory");
+        require(std::all_of(imageWithPlaintext.bytes().begin() + *offset,
+                            imageWithPlaintext.bytes().begin() + *offset + cryptSize,
+                            [](uint8_t byte) { return byte == 0x6c; }),
+                "Apple provider copies only plaintext window into guest memory");
+    }
+#endif
 
     // A universal binary containing only an x86-64 slice is recognized too.
     {

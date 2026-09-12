@@ -21,6 +21,13 @@
 #import "MosaicLocalization.h"
 
 #include <cstring>
+#include <filesystem>
+#include <string>
+
+#include <mosaic/process/ApplicationBundle.h>
+
+NSString* const MOSAICGuestKindMacOS = @"macos";
+NSString* const MOSAICGuestKindUIKit = @"uikit";
 
 namespace {
 
@@ -34,13 +41,91 @@ static NSString* const kDylibCacheVersion = @"22";
 static NSString* const kGuestBundleCacheVersion = @"50";
 static const uint32_t kMHNoDynamicAccess = 0x00000400;
 
+struct GuestBundleLayout {
+    NSString* executablePath = nil;
+    NSString* executableRelativePath = nil;
+    NSString* infoPlistPath = nil;
+    NSDictionary* info = nil;
+    BOOL nativeUIKit = NO;
+};
+
+static BOOL InspectGuestBundle(NSString* bundlePath,
+                               GuestBundleLayout& layout,
+                               NSError** error) {
+    if (bundlePath.length == 0) {
+        if (error != nullptr) {
+            *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:30 userInfo:@{
+                NSLocalizedDescriptionKey : @"Percorso bundle guest vuoto."
+            }];
+        }
+        return NO;
+    }
+
+    mosaic::process::ApplicationInfo application;
+    const auto status = mosaic::process::ApplicationBundle().inspect(
+        std::string(bundlePath.fileSystemRepresentation), application);
+    if (!status) {
+        if (error != nullptr) {
+            NSString* reason = [NSString stringWithUTF8String:status.message.c_str()];
+            *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:30 userInfo:@{
+                NSLocalizedDescriptionKey : reason.length > 0
+                    ? reason : @"Bundle Apple guest non valido."
+            }];
+        }
+        return NO;
+    }
+
+    std::error_code relativeError;
+    std::filesystem::path relative = std::filesystem::relative(
+        std::filesystem::path(application.executablePath),
+        std::filesystem::path(application.bundlePath), relativeError);
+    if (relativeError || relative.empty() || relative.is_absolute()) {
+        if (error != nullptr) {
+            *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:31 userInfo:@{
+                NSLocalizedDescriptionKey : @"L'eseguibile guest non risolve nel bundle."
+            }];
+        }
+        return NO;
+    }
+    for (const auto& component : relative) {
+        if (component == "..") {
+            if (error != nullptr) {
+                *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:31 userInfo:@{
+                    NSLocalizedDescriptionKey : @"L'eseguibile guest risolve fuori dal bundle."
+                }];
+            }
+            return NO;
+        }
+    }
+
+    layout.executablePath = [NSString stringWithUTF8String:application.executablePath.c_str()];
+    layout.executableRelativePath = [NSString stringWithUTF8String:relative.generic_string().c_str()];
+    layout.infoPlistPath = [NSString stringWithUTF8String:application.infoPlistPath.c_str()];
+    layout.info = [NSDictionary dictionaryWithContentsOfFile:layout.infoPlistPath] ?: @{};
+    NSString* rootInfo = [[bundlePath stringByAppendingPathComponent:@"Info.plist"]
+        stringByStandardizingPath];
+    layout.nativeUIKit = [[layout.infoPlistPath stringByStandardizingPath] isEqualToString:rootInfo];
+    return layout.executablePath.length > 0 && layout.executableRelativePath.length > 0;
+}
+
 static NSString* GuestExecutablePath(NSString* bundlePath) {
-    NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:
-        [bundlePath stringByAppendingPathComponent:@"Contents/Info.plist"]];
-    NSString* executable = info[@"CFBundleExecutable"];
-    if (executable.length == 0) return nil;
-    return [bundlePath stringByAppendingPathComponent:
-        [@"Contents/MacOS" stringByAppendingPathComponent:executable]];
+    GuestBundleLayout layout;
+    return InspectGuestBundle(bundlePath, layout, nil) ? layout.executablePath : nil;
+}
+
+static BOOL GuestUsesNativeUIKit(NSString* bundlePath) {
+    GuestBundleLayout layout;
+    return InspectGuestBundle(bundlePath, layout, nil) && layout.nativeUIKit;
+}
+
+static NSString* GuestExecutableRelativePath(NSString* bundlePath) {
+    GuestBundleLayout layout;
+    return InspectGuestBundle(bundlePath, layout, nil) ? layout.executableRelativePath : nil;
+}
+
+static NSDictionary* GuestInfoDictionary(NSString* bundlePath) {
+    GuestBundleLayout layout;
+    return InspectGuestBundle(bundlePath, layout, nil) ? layout.info : @{};
 }
 
 static NSData* GuestExecutableSlice(NSString* bundlePath, NSError** error) {
@@ -59,7 +144,16 @@ static NSData* GuestExecutableSlice(NSString* bundlePath, NSError** error) {
 
     const uint8_t* bytes = static_cast<const uint8_t*>(file.bytes);
     const uint32_t magic = *reinterpret_cast<const uint32_t*>(bytes);
-    if (magic == MH_MAGIC_64) return file;
+    if (magic == MH_MAGIC_64) {
+        const auto* thin = reinterpret_cast<const mach_header_64*>(bytes);
+        if (thin->cputype == CPU_TYPE_ARM64) return file;
+        if (error != nullptr) {
+            *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:4 userInfo:@{
+                NSLocalizedDescriptionKey : @"L'eseguibile guest non è ARM64."
+            }];
+        }
+        return nil;
+    }
     if (magic != FAT_MAGIC && magic != FAT_CIGAM &&
         magic != FAT_MAGIC_64 && magic != FAT_CIGAM_64) {
         if (error != nullptr) {
@@ -149,10 +243,20 @@ static BOOL CachedDylibUsable(NSString* dylibPath,
 }
 
 static NSString* SignedDylibPath(NSString* bundlePath, NSString* cacheTag) {
-    if (cacheTag.length == 0) return [bundlePath stringByAppendingPathComponent:kDylibRelativePath];
-    NSString* relative = [NSString stringWithFormat:@"Contents/Resources/Mosaic/main.%@.dylib",
-                                                    cacheTag];
-    return [bundlePath stringByAppendingPathComponent:relative];
+    if (!GuestUsesNativeUIKit(bundlePath)) {
+        if (cacheTag.length == 0) {
+            return [bundlePath stringByAppendingPathComponent:kMacDylibRelativePath];
+        }
+        NSString* relative = [NSString stringWithFormat:@"Contents/Resources/Mosaic/main.%@.dylib",
+                                                        cacheTag];
+        return [bundlePath stringByAppendingPathComponent:relative];
+    }
+
+    NSString* fileName = cacheTag.length > 0
+        ? [NSString stringWithFormat:@"main.%@.dylib", cacheTag]
+        : @"main.dylib";
+    return [[bundlePath stringByAppendingPathComponent:kMobileRuntimeDirectory]
+        stringByAppendingPathComponent:fileName];
 }
 
 #if TARGET_OS_IOS
@@ -198,6 +302,12 @@ static NSData* OptionalARM64MachOSlice(NSString* path) {
     return nil;
 }
 
+static BOOL NativeUIKitSecondaryBundleRelativePath(NSString* relative) {
+    return [relative hasPrefix:@"PlugIns/"] ||
+           [relative hasPrefix:@"AppClips/"] ||
+           [relative hasPrefix:@"Watch/"];
+}
+
 static NSString* SafeCacheComponent(NSString* value) {
     NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
         @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
@@ -207,16 +317,16 @@ static NSString* SafeCacheComponent(NSString* value) {
 }
 
 static NSString* GuestBundleCacheKey(NSString* bundlePath) {
-    NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:
-        [bundlePath stringByAppendingPathComponent:@"Contents/Info.plist"]] ?: @{};
+    NSDictionary* info = GuestInfoDictionary(bundlePath);
     NSString* executablePath = GuestExecutablePath(bundlePath);
     NSDictionary* attributes = [NSFileManager.defaultManager attributesOfItemAtPath:executablePath error:nil] ?: @{};
     const unsigned long long size = [attributes[NSFileSize] unsignedLongLongValue];
     const long long modified = static_cast<long long>([attributes[NSFileModificationDate] timeIntervalSince1970]);
-    NSString* raw = [NSString stringWithFormat:@"%@-%@-%@-%llu-%lld-v%@",
+    NSString* guestKind = GuestUsesNativeUIKit(bundlePath) ? MOSAICGuestKindUIKit : MOSAICGuestKindMacOS;
+    NSString* raw = [NSString stringWithFormat:@"%@-%@-%@-%@-%llu-%lld-v%@",
         info[@"CFBundleIdentifier"] ?: bundlePath.lastPathComponent,
         info[@"CFBundleShortVersionString"] ?: @"0", info[@"CFBundleVersion"] ?: @"0",
-        size, modified, kGuestBundleCacheVersion];
+        guestKind, size, modified, kGuestBundleCacheVersion];
     return SafeCacheComponent(raw);
 }
 
@@ -302,8 +412,9 @@ NSString* MOSAICPrepareSignedGuestDylib(NSString* bundlePath,
     NSString* aotPath = [bundlePath stringByAppendingPathComponent:kAOTRelativePath];
     NSString* dylibPath = SignedDylibPath(bundlePath, cacheTag);
     NSString* versionPath = [dylibPath stringByAppendingString:@".version"];
-    NSString* expectedVersion = [NSString stringWithFormat:@"%@|%@",
-                                  kDylibCacheVersion, signingIdentifier ?: @""];
+    NSString* guestKind = GuestUsesNativeUIKit(bundlePath) ? MOSAICGuestKindUIKit : MOSAICGuestKindMacOS;
+    NSString* expectedVersion = [NSString stringWithFormat:@"%@|%@|%@",
+                                  kDylibCacheVersion, signingIdentifier ?: @"", guestKind];
     NSFileManager* fileManager = NSFileManager.defaultManager;
 
     if ([fileManager fileExistsAtPath:dylibPath] &&
@@ -322,7 +433,9 @@ NSString* MOSAICPrepareSignedGuestDylib(NSString* bundlePath,
     NSError* innerError = nil;
     NSData* machO = GuestExecutableSlice(bundlePath, &innerError);
     if (machO == nil) { if (error != nullptr) *error = innerError; return nil; }
-    NSData* patched = MOSAICPatchGuestMachO(machO, @"main.dylib", &innerError);
+    NSData* converted = MOSAICPatchGuestMachO(machO, @"main.dylib", &innerError);
+    NSData* patched = converted != nil
+        ? MOSAICPatchConvertedGuestExecutablePaths(converted, &innerError) : nil;
     if (patched == nil) { if (error != nullptr) *error = innerError; return nil; }
 
     MOSAICSigningIdentity* identity = MOSAICLoadIdentityForGuests(&innerError);
@@ -341,7 +454,11 @@ NSString* MOSAICPrepareSignedGuestDylib(NSString* bundlePath,
     if (signedImage == nil) { if (error != nullptr) *error = innerError; return nil; }
 
     NSString* directory = [dylibPath stringByDeletingLastPathComponent];
-    [fileManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    if (![fileManager createDirectoryAtPath:directory
+                withIntermediateDirectories:YES attributes:nil error:&innerError]) {
+        if (error != nullptr) *error = innerError;
+        return nil;
+    }
     NSString* temporaryPath = [directory stringByAppendingPathComponent:
         [NSString stringWithFormat:@".%@.%@.tmp", dylibPath.lastPathComponent,
                                    NSUUID.UUID.UUIDString]];
@@ -388,6 +505,10 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
         return nil;
     }
 
+    GuestBundleLayout layout;
+    if (!InspectGuestBundle(bundlePath, layout, error)) return nil;
+    const BOOL nativeUIKit = layout.nativeUIKit;
+    NSString* guestKind = nativeUIKit ? MOSAICGuestKindUIKit : MOSAICGuestKindMacOS;
     NSString* cacheKey = GuestBundleCacheKey(bundlePath);
     // Slot app-group containers can be recreated when the host/appex bundle is
     // reinstalled during development. Keep the expensive prepared closure in
@@ -428,8 +549,11 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
         prepared.bundleURL = cachedBundle;
         prepared.cacheKey = cacheKey;
         prepared.executableRelativePath = executableRelative;
-        prepared.startupGracePeriod = [fileManager fileExistsAtPath:
-            [cachedBundle.path stringByAppendingPathComponent:@"Contents/Frameworks"]] ? 5.0 : 0.5;
+        prepared.guestKind = guestKind;
+        prepared.bundleIdentifier = layout.info[@"CFBundleIdentifier"];
+        prepared.startupGracePeriod = nativeUIKit ? 1.0 :
+            ([fileManager fileExistsAtPath:[cachedBundle.path stringByAppendingPathComponent:frameworksRelative]]
+                ? 5.0 : 0.5);
         return prepared;
     }
 
@@ -452,6 +576,13 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
         ![fileManager copyItemAtURL:[NSURL fileURLWithPath:bundlePath] toURL:temporaryBundle error:error]) {
         [fileManager removeItemAtURL:temporaryRoot error:nil];
         return nil;
+    }
+
+    if (nativeUIKit) {
+        // Slot-specific transformed main images are source-side caches only;
+        // never let them become part of the guest's visible application bundle.
+        [fileManager removeItemAtPath:[temporaryBundle.path stringByAppendingPathComponent:kMobileRuntimeDirectory]
+                               error:nil];
     }
 
     NSString* stagedMain = [temporaryBundle.path stringByAppendingPathComponent:executableRelative];
@@ -570,7 +701,7 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
             patched = nil;
             if (signedImage == nil && executableHandoffImage) {
                 if (outputHandler != nil) outputHandler([NSString stringWithFormat:
-                    @"SDK/AOT: helper non preparabile %@ (%@)", relative.lastPathComponent,
+                    @"SDK/runtime: helper non preparabile %@ (%@)", relative.lastPathComponent,
                     patchError.localizedDescription ?: @"layout non supportato"]);
                 continue;
             }
@@ -613,19 +744,28 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
     EvictStaleGuestBundleCaches(bundlesRoot, cacheKey);
 
     if (outputHandler != nil) {
-        outputHandler([NSString stringWithFormat:
-            @"Bundle AOT Slot pronto: %lu dipendenze native firmate, %lu Qt QPA sostituit%@.",
-            (unsigned long)signedDependencyCount,
-            (unsigned long)qtQPAReplacementCount,
-            qtQPAReplacementCount == 1 ? @"o" : @"i"]);
+        if (nativeUIKit) {
+            outputHandler([NSString stringWithFormat:
+                @"Bundle iOS/iPadOS Slot pronto: %lu immagini native firmate; componenti secondari preservati.",
+                (unsigned long)signedDependencyCount]);
+        } else {
+            outputHandler([NSString stringWithFormat:
+                @"Bundle AOT Slot pronto: %lu dipendenze native firmate, %lu Qt QPA sostituit%@.",
+                (unsigned long)signedDependencyCount,
+                (unsigned long)qtQPAReplacementCount,
+                qtQPAReplacementCount == 1 ? @"o" : @"i"]);
+        }
     }
 
     MOSAICPreparedGuestBundle* prepared = [[MOSAICPreparedGuestBundle alloc] init];
     prepared.bundleURL = cachedBundle;
     prepared.cacheKey = cacheKey;
     prepared.executableRelativePath = executableRelative;
-    prepared.startupGracePeriod = [fileManager fileExistsAtPath:
-        [cachedBundle.path stringByAppendingPathComponent:@"Contents/Frameworks"]] ? 5.0 : 0.5;
+    prepared.guestKind = guestKind;
+    prepared.bundleIdentifier = layout.info[@"CFBundleIdentifier"];
+    prepared.startupGracePeriod = nativeUIKit ? 1.0 :
+        ([fileManager fileExistsAtPath:[cachedBundle.path stringByAppendingPathComponent:frameworksRelative]]
+            ? 5.0 : 0.5);
     return prepared;
 }
 #endif

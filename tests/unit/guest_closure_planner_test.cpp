@@ -28,7 +28,7 @@ void writeDylibCommand(uint8_t* destination, uint32_t command,
     auto* dylib = reinterpret_cast<dylib_command*>(destination);
     dylib->cmd = command;
     dylib->cmdsize = kDylibCommandSize;
-    dylib->dylib.name = sizeof(dylib_command);
+    dylib->dylib.name.offset = sizeof(dylib_command);
     const size_t capacity = kDylibCommandSize - sizeof(dylib_command);
     if (name.size() + 1 > capacity) std::abort();
     std::memcpy(destination + sizeof(dylib_command), name.c_str(), name.size() + 1);

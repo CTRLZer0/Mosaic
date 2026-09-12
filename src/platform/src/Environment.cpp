@@ -16,6 +16,10 @@
 #include <windows.h>
 #endif
 
+#if !defined(_WIN32)
+extern char** environ;
+#endif
+
 namespace mosaic::platform {
 namespace {
 
@@ -81,8 +85,7 @@ char** environmentEntries() {
     rebuildCacheLocked();
     return environmentCache().data();
 #else
-    extern char** environ;
-    return environ;
+    return ::environ;
 #endif
 }
 

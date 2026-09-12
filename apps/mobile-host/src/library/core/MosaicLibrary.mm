@@ -3,7 +3,7 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: safe import, persistence and lifecycle metadata for guest bundles.
+ * Module: safe import, persistence and lifecycle metadata for Apple guest bundles.
  * Changelog:
  * - 2026-09-02: accept PKG and XIP application containers without executing installer scripts.
  * - 2026-08-29: make shared VFS storage authoritative for Applications and AppData.
@@ -21,13 +21,116 @@
 #import "../../../../src/platform/ios/MosaicSharedVFSStorage.h"
 #import "MosaicLocalization.h"
 
+#include <filesystem>
+#include <string>
+
+#include <mosaic/process/ApplicationBundle.h>
+
 NS_ASSUME_NONNULL_BEGIN
 
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 
-/// URL of the bundle's AOT image.
+/// URL of a macOS guest's AOT image. Native mobile guests intentionally do not
+/// synthesize this artifact: their ARM64 executable is prepared directly for a
+/// runner slot by the normal launch pipeline.
 static NSString* AOTImagePathForBundle(NSString* bundlePath) {
     return [bundlePath stringByAppendingPathComponent:kAOTRelativePath];
+}
+
+static NSError* MOSAICLibraryError(NSInteger code, NSString* message) {
+    return [NSError errorWithDomain:@"dev.mosaic.library"
+                               code:code
+                           userInfo:@{NSLocalizedDescriptionKey : message ?: @"Errore libreria."}];
+}
+
+static NSString* MOSAICStringFromStd(const std::string& value) {
+    return value.empty() ? @"" : [NSString stringWithUTF8String:value.c_str()];
+}
+
+static BOOL MOSAICRelativeExecutablePath(const mosaic::process::ApplicationInfo& application,
+                                         NSString** output,
+                                         NSError** error) {
+    std::error_code pathError;
+    const std::filesystem::path root(application.bundlePath);
+    const std::filesystem::path executable(application.executablePath);
+    const std::filesystem::path relative = std::filesystem::relative(executable, root, pathError);
+    if (pathError || relative.empty() || relative.is_absolute()) {
+        if (error != nullptr) {
+            *error = MOSAICLibraryError(3, @"Impossibile risolvere l'eseguibile nel bundle selezionato.");
+        }
+        return NO;
+    }
+    for (const auto& component : relative) {
+        if (component == "..") {
+            if (error != nullptr) {
+                *error = MOSAICLibraryError(3, @"L'eseguibile principale risolve fuori dal bundle.");
+            }
+            return NO;
+        }
+    }
+    NSString* value = MOSAICStringFromStd(relative.generic_string());
+    if (value.length == 0) {
+        if (error != nullptr) *error = MOSAICLibraryError(3, @"Percorso eseguibile non valido.");
+        return NO;
+    }
+    if (output != nullptr) *output = value;
+    return YES;
+}
+
+static BOOL MOSAICInspectAppleBundle(NSURL* bundleURL,
+                                     NSDictionary** infoDictionary,
+                                     NSString** executableRelativePath,
+                                     MOSAICGuestKind* guestKind,
+                                     NSError** error) {
+    mosaic::process::ApplicationInfo application;
+    const auto status = mosaic::process::ApplicationBundle().inspect(
+        std::string(bundleURL.path.fileSystemRepresentation), application);
+    if (!status) {
+        if (error != nullptr) {
+            NSString* reason = [NSString stringWithUTF8String:status.message.c_str()];
+            *error = MOSAICLibraryError(2, reason.length > 0
+                ? reason
+                : @"Il bundle non contiene metadati o un eseguibile Apple validi.");
+        }
+        return NO;
+    }
+
+    NSString* relativeExecutable = nil;
+    if (!MOSAICRelativeExecutablePath(application, &relativeExecutable, error)) return NO;
+
+    NSString* plistPath = MOSAICStringFromStd(application.infoPlistPath);
+    NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+    if (![info isKindOfClass:NSDictionary.class]) {
+        if (error != nullptr) *error = MOSAICLibraryError(2, @"Info.plist non è leggibile.");
+        return NO;
+    }
+
+    if (infoDictionary != nullptr) *infoDictionary = info;
+    if (executableRelativePath != nullptr) *executableRelativePath = relativeExecutable;
+    if (guestKind != nullptr) {
+        *guestKind = application.isNativeMobileApplication()
+            ? MOSAICGuestKindUIKit : MOSAICGuestKindMacOS;
+    }
+    return YES;
+}
+
+static MOSAICMobileDeviceFamily MOSAICDeviceFamiliesFromInfo(NSDictionary* info,
+                                                             MOSAICGuestKind kind) {
+    if (kind != MOSAICGuestKindUIKit) return MOSAICMobileDeviceFamilyNone;
+    NSArray* rawFamilies = [info[@"UIDeviceFamily"] isKindOfClass:NSArray.class]
+        ? info[@"UIDeviceFamily"] : nil;
+    MOSAICMobileDeviceFamily families = MOSAICMobileDeviceFamilyNone;
+    for (id value in rawFamilies) {
+        NSInteger family = [value respondsToSelector:@selector(integerValue)] ? [value integerValue] : 0;
+        if (family == 1) families |= MOSAICMobileDeviceFamilyIPhone;
+        if (family == 2) families |= MOSAICMobileDeviceFamilyIPad;
+    }
+    // Older or hand-built bundles may omit UIDeviceFamily. Let the runtime
+    // attempt the native path rather than rejecting an otherwise valid ARM64 app.
+    if (families == MOSAICMobileDeviceFamilyNone) {
+        families = MOSAICMobileDeviceFamilyIPhone | MOSAICMobileDeviceFamilyIPad;
+    }
+    return families;
 }
 
 /// Data model ------------------------------------------------------------------
@@ -48,6 +151,19 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
     return [MOSAICLibraryManager.sharedManager bundleURLForEntry:self];
 }
 
+- (BOOL)isNativeMobileApplication {
+    return self.guestKind == MOSAICGuestKindUIKit;
+}
+
+- (NSString*)platformLabel {
+    if (!self.nativeMobileApplication) return @"macOS";
+    BOOL iphone = (self.mobileDeviceFamilies & MOSAICMobileDeviceFamilyIPhone) != 0;
+    BOOL ipad = (self.mobileDeviceFamilies & MOSAICMobileDeviceFamilyIPad) != 0;
+    if (ipad && !iphone) return @"iPadOS";
+    if (iphone && !ipad) return @"iOS";
+    return @"iOS / iPadOS";
+}
+
 @end
 
 /// Icon helpers ----------------------------------------------------------------
@@ -55,8 +171,8 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
 @implementation MOSAICLibraryEntry (Icons)
 
 - (nullable NSURL*)ICNSURL {
-    NSURL* resources =
-        [self.bundleURL URLByAppendingPathComponent:@"Contents/Resources"];
+    if (self.nativeMobileApplication) return nil;
+    NSURL* resources = [self.bundleURL URLByAppendingPathComponent:@"Contents/Resources"];
     NSArray<NSURL*>* files = [NSFileManager.defaultManager
         contentsOfDirectoryAtURL:resources
         includingPropertiesForKeys:nil
@@ -87,9 +203,6 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
     if (bytes[0] != 'i' || bytes[1] != 'c' || bytes[2] != 'n' || bytes[3] != 's') {
         return nil;
     }
-    // Chunk types that carry PNG payloads, from the 1024px modern ones down to
-    // the legacy 16/32px sizes. We still scan the whole file and pick the
-    // largest decodable payload regardless of file order.
     static const char* const kPNGChunkTypes[] = {
         "ic10", "ic14", "ic13", "ic09", "ic12", "ic08",
         "icp6", "ic07", "ic11", "icp5", "icp4",
@@ -104,8 +217,7 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
         }
         for (size_t i = 0; i < sizeof(kPNGChunkTypes) / sizeof(kPNGChunkTypes[0]); ++i) {
             if (memcmp(bytes + offset, kPNGChunkTypes[i], 4) == 0) {
-                NSData* payload = [data subdataWithRange:
-                    NSMakeRange(offset + 8, chunkLength - 8)];
+                NSData* payload = [data subdataWithRange:NSMakeRange(offset + 8, chunkLength - 8)];
                 UIImage* image = [UIImage imageWithData:payload];
                 if (image != nil) {
                     CGFloat pixels = image.size.width * image.size.height;
@@ -148,10 +260,6 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         manager = [[MOSAICLibraryManager alloc] init];
-        // A File Provider extension cannot access the host's private Documents
-        // container. Migrate once into a dedicated app group and make that
-        // shared VFS authoritative. The migration is copy-only; legacy source
-        // data remains available as a rollback path.
         NSError* migrationError = nil;
         (void)MOSAICMigrateLegacyVFSIfNeeded(manager.documentsDirectory, &migrationError);
         if (migrationError != nil) {
@@ -198,9 +306,6 @@ static NSURL* MOSAICWritableApplicationsDirectory(NSURL* documentsDirectory) {
         return preferred;
     }
 
-    // A developer file transfer can leave Documents/Applications owned by a
-    // different sandbox identity. Keep existing data untouched and use an
-    // app-owned recovery directory until the original directory is writable.
     NSURL* recovery = [documentsDirectory URLByAppendingPathComponent:@"MosaicApplications"
                                                               isDirectory:YES];
     [fileManager createDirectoryAtURL:recovery
@@ -213,8 +318,7 @@ static NSURL* MOSAICWritableApplicationsDirectory(NSURL* documentsDirectory) {
 static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
                                           NSURL* destinationURL,
                                           NSError** error) {
-    NSFileCoordinator* coordinator = [[NSFileCoordinator alloc]
-        initWithFilePresenter:nil];
+    NSFileCoordinator* coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
     __block BOOL copied = NO;
     __block NSError* copyError = nil;
     NSError* coordinationError = nil;
@@ -226,13 +330,8 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
                                                        toURL:destinationURL
                                                        error:&copyError];
     }];
-    if (copied) {
-        return YES;
-    }
+    if (copied) return YES;
 
-    // Some File Provider implementations expose a readable security-scoped
-    // URL but reject NSFileCoordinator. Retry the same operation directly;
-    // the staging destination is private and cannot collide with another run.
     [NSFileManager.defaultManager removeItemAtURL:destinationURL error:nil];
     NSError* directCopyError = nil;
     if ([NSFileManager.defaultManager copyItemAtURL:sourceURL
@@ -240,9 +339,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
                                                error:&directCopyError]) {
         return YES;
     }
-    if (error != nullptr) {
-        *error = directCopyError ?: copyError ?: coordinationError;
-    }
+    if (error != nullptr) *error = directCopyError ?: copyError ?: coordinationError;
     return NO;
 }
 
@@ -254,9 +351,6 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             return shared;
         }
     }
-    // Unsigned developer/simulator-style environments may not have the app
-    // group provisioned. Preserve the historical private fallback rather than
-    // making the library unusable.
     return MOSAICWritableApplicationsDirectory(self.documentsDirectory);
 }
 
@@ -284,8 +378,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     if (root == nil) {
         root = [self.documentsDirectory URLByAppendingPathComponent:@"AppData" isDirectory:YES];
     }
-    NSURL* directory = [root URLByAppendingPathComponent:entry.entryID
-                                            isDirectory:YES];
+    NSURL* directory = [root URLByAppendingPathComponent:entry.entryID isDirectory:YES];
     if (create) {
         [NSFileManager.defaultManager createDirectoryAtURL:directory
                                withIntermediateDirectories:YES
@@ -297,16 +390,16 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
 
 - (BOOL)resetAppDataForEntry:(MOSAICLibraryEntry*)entry error:(NSError**)error {
     NSURL* directory = [self appDataDirectoryForEntry:entry create:NO];
-    if (![NSFileManager.defaultManager fileExistsAtPath:directory.path]) {
-        return YES;
-    }
-    if (![NSFileManager.defaultManager removeItemAtURL:directory error:error]) {
-        return NO;
-    }
+    if (![NSFileManager.defaultManager fileExistsAtPath:directory.path]) return YES;
+    if (![NSFileManager.defaultManager removeItemAtURL:directory error:error]) return NO;
     return [self appDataDirectoryForEntry:entry create:YES] != nil;
 }
 
 - (BOOL)isAOTReady:(MOSAICLibraryEntry*)entry {
+    // This legacy readiness API is consumed by launch/detail surfaces that
+    // historically only knew the macOS AOT path. A native mobile app requires
+    // no AOT artifact, so it is already preparation-ready for those callers.
+    if (entry.nativeMobileApplication) return YES;
     NSString* aotPath = AOTImagePathForBundle([self bundleURLForEntry:entry].path);
     return [NSFileManager.defaultManager fileExistsAtPath:aotPath];
 }
@@ -322,11 +415,12 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     if (!MOSAICArchitectureIsSupported(MOSAICDetectArchitecture(bundleURL.path))) {
         return MOSAICCompatibilityStateUnsupported;
     }
+    if (entry.nativeMobileApplication) {
+        return MOSAICCompatibilityStateReady;
+    }
     if ([self isAOTReady:entry]) {
         return MOSAICCompatibilityStateReady;
     }
-    // Until the analyzer can provide a more granular profile, an imported
-    // bundle without an AOT image is actionable rather than unsupported.
     return MOSAICCompatibilityStatePreparationRequired;
 }
 
@@ -342,22 +436,17 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
 
 - (void)reload {
     NSData* data = [NSData dataWithContentsOfFile:self.indexURL.path];
-    if (!data) {
-        return;
-    }
+    if (!data) return;
     NSError* parseError = nil;
     NSArray* json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError];
-    if (![json isKindOfClass:[NSArray class]]) {
-        return;
-    }
+    if (![json isKindOfClass:[NSArray class]]) return;
+
     NSDateFormatter* formatter = [self isoFormatter];
     [_apps removeAllObjects];
     NSMutableSet<NSString*>* seenRelativePaths = [NSMutableSet set];
     BOOL removedDuplicates = NO;
     for (NSDictionary* item in json) {
-        if (![item isKindOfClass:[NSDictionary class]]) {
-            continue;
-        }
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
         MOSAICLibraryEntry* entry = [[MOSAICLibraryEntry alloc] init];
         entry.entryID = item[@"id"];
         entry.name = item[@"name"];
@@ -367,6 +456,12 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         entry.relativePath = item[@"relativePath"];
         entry.importedAt = [formatter dateFromString:item[@"importedAt"]];
         entry.lastLaunchAt = [formatter dateFromString:item[@"lastLaunchAt"]];
+        entry.guestKind = item[@"guestKind"] != nil
+            ? (MOSAICGuestKind)[item[@"guestKind"] integerValue]
+            : MOSAICGuestKindMacOS;
+        entry.mobileDeviceFamilies = item[@"mobileDeviceFamilies"] != nil
+            ? (MOSAICMobileDeviceFamily)[item[@"mobileDeviceFamilies"] unsignedIntegerValue]
+            : MOSAICMobileDeviceFamilyNone;
         entry.launchCount = [item[@"launchCount"] integerValue];
         entry.totalExecutionTime = [item[@"totalExecutionTime"] doubleValue];
         entry.orderIndex = [item[@"orderIndex"] integerValue];
@@ -379,9 +474,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             removedDuplicates = YES;
         }
     }
-    if (removedDuplicates) {
-        [self save];
-    }
+    if (removedDuplicates) [self save];
 }
 
 - (void)save {
@@ -391,18 +484,14 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         NSMutableDictionary* item = [NSMutableDictionary dictionary];
         item[@"id"] = entry.entryID;
         item[@"name"] = entry.name;
-        if (entry.bundleIdentifier) {
-            item[@"bundleIdentifier"] = entry.bundleIdentifier;
-        }
-        if (entry.version) {
-            item[@"version"] = entry.version;
-        }
+        if (entry.bundleIdentifier) item[@"bundleIdentifier"] = entry.bundleIdentifier;
+        if (entry.version) item[@"version"] = entry.version;
         item[@"executablePath"] = entry.executablePath;
         item[@"relativePath"] = entry.relativePath;
+        item[@"guestKind"] = @(entry.guestKind);
+        item[@"mobileDeviceFamilies"] = @(entry.mobileDeviceFamilies);
         item[@"importedAt"] = [formatter stringFromDate:entry.importedAt];
-        if (entry.lastLaunchAt) {
-            item[@"lastLaunchAt"] = [formatter stringFromDate:entry.lastLaunchAt];
-        }
+        if (entry.lastLaunchAt) item[@"lastLaunchAt"] = [formatter stringFromDate:entry.lastLaunchAt];
         item[@"launchCount"] = @(entry.launchCount);
         item[@"totalExecutionTime"] = @(entry.totalExecutionTime);
         item[@"orderIndex"] = @(entry.orderIndex);
@@ -412,9 +501,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     NSData* data = [NSJSONSerialization dataWithJSONObject:json
                                                    options:NSJSONWritingPrettyPrinted
                                                      error:&writeError];
-    if (!data || writeError) {
-        return;
-    }
+    if (!data || writeError) return;
     [NSFileManager.defaultManager createDirectoryAtURL:self.applicationsDirectory
                            withIntermediateDirectories:YES
                                             attributes:nil
@@ -439,12 +526,12 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         if (progress) progress(itemIndex, urls.count, 0.0);
         NSError* error = nil;
         NSString* extension = url.pathExtension.lowercaseString;
-        BOOL isZip = [extension isEqualToString:@"zip"];
+        BOOL isArchive = [extension isEqualToString:@"zip"] || [extension isEqualToString:@"ipa"];
         BOOL isDiskImage = [extension isEqualToString:@"dmg"];
         BOOL isPackage = [extension isEqualToString:@"pkg"];
         BOOL isXIP = [extension isEqualToString:@"xip"];
         MOSAICLibraryEntry* entry = nil;
-        if (isZip) {
+        if (isArchive) {
             entry = [self importArchiveAtURL:url error:&error];
         } else if (isDiskImage) {
             entry = [self importDiskImageAtURL:url
@@ -479,12 +566,8 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         }
         itemIndex += 1;
     }
-    if (imported.count > 0) {
-        [self save];
-    }
-    if (errors != nullptr) {
-        *errors = [failures copy];
-    }
+    if (imported.count > 0) [self save];
+    if (errors != nullptr) *errors = [failures copy];
     return [imported copy];
 }
 
@@ -492,8 +575,11 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     BOOL scoped = [url startAccessingSecurityScopedResource];
     NSURL* temporaryRoot = nil;
     @try {
-        NSString* bundleName = url.lastPathComponent.length > 0
-            ? url.lastPathComponent : @"Guest.app";
+        NSString* bundleName = url.lastPathComponent.length > 0 ? url.lastPathComponent : @"Guest.app";
+        if (![bundleName.pathExtension.lowercaseString isEqualToString:@"app"]) {
+            if (error != nullptr) *error = MOSAICLibraryError(2, @"L'elemento selezionato non è un bundle .app.");
+            return nil;
+        }
         temporaryRoot = [NSURL fileURLWithPath:
             [NSTemporaryDirectory() stringByAppendingPathComponent:
                 [@"MosaicBundle-" stringByAppendingString:NSUUID.UUID.UUIDString]]
@@ -504,8 +590,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
                                                             error:error]) {
             return nil;
         }
-        NSURL* stagedBundle = [temporaryRoot URLByAppendingPathComponent:bundleName
-                                                                isDirectory:YES];
+        NSURL* stagedBundle = [temporaryRoot URLByAppendingPathComponent:bundleName isDirectory:YES];
         NSError* materializeError = nil;
         if (!MOSAICMaterializeProviderItem(url, stagedBundle, &materializeError)) {
             if (error != nullptr) {
@@ -561,20 +646,16 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             }
             return nil;
         }
-        NSURL* destination =
-            [applicationsDirectory URLByAppendingPathComponent:bundleName isDirectory:YES];
+
+        NSURL* destination = [applicationsDirectory URLByAppendingPathComponent:bundleName isDirectory:YES];
         NSURL* backup = nil;
         if ([NSFileManager.defaultManager fileExistsAtPath:destination.path]) {
             backup = [applicationsDirectory URLByAppendingPathComponent:
                 [NSString stringWithFormat:@".%@.%@.backup", bundleName, NSUUID.UUID.UUIDString]
                                                                isDirectory:YES];
             NSError* backupError = nil;
-            if (![NSFileManager.defaultManager moveItemAtURL:destination
-                                                        toURL:backup
-                                                        error:&backupError]) {
-                if (error != nullptr) {
-                    *error = backupError;
-                }
+            if (![NSFileManager.defaultManager moveItemAtURL:destination toURL:backup error:&backupError]) {
+                if (error != nullptr) *error = backupError;
                 return nil;
             }
         }
@@ -591,9 +672,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         }
 
         NSError* moveError = nil;
-        if (![NSFileManager.defaultManager moveItemAtURL:stagedBundle
-                                                    toURL:destination
-                                                    error:&moveError]) {
+        if (![NSFileManager.defaultManager moveItemAtURL:stagedBundle toURL:destination error:&moveError]) {
             if (backup != nil) {
                 [compactStorage forgetBundleAtURL:backup applicationsRoot:applicationsDirectory];
                 [NSFileManager.defaultManager moveItemAtURL:backup
@@ -603,6 +682,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             if (error != nullptr) {
                 *error = moveError;
             }
+            if (error != nullptr) *error = moveError;
             return nil;
         }
 
@@ -632,25 +712,21 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
                                                          info:info
                                                    bundleName:bundleName
                                               executablePath:executableRelative];
+        entry.guestKind = guestKind;
+        entry.mobileDeviceFamilies = MOSAICDeviceFamiliesFromInfo(info, guestKind);
         NSIndexSet* replacedEntries = [_apps indexesOfObjectsPassingTest:^BOOL(
             MOSAICLibraryEntry* candidate, NSUInteger index, BOOL* stop) {
             (void)index;
             (void)stop;
             return [candidate.relativePath isEqualToString:bundleName];
         }];
-        if (replacedEntries.count > 0) {
-            [_apps removeObjectsAtIndexes:replacedEntries];
-        }
+        if (replacedEntries.count > 0) [_apps removeObjectsAtIndexes:replacedEntries];
         entry.orderIndex = (NSInteger)_apps.count;
         [_apps addObject:entry];
         return entry;
     } @finally {
-        if (scoped) {
-            [url stopAccessingSecurityScopedResource];
-        }
-        if (temporaryRoot != nil) {
-            [NSFileManager.defaultManager removeItemAtURL:temporaryRoot error:nil];
-        }
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        if (temporaryRoot != nil) [NSFileManager.defaultManager removeItemAtURL:temporaryRoot error:nil];
     }
 }
 
@@ -658,17 +734,13 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     BOOL scoped = [url startAccessingSecurityScopedResource];
     NSURL* temporaryDirectory = nil;
     @try {
-        NSString* unique = [[NSUUID UUID] UUIDString];
-        temporaryDirectory =
-            [NSURL fileURLWithPath:[NSTemporaryDirectory()
-                stringByAppendingPathComponent:[@"MosaicImport-" stringByAppendingString:unique]]];
-        NSArray<NSString*>* extracted =
-            [MosaicZip extractArchiveAtURL:url
-                               toDirectory:temporaryDirectory
-                                     error:error];
-        if (!extracted) {
-            return nil;
-        }
+        NSString* unique = NSUUID.UUID.UUIDString;
+        temporaryDirectory = [NSURL fileURLWithPath:[NSTemporaryDirectory()
+            stringByAppendingPathComponent:[@"MosaicImport-" stringByAppendingString:unique]]];
+        NSArray<NSString*>* extracted = [MosaicZip extractArchiveAtURL:url
+                                                           toDirectory:temporaryDirectory
+                                                                 error:error];
+        if (!extracted) return nil;
         NSArray<NSURL*>* bundles = [MosaicZip appBundlesInDirectory:temporaryDirectory];
         if (bundles.count == 0) {
             if (error != nullptr) {
@@ -679,14 +751,9 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             }
             return nil;
         }
-        // Import the first bundle found; the library model has no concept of
-        // archives containing multiple apps.
-        NSURL* bundleURL = bundles.firstObject;
-        return [self importAppBundleAtURL:bundleURL error:error];
+        return [self importAppBundleAtURL:bundles.firstObject error:error];
     } @finally {
-        if (scoped) {
-            [url stopAccessingSecurityScopedResource];
-        }
+        if (scoped) [url stopAccessingSecurityScopedResource];
         if (temporaryDirectory != nil) {
             [NSFileManager.defaultManager removeItemAtURL:temporaryDirectory error:nil];
         }
@@ -706,11 +773,10 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             [@"MosaicDMG-" stringByAppendingString:NSUUID.UUID.UUIDString]]
         isDirectory:YES];
     @try {
-        NSArray<NSURL*>* bundles = [MOSAICDiskImage
-            extractApplicationBundlesAtURL:url
-                             toDirectory:temporaryDirectory
-                                progress:progress
-                                   error:error];
+        NSArray<NSURL*>* bundles = [MOSAICDiskImage extractApplicationBundlesAtURL:url
+                                                                       toDirectory:temporaryDirectory
+                                                                          progress:progress
+                                                                             error:error];
         if (bundles.count == 0) {
             if (error != nullptr && *error == nil) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.library" code:5 userInfo:@{
@@ -787,14 +853,10 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
                                 bundleName:(NSString*)bundleName
                            executablePath:(NSString*)executablePath {
     MOSAICLibraryEntry* entry = [[MOSAICLibraryEntry alloc] init];
-    entry.entryID = [[NSUUID UUID] UUIDString];
-    NSString* displayName = info[@"CFBundleName"];
-    if (displayName.length == 0) {
-        displayName = info[@"CFBundleDisplayName"];
-    }
-    if (displayName.length == 0) {
-        displayName = [bundleName stringByDeletingPathExtension];
-    }
+    entry.entryID = NSUUID.UUID.UUIDString;
+    NSString* displayName = info[@"CFBundleDisplayName"];
+    if (displayName.length == 0) displayName = info[@"CFBundleName"];
+    if (displayName.length == 0) displayName = [bundleName stringByDeletingPathExtension];
     entry.name = displayName;
     entry.bundleIdentifier = info[@"CFBundleIdentifier"];
     entry.version = info[@"CFBundleShortVersionString"];
@@ -802,6 +864,8 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     entry.relativePath = bundleName;
     entry.bundleURL = bundleURL;
     entry.importedAt = [NSDate date];
+    entry.guestKind = MOSAICGuestKindMacOS;
+    entry.mobileDeviceFamilies = MOSAICMobileDeviceFamilyNone;
     entry.orderIndex = (NSInteger)_apps.count;
     return entry;
 }
@@ -839,19 +903,17 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
 
 - (uint64_t)bundleSizeForEntry:(MOSAICLibraryEntry*)entry {
     NSURL* bundleURL = [self bundleURLForEntry:entry];
-    NSDirectoryEnumerator* enumerator =
-        [NSFileManager.defaultManager enumeratorAtURL:bundleURL
-                            includingPropertiesForKeys:@[ NSURLFileSizeKey, NSURLIsDirectoryKey ]
-                                               options:0
-                                          errorHandler:nil];
+    NSDirectoryEnumerator* enumerator = [NSFileManager.defaultManager
+        enumeratorAtURL:bundleURL
+ includingPropertiesForKeys:@[ NSURLFileSizeKey, NSURLIsDirectoryKey ]
+                    options:0
+               errorHandler:nil];
     uint64_t total = 0;
     for (NSURL* fileURL in enumerator) {
         NSNumber* isDirectory = nil;
         NSNumber* fileSize = nil;
         [fileURL getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:nil];
-        if (isDirectory.boolValue) {
-            continue;
-        }
+        if (isDirectory.boolValue) continue;
         [fileURL getResourceValue:&fileSize forKey:NSURLFileSizeKey error:nil];
         total += fileSize.unsignedLongLongValue;
     }
@@ -860,68 +922,99 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
 
 - (uint64_t)totalLibrarySize {
     uint64_t total = 0;
-    for (MOSAICLibraryEntry* entry in _apps) {
-        total += [self bundleSizeForEntry:entry];
-    }
+    for (MOSAICLibraryEntry* entry in _apps) total += [self bundleSizeForEntry:entry];
     return total;
 }
 
 #pragma mark - Icons
 
+- (nullable UIImage*)nativeMobileIconForEntry:(MOSAICLibraryEntry*)entry {
+    if (!entry.nativeMobileApplication || entry.bundleURL == nil) return nil;
+    NSDictionary* info = [NSDictionary dictionaryWithContentsOfURL:
+        [entry.bundleURL URLByAppendingPathComponent:@"Info.plist"]] ?: @{};
+    NSMutableOrderedSet<NSString*>* candidateNames = [NSMutableOrderedSet orderedSet];
+    NSDictionary* icons = [info[@"CFBundleIcons"] isKindOfClass:NSDictionary.class] ? info[@"CFBundleIcons"] : nil;
+    NSDictionary* primary = [icons[@"CFBundlePrimaryIcon"] isKindOfClass:NSDictionary.class]
+        ? icons[@"CFBundlePrimaryIcon"] : nil;
+    NSArray* declared = [primary[@"CFBundleIconFiles"] isKindOfClass:NSArray.class]
+        ? primary[@"CFBundleIconFiles"] : nil;
+    for (NSString* name in declared) {
+        if ([name isKindOfClass:NSString.class] && name.length > 0) [candidateNames addObject:name];
+    }
+    NSArray* legacy = [info[@"CFBundleIconFiles"] isKindOfClass:NSArray.class] ? info[@"CFBundleIconFiles"] : nil;
+    for (NSString* name in legacy) {
+        if ([name isKindOfClass:NSString.class] && name.length > 0) [candidateNames addObject:name];
+    }
+
+    NSArray<NSURL*>* rootFiles = [NSFileManager.defaultManager
+        contentsOfDirectoryAtURL:entry.bundleURL
+        includingPropertiesForKeys:nil options:0 error:nil];
+    for (NSURL* file in rootFiles) {
+        NSString* lower = file.lastPathComponent.lowercaseString;
+        if ([file.pathExtension.lowercaseString isEqualToString:@"png"] &&
+            [lower containsString:@"icon"]) {
+            [candidateNames addObject:file.lastPathComponent];
+        }
+    }
+
+    UIImage* best = nil;
+    CGFloat bestPixels = 0;
+    for (NSString* candidate in candidateNames) {
+        NSMutableArray<NSString*>* names = [NSMutableArray arrayWithObject:candidate];
+        if (candidate.pathExtension.length == 0) [names addObject:[candidate stringByAppendingPathExtension:@"png"]];
+        for (NSString* name in names) {
+            UIImage* image = [UIImage imageWithContentsOfFile:
+                [entry.bundleURL URLByAppendingPathComponent:name].path];
+            if (image == nil) continue;
+            CGFloat pixels = image.size.width * image.size.height * image.scale * image.scale;
+            if (pixels > bestPixels) {
+                best = image;
+                bestPixels = pixels;
+            }
+        }
+    }
+    return best;
+}
+
 - (UIImage*)iconForEntry:(MOSAICLibraryEntry*)entry {
     UIImage* cached = [self.iconCache objectForKey:entry.entryID];
-    if (cached) {
-        return cached;
-    }
-    UIImage* icon = nil;
-    NSURL* icnsURL = entry.ICNSURL;
-    if (icnsURL != nil) {
-        NSData* data = [NSData dataWithContentsOfURL:icnsURL];
-        icon = [MOSAICLibraryEntry imageFromICNSData:data];
-    }
+    if (cached) return cached;
+    UIImage* icon = [self nativeMobileIconForEntry:entry];
     if (!icon) {
-        icon = [self monogramForEntry:entry];
+        NSURL* icnsURL = entry.ICNSURL;
+        if (icnsURL != nil) {
+            NSData* data = [NSData dataWithContentsOfURL:icnsURL];
+            icon = [MOSAICLibraryEntry imageFromICNSData:data];
+        }
     }
-    if (icon) {
-        [self.iconCache setObject:icon forKey:entry.entryID];
-    }
+    if (!icon) icon = [self monogramForEntry:entry];
+    if (icon) [self.iconCache setObject:icon forKey:entry.entryID];
     return icon;
 }
 
 - (UIImage*)monogramForEntry:(MOSAICLibraryEntry*)entry {
-    NSString* initial = entry.name.length > 0
-        ? [[entry.name substringToIndex:1] uppercaseString] : @"?";
+    NSString* initial = entry.name.length > 0 ? [[entry.name substringToIndex:1] uppercaseString] : @"?";
     CGFloat size = 120.0;
     UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat defaultFormat];
-    // Keep the corners transparent. The customization list renders this
-    // fallback directly in a table-cell image view (without the desktop
-    // grid's clipping layer), so an opaque canvas would expose a square
-    // background around the rounded monogram.
     format.opaque = NO;
     format.scale = 3.0;
-    UIGraphicsImageRenderer* renderer =
-        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size) format:format];
+    UIGraphicsImageRenderer* renderer = [[UIGraphicsImageRenderer alloc]
+        initWithSize:CGSizeMake(size, size) format:format];
     return [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
-        UIColor* background = [UIColor colorWithDynamicProvider:^UIColor*(
-            UITraitCollection* traits) {
+        UIColor* background = [UIColor colorWithDynamicProvider:^UIColor*(UITraitCollection* traits) {
             return traits.userInterfaceStyle == UIUserInterfaceStyleDark
                 ? [UIColor colorWithWhite:0.22 alpha:1.0]
                 : [UIColor colorWithWhite:0.92 alpha:1.0];
         }];
         [background setFill];
-        UIBezierPath* path =
-            [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, size, size)
-                                       cornerRadius:size * 0.225];
+        UIBezierPath* path = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, size, size)
+                                                        cornerRadius:size * 0.225];
         [path fill];
-        UIColor* textColor = [UIColor colorWithDynamicProvider:^UIColor*(
-            UITraitCollection* traits) {
-            return traits.userInterfaceStyle == UIUserInterfaceStyleDark
-                ? [UIColor whiteColor]
-                : [UIColor blackColor];
+        UIColor* textColor = [UIColor colorWithDynamicProvider:^UIColor*(UITraitCollection* traits) {
+            return traits.userInterfaceStyle == UIUserInterfaceStyleDark ? UIColor.whiteColor : UIColor.blackColor;
         }];
         NSDictionary* attributes = @{
-            NSFontAttributeName : [UIFont systemFontOfSize:size * 0.45
-                                                     weight:UIFontWeightSemibold],
+            NSFontAttributeName : [UIFont systemFontOfSize:size * 0.45 weight:UIFontWeightSemibold],
             NSForegroundColorAttributeName : textColor,
         };
         CGSize textSize = [initial sizeWithAttributes:attributes];
@@ -945,9 +1038,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
 }
 
 + (NSString*)formattedDate:(NSDate*)date {
-    if (!date) {
-        return @"—";
-    }
+    if (!date) return @"—";
     static NSDateFormatter* formatter;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
