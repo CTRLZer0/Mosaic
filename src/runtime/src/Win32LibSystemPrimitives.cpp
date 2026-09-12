@@ -19,6 +19,7 @@
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
 
+#include "Win32DarwinMath.h"
 #include "Win32GuestHeap.h"
 #include "Win32LibSystemLocale.h"
 #include "Win32LibSystemStrings.h"
@@ -64,6 +65,8 @@ core::Status bindFflush(std::string_view identity,
         return core::Status::ok();
     }, guestAddress);
 }
+
+
 }  // namespace
 
 struct Win32LibSystemPrimitives::Impl {
@@ -481,6 +484,13 @@ core::Status Win32LibSystemPrimitives::bind(
     if (symbol == "__assert_rtn") return bindAssert(symbolName, bridge, guestAddress);
     if (symbol == "_tlv_bootstrap") return bindTLV(symbolName, bridge, *impl_, guestAddress);
     if (symbol == "fflush") return bindFflush(symbolName, bridge, guestAddress);
+    {
+        bool mathHandled = false;
+        auto mathStatus = bindWin32DarwinMathSymbol(
+            "libSystem", symbolName, bridge, guestAddress, mathHandled);
+        if (!mathStatus) return mathStatus;
+        if (mathHandled) return core::Status::ok();
+    }
     if (symbol == "fputc" || symbol == "fputs" || symbol == "vfprintf")
         return bindDiagnosticStdio(symbolName, bridge, guestAddress);
     if (symbol == "pthread_self" || symbol == "pthread_mach_thread_np" ||

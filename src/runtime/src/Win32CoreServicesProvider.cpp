@@ -10,6 +10,7 @@
 #include <Windows.h>
 
 #include <climits>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -20,6 +21,7 @@
 
 #include <mosaic/exec/AArch64HostCallBridge.h>
 
+#include "Win32DarwinMath.h"
 #include "Win32ProviderBridge.h"
 #include "Win32ProviderMemory.h"
 
@@ -40,9 +42,23 @@ struct Collator {
     uint32_t options = 0;
 };
 
+struct FSEventStream {
+    uint64_t callback = 0;
+    uint64_t context = 0;
+    uint64_t paths = 0;
+    uint64_t sinceWhen = 0;
+    uint64_t dispatchQueue = 0;
+    uint64_t latestEventId = 0;
+    uint32_t flags = 0;
+    bool started = false;
+    bool valid = true;
+};
+
 struct State {
     std::mutex mutex;
     std::unordered_map<uint64_t, std::unique_ptr<Collator>> collators;
+    std::unordered_map<uint64_t, std::unique_ptr<FSEventStream>> eventStreams;
+    uint64_t currentEventId = 1;
 };
 
 State& state() {
@@ -269,6 +285,103 @@ core::Status bindDisposeCollator(
         }, guestAddress);
 }
 
+
+core::Status bindCopyDefaultApplicationURL(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress) {
+    return bindWin32ProviderCall("CoreServices", identity, bridge,
+        [](auto& frame) {
+            const uint64_t errorAddress = frame.generalPurpose[2];
+            if (errorAddress != 0) {
+                auto* errorOut = writableGuestBytes(frame, errorAddress, sizeof(uint64_t));
+                if (errorOut == nullptr) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "LaunchServices error output is not writable");
+                }
+                const uint64_t noError = 0;
+                std::memcpy(errorOut, &noError, sizeof(noError));
+            }
+            // Windows associations do not identify a Darwin application bundle.
+            // A null result is the native LaunchServices failure contract and lets
+            // callers use their platform-independent fallback without fabricated data.
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+core::Status bindFSEventStream(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress) {
+    const std::string symbol(bareSymbol(identity));
+    return bindWin32ProviderCall("CoreServices", identity, bridge,
+        [symbol](auto& frame) {
+            if (symbol == "FSEventStreamCreate") {
+                auto stream = std::make_unique<FSEventStream>();
+                stream->callback = frame.generalPurpose[1];
+                stream->context = frame.generalPurpose[2];
+                stream->paths = frame.generalPurpose[3];
+                stream->sinceWhen = frame.generalPurpose[4];
+                stream->flags = static_cast<uint32_t>(frame.generalPurpose[5]);
+                std::lock_guard lock(state().mutex);
+                stream->latestEventId = state().currentEventId;
+                const uint64_t token = reinterpret_cast<uint64_t>(stream.get());
+                state().eventStreams.emplace(token, std::move(stream));
+                frame.generalPurpose[0] = token;
+                return core::Status::ok();
+            }
+            if (symbol == "FSEventsGetCurrentEventId") {
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = state().currentEventId;
+                return core::Status::ok();
+            }
+            const uint64_t token = frame.generalPurpose[0];
+            std::lock_guard lock(state().mutex);
+            const auto found = state().eventStreams.find(token);
+            if (symbol == "FSEventStreamRelease") {
+                if (found != state().eventStreams.end()) state().eventStreams.erase(found);
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (found == state().eventStreams.end()) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            auto& stream = *found->second;
+            if (symbol == "FSEventStreamStart") {
+                if (stream.valid) stream.started = true;
+                frame.generalPurpose[0] = stream.valid ? 1 : 0;
+                return core::Status::ok();
+            }
+            if (symbol == "FSEventStreamStop") {
+                stream.started = false;
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "FSEventStreamInvalidate") {
+                stream.started = false;
+                stream.valid = false;
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "FSEventStreamSetDispatchQueue") {
+                stream.dispatchQueue = frame.generalPurpose[1];
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "FSEventStreamFlushSync") {
+                if (stream.started && stream.valid) stream.latestEventId = state().currentEventId;
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "FSEventStreamGetLatestEventId") {
+                frame.generalPurpose[0] = stream.latestEventId;
+                return core::Status::ok();
+            }
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "unsupported translated FSEvents call: " + symbol);
+        }, guestAddress);
+}
+
 }  // namespace
 
 bool isWin32CoreServicesInstallName(std::string_view installName) noexcept {
@@ -283,6 +396,13 @@ core::Status bindWin32CoreServicesProviderSymbol(
     uint64_t& guestAddress,
     bool& handled) {
     const auto symbol = bareSymbol(symbolName);
+    {
+        bool mathHandled = false;
+        auto mathStatus = bindWin32DarwinMathSymbol(
+            "CoreServices", symbolName, bridge, guestAddress, mathHandled);
+        if (!mathStatus) return mathStatus;
+        if (mathHandled) { handled = true; return core::Status::ok(); }
+    }
     handled = true;
     if (symbol == "UCCompareTextDefault")
         return bindCompareTextDefault(symbolName, bridge, guestAddress);
@@ -292,6 +412,14 @@ core::Status bindWin32CoreServicesProviderSymbol(
         return bindGetCollationKey(symbolName, bridge, guestAddress);
     if (symbol == "UCDisposeCollator")
         return bindDisposeCollator(symbolName, bridge, guestAddress);
+    if (symbol == "LSCopyDefaultApplicationURLForURL")
+        return bindCopyDefaultApplicationURL(symbolName, bridge, guestAddress);
+    if (symbol == "FSEventStreamCreate" || symbol == "FSEventStreamStart" ||
+        symbol == "FSEventStreamStop" || symbol == "FSEventStreamInvalidate" ||
+        symbol == "FSEventStreamRelease" || symbol == "FSEventStreamSetDispatchQueue" ||
+        symbol == "FSEventStreamFlushSync" || symbol == "FSEventStreamGetLatestEventId" ||
+        symbol == "FSEventsGetCurrentEventId")
+        return bindFSEventStream(symbolName, bridge, guestAddress);
 
     handled = false;
     guestAddress = 0;

@@ -41,6 +41,18 @@ int main() {
     void* nsObject = objc::nativeClass("NSObject");
     require(nsObject != nullptr, "NSObject host class is available");
 
+    std::cerr << "STAGE plain-association-start\\n";
+    const auto plainHolder = reinterpret_cast<uint64_t>(
+        objc::createWindowsHostObject(nsObject));
+    const auto plainValue = reinterpret_cast<uint64_t>(
+        objc::createWindowsHostObject(nsObject));
+    require(plainHolder != 0 && plainValue != 0,
+            "plain NSObject association fixtures allocate");
+    require(objc::setWindowsAssociatedObject(
+                plainHolder, 0x1234, plainValue, 0),
+            "plain NSObject association delegates to libobjc2");
+    std::cerr << "STAGE plain-association-done\\n";
+
     exec::AArch64HostCallBridge bridge;
     std::array<uint8_t, 128> guestData{};
     constexpr uint64_t kGuestBase = 0x70000000ULL;
@@ -117,6 +129,97 @@ int main() {
             "host method lookup preserves the guest ARM64 IMP");
     require(method->typeEncoding == types,
             "host method lookup preserves the Objective-C type encoding");
+
+    std::cerr << "STAGE empty-cache\\n";
+    const auto providerData = runtime::win32LibObjCProviderData();
+    guestAddress = 0;
+    handled = false;
+    status = runtime::bindWin32LibObjCProviderCall(
+        "__objc_empty_cache", bridge, appKit, guestAddress, handled);
+    require(status && handled && guestAddress == providerData.address &&
+                providerData.size >= 32,
+            "Apple empty-cache metadata uses the mapped libobjc provider arena");
+    std::array<uint8_t, 16> emptyCache{};
+    require(std::memcmp(reinterpret_cast<const void*>(guestAddress),
+                        emptyCache.data(), emptyCache.size()) == 0,
+            "Apple empty-cache sentinel starts zeroed");
+
+    uint32_t service = exec::AArch64HostCallBridge::kFirstService + 3;
+    status = runtime::bindWin32LibObjCProviderCall(
+        "_class_getSuperclass", bridge, appKit, guestAddress, handled);
+    require(status && handled, "class_getSuperclass binds");
+    frame.generalPurpose[0] = dynamicClass;
+    status = bridge.dispatch(service++, frame);
+    require(status && frame.generalPurpose[0] == reinterpret_cast<uint64_t>(nsObject),
+            "class_getSuperclass delegates to libobjc2");
+
+    status = runtime::bindWin32LibObjCProviderCall(
+        "_object_getClass", bridge, appKit, guestAddress, handled);
+    require(status && handled, "object_getClass binds");
+    frame.generalPurpose[0] = object;
+    status = bridge.dispatch(service++, frame);
+    require(status && frame.generalPurpose[0] == dynamicClass,
+            "object_getClass delegates to libobjc2 identity");
+
+    status = runtime::bindWin32LibObjCProviderCall(
+        "_object_getClassName", bridge, appKit, guestAddress, handled);
+    require(status && handled, "object_getClassName binds");
+    frame.generalPurpose[0] = object;
+    status = bridge.dispatch(service++, frame);
+    require(status && frame.generalPurpose[0] >= providerData.address &&
+                frame.generalPurpose[0] < providerData.address + providerData.size &&
+                std::strcmp(reinterpret_cast<const char*>(frame.generalPurpose[0]),
+                            className) == 0,
+            "object_getClassName returns guest-readable libobjc2 class name");
+
+    status = runtime::bindWin32LibObjCProviderCall(
+        "_objc_autoreleasePoolPush", bridge, appKit, guestAddress, handled);
+    require(status && handled, "objc_autoreleasePoolPush binds");
+    frame.generalPurpose.fill(0);
+    status = bridge.dispatch(service++, frame);
+    const uint64_t pool = frame.generalPurpose[0];
+    require(status && pool != 0, "libobjc2 autorelease pool pushes");
+
+    std::cerr << "STAGE autorelease\\n";
+    uint64_t retained = 0;
+    require(objc::retainWindowsHostObject(object, retained) && retained == object,
+            "test object retains before autorelease");
+    status = runtime::bindWin32LibObjCProviderCall(
+        "_objc_autorelease", bridge, appKit, guestAddress, handled);
+    require(status && handled, "objc_autorelease binds");
+    frame.generalPurpose[0] = object;
+    status = bridge.dispatch(service++, frame);
+    require(status && frame.generalPurpose[0] == object,
+            "objc_autorelease delegates to libobjc2");
+
+    std::cerr << "STAGE association\\n";
+    const auto associated = reinterpret_cast<uint64_t>(
+        objc::createWindowsHostObject(reinterpret_cast<void*>(dynamicClass)));
+    require(associated != 0, "associated-object value is tracked");
+    std::cerr << "STAGE association-created\\n";
+    status = runtime::bindWin32LibObjCProviderCall(
+        "_objc_setAssociatedObject", bridge, appKit, guestAddress, handled);
+    require(status && handled, "objc_setAssociatedObject binds");
+    std::cerr << "STAGE association-bound\\n";
+    frame.generalPurpose[0] = object;
+    frame.generalPurpose[1] = kGuestBase + 96;
+    frame.generalPurpose[2] = associated;
+    frame.generalPurpose[3] = 0;
+    status = bridge.dispatch(service++, frame);
+    require(static_cast<bool>(status),
+            "objc_setAssociatedObject delegates to libobjc2");
+
+    status = runtime::bindWin32LibObjCProviderCall(
+        "_objc_autoreleasePoolPop", bridge, appKit, guestAddress, handled);
+    require(status && handled, "objc_autoreleasePoolPop binds");
+    frame.generalPurpose[0] = pool;
+    status = bridge.dispatch(service++, frame);
+    require(static_cast<bool>(status), "libobjc2 autorelease pool pops");
+    require(objc::releaseWindowsHostObject(object),
+            "tracked object releases after pool pop");
+    require(objc::releaseWindowsHostObject(associated),
+            "associated test object releases");
+
     handled = true;
     guestAddress = 0;
     status = runtime::bindWin32LibObjCProviderCall(

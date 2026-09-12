@@ -4,6 +4,7 @@
 
 #if defined(_WIN32)
 
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 
@@ -14,6 +15,12 @@ namespace mosaic::exec { class AArch64HostCallBridge; }
 
 namespace mosaic::runtime::detail {
 
+struct Win32LibObjCProviderData {
+    uint64_t address = 0;
+    size_t size = 0;
+};
+
+Win32LibObjCProviderData win32LibObjCProviderData() noexcept;
 bool isWin32LibObjCInstallName(std::string_view installName) noexcept;
 core::Status bindWin32LibObjCProviderCall(
     std::string_view symbolName,

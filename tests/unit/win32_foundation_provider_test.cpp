@@ -5,6 +5,8 @@
 #include "Win32FoundationRuntime.h"
 
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -110,6 +112,27 @@ int main() {
         return result.x0;
     };
 
+    uint64_t timeEntry = 0;
+    bool timeHandled = false;
+    status = runtime::bindWin32FoundationProviderSymbol(
+        "_CFAbsoluteTimeGetCurrent", bridge, timeEntry, timeHandled);
+    require(status && timeHandled && timeEntry != 0,
+            "CFAbsoluteTimeGetCurrent binds through the CoreFoundation provider");
+    memory[0] = bridge.memoryRegion();
+    mosaic::exec::AArch64GuestCall timeCall;
+    timeCall.entryPoint = timeEntry;
+    timeCall.serviceDispatcher = &bridge;
+    mosaic::exec::AArch64GuestCallResult timeResult;
+    status = executor->invoke(timeCall, memory, timeResult);
+    require(static_cast<bool>(status), "CFAbsoluteTimeGetCurrent executes through Dynarmic");
+    double absoluteTime = 0.0;
+    std::memcpy(&absoluteTime, &timeResult.v0[0], sizeof(absoluteTime));
+    const double expectedAbsoluteTime = std::chrono::duration<double>(
+        std::chrono::system_clock::now().time_since_epoch()).count() - 978307200.0;
+    require(std::isfinite(absoluteTime) &&
+                std::abs(absoluteTime - expectedAbsoluteTime) < 5.0,
+            "CFAbsoluteTimeGetCurrent returns the Apple 2001-01-01 epoch in v0");
+
     uint64_t objcMessageEntry = 0;
     const auto objcMessageABI = mosaic::exec::darwinBridgeABIForSymbol("_objc_msgSend");
     status = bridge.bindTailCall("foundation-contract-objc_msgSend", objcMessageABI,
@@ -140,6 +163,13 @@ int main() {
         return result.x0;
     };
 
+    const uint64_t temporaryDirectory = invoke("_NSTemporaryDirectory", {});
+    require(temporaryDirectory != 0, "NSTemporaryDirectory returns an NSString");
+    const uint64_t temporaryUtf8 = invokeObjc(temporaryDirectory, "UTF8String");
+    require(temporaryUtf8 != 0 &&
+            std::string_view(reinterpret_cast<const char*>(temporaryUtf8)) == "/tmp/",
+            "NSTemporaryDirectory uses Mosaic's guest /tmp namespace");
+
     const uint64_t searchPaths = invoke("_NSSearchPathForDirectoriesInDomains", {5, 1, 1});
     require(searchPaths != 0, "NSSearchPath returns an NSArray object");
     const uint64_t firstPath = invokeObjc(searchPaths, "firstObject");
@@ -150,6 +180,19 @@ int main() {
             "NSString UTF8String points into guest-readable Foundation memory");
     require(std::string_view(reinterpret_cast<const char*>(firstPathUtf8)) == "/Users/mosaic/Library",
             "NSSearchPath exposes the canonical guest Library path");
+
+    const uint64_t arrayValuesAddress = reinterpret_cast<uint64_t>(scratch.data() + 64);
+    const std::array<uint64_t, 2> arrayValues{0x1111222233334444ULL,
+                                               0x5555666677778888ULL};
+    std::memcpy(scratch.data() + 64, arrayValues.data(), sizeof(arrayValues));
+    const uint64_t createdArray = invoke(
+        "_CFArrayCreate", {0, arrayValuesAddress, arrayValues.size(), 0});
+    require(createdArray != 0, "CFArrayCreate returns a guest CFArray object");
+    require(invoke("_CFArrayGetCount", {createdArray}) == arrayValues.size(),
+            "CFArrayCreate preserves the requested element count");
+    require(invoke("_CFArrayGetValueAtIndex", {createdArray, 0}) == arrayValues[0] &&
+                invoke("_CFArrayGetValueAtIndex", {createdArray, 1}) == arrayValues[1],
+            "CFArrayCreate copies guest references in order");
 
     const uint64_t languages = invoke("_CFLocaleCopyPreferredLanguages", {});
     require(languages != 0, "preferred languages returns a CFArray");

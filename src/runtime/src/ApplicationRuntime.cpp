@@ -42,6 +42,7 @@
 #include "Win32LibSystemProvider.h"
 #include "Win32CoreFoundationRuntime.h"
 #include "Win32FoundationRuntime.h"
+#include "Win32LibObjCProvider.h"
 #include "Win32UniformTypeIdentifiersProvider.h"
 #include "Win32IOKitProvider.h"
 #endif
@@ -971,6 +972,15 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         mainEnvironmentPointers.push_back(const_cast<char*>(entry));
     }
 
+#if defined(_WIN32)
+    status = detail::win32CoreFoundationSetApplicationContext(
+        prepared.plan.application.bundlePath,
+        prepared.plan.application.executablePath,
+        prepared.plan.application.bundleIdentifier);
+    if (!status) {
+        return status;
+    }
+#endif
     status = foundation::FoundationOverlay::setGuestMainBundle(
         prepared.plan.application.bundlePath);
     if (!status) {
@@ -1041,6 +1051,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         if (coreFoundationData.arenaAddress != 0 && coreFoundationData.arenaSize != 0) {
             appendReadWriteHostRegion(reinterpret_cast<void*>(coreFoundationData.arenaAddress),
                                       coreFoundationData.arenaSize, translatedMemory);
+        }
+        const auto libObjCData = detail::win32LibObjCProviderData();
+        if (libObjCData.address != 0 && libObjCData.size != 0) {
+            appendReadOnlyHostRegion(reinterpret_cast<const void*>(libObjCData.address),
+                                     libObjCData.size, translatedMemory);
         }
         const auto foundationData = detail::win32FoundationRuntimeData();
         if (foundationData.stringArenaAddress != 0 && foundationData.stringArenaSize != 0) {

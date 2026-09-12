@@ -1,0 +1,225 @@
+// Mosaic ? typed Security.framework semantics for translated Darwin guests on Win32.
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "Win32SecurityProvider.h"
+
+#if defined(_WIN32)
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+
+#include <mosaic/exec/AArch64HostCallBridge.h>
+#include <mosaic/loader/CodeSignature.h>
+#include <mosaic/loader/MachOLoader.h>
+
+#include "Win32CoreFoundationRuntime.h"
+#include "Win32ProviderBridge.h"
+#include "Win32ProviderMemory.h"
+
+namespace mosaic::runtime::detail {
+namespace {
+
+constexpr int32_t kErrSecParam = -50;
+constexpr int32_t kErrSecCSInvalidObjectRef = -67071;
+constexpr int32_t kErrSecCSObjectRequired = -67069;
+constexpr int32_t kErrSecCSStaticCodeNotFound = -67068;
+constexpr int32_t kErrSecCSUnsigned = -67062;
+constexpr int32_t kErrSecCSSignatureFailed = -67061;
+constexpr int32_t kErrSecCSSignatureNotVerifiable = -67060;
+constexpr int32_t kErrSecCSSignatureUnsupported = -67059;
+constexpr int32_t kErrSecCSReqUnsupported = -67051;
+constexpr int32_t kErrSecCSReqFailed = -67050;
+constexpr int32_t kErrSecCSBadObjectFormat = -67049;
+
+struct Requirement { std::string expression; };
+struct StaticCode { std::string path; };
+struct State {
+    std::mutex mutex;
+    std::unordered_map<uint64_t, std::unique_ptr<Requirement>> requirements;
+    std::unordered_map<uint64_t, std::unique_ptr<StaticCode>> staticCodes;
+};
+
+State& state() { static State value; return value; }
+std::string_view bareSymbol(std::string_view symbol) {
+    if (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);
+    return symbol;
+}
+
+void setStatus(exec::AArch64GuestServiceCallFrame& frame, int32_t status) {
+    frame.generalPurpose[0] = static_cast<uint64_t>(static_cast<int64_t>(status));
+}
+
+template <typename T>
+uint64_t storeHandle(std::unordered_map<uint64_t, std::unique_ptr<T>>& objects,
+                     std::unique_ptr<T> object) {
+    const uint64_t token = reinterpret_cast<uint64_t>(object.get());
+    objects.emplace(token, std::move(object));
+    return token;
+}
+
+std::optional<std::string> entitlementExistsKey(std::string_view expression) {
+    constexpr std::string_view prefix = "entitlement[\"";
+    constexpr std::string_view suffix = "\"] exists";
+    while (!expression.empty() && std::isspace(static_cast<unsigned char>(expression.front())))
+        expression.remove_prefix(1);
+    while (!expression.empty() && std::isspace(static_cast<unsigned char>(expression.back())))
+        expression.remove_suffix(1);
+    if (!expression.starts_with(prefix) || !expression.ends_with(suffix)) return std::nullopt;
+    const auto key = expression.substr(prefix.size(), expression.size() - prefix.size() - suffix.size());
+    if (key.empty() || !std::all_of(key.begin(), key.end(), [](unsigned char ch) {
+            return std::isalnum(ch) || ch == '.' || ch == '-' || ch == '_';
+        })) return std::nullopt;
+    return std::string(key);
+}
+
+bool xmlEntitlementIsTrue(std::string_view xml, std::string_view key) {
+    const std::string needle = "<key>" + std::string(key) + "</key>";
+    const auto keyPos = xml.find(needle);
+    if (keyPos == std::string_view::npos) return false;
+    auto tail = xml.substr(keyPos + needle.size());
+    while (!tail.empty() && std::isspace(static_cast<unsigned char>(tail.front())))
+        tail.remove_prefix(1);
+    return tail.starts_with("<true/>") || tail.starts_with("<true />");
+}
+
+int32_t signatureFailure(const core::Status& status,
+                         const loader::ImageInfo* image = nullptr) {
+    if (status.code == core::StatusCode::NotFound) return kErrSecCSStaticCodeNotFound;
+    if (status.code == core::StatusCode::IntegrityFailure) return kErrSecCSSignatureFailed;
+    if (status.code == core::StatusCode::Unsupported)
+        return image != nullptr && !image->codeSignature.has_value()
+            ? kErrSecCSUnsigned : kErrSecCSSignatureUnsupported;
+    if (status.code == core::StatusCode::InvalidFormat) return kErrSecCSBadObjectFormat;
+    return kErrSecCSSignatureNotVerifiable;
+}
+
+int32_t checkValidity(const StaticCode& code, const Requirement* requirement) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(code.path, ec)) return kErrSecCSStaticCodeNotFound;
+
+    loader::MachOLoader loader;
+    loader::ImageInfo image;
+    auto status = loader.inspectImage(code.path, image);
+    if (!status) return signatureFailure(status);
+
+    loader::CodeSignatureVerifier verifier;
+    loader::CodeSignatureInfo signature;
+    status = verifier.verify(code.path, image, signature);
+    if (!status) return signatureFailure(status, &image);
+    if (!signature.codeSlotsValid) return kErrSecCSSignatureFailed;
+    if (requirement == nullptr) return 0;
+
+    const auto entitlement = entitlementExistsKey(requirement->expression);
+    if (!entitlement.has_value()) return kErrSecCSReqUnsupported;
+    return xmlEntitlementIsTrue(signature.entitlementsXml, *entitlement)
+        ? 0 : kErrSecCSReqFailed;
+}
+
+core::Status bindRequirementCreate(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge, uint64_t& guestAddress) {
+    return bindWin32ProviderCall("Security", identity, bridge, [](auto& frame) {
+        if (frame.generalPurpose[2] == 0) { setStatus(frame, kErrSecCSObjectRequired); return core::Status::ok(); }
+        std::string expression;
+        if (!win32CoreFoundationStringValue(frame, frame.generalPurpose[0], expression)) {
+            setStatus(frame, kErrSecParam); return core::Status::ok();
+        }
+        auto* out = writableGuestBytes(frame, frame.generalPurpose[2], sizeof(uint64_t));
+        if (out == nullptr) return core::Status::error(core::StatusCode::InvalidFormat,
+                                                       "SecRequirementRef output is unmapped");
+        auto object = std::make_unique<Requirement>();
+        object->expression = std::move(expression);
+        uint64_t token = 0;
+        { std::lock_guard lock(state().mutex); token = storeHandle(state().requirements, std::move(object)); }
+        std::memcpy(out, &token, sizeof(token));
+        setStatus(frame, 0);
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindStaticCodeCreate(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge, uint64_t& guestAddress) {
+    return bindWin32ProviderCall("Security", identity, bridge, [](auto& frame) {
+        if (frame.generalPurpose[2] == 0) { setStatus(frame, kErrSecCSObjectRequired); return core::Status::ok(); }
+        std::string path;
+        if (!win32CoreFoundationURLValue(frame, frame.generalPurpose[0], path) || path.empty()) {
+            setStatus(frame, kErrSecParam); return core::Status::ok();
+        }
+        auto* out = writableGuestBytes(frame, frame.generalPurpose[2], sizeof(uint64_t));
+        if (out == nullptr) return core::Status::error(core::StatusCode::InvalidFormat,
+                                                       "SecStaticCodeRef output is unmapped");
+        auto object = std::make_unique<StaticCode>();
+        object->path = std::filesystem::path(path).string();
+        uint64_t token = 0;
+        { std::lock_guard lock(state().mutex); token = storeHandle(state().staticCodes, std::move(object)); }
+        std::memcpy(out, &token, sizeof(token));
+        setStatus(frame, 0);
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindStaticCodeCheck(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge, uint64_t& guestAddress) {
+    return bindWin32ProviderCall("Security", identity, bridge, [](auto& frame) {
+        if (frame.generalPurpose[3] != 0) {
+            auto* errorOut = writableGuestBytes(frame, frame.generalPurpose[3], sizeof(uint64_t));
+            if (errorOut == nullptr) return core::Status::error(core::StatusCode::InvalidFormat,
+                                                                "CFErrorRef output is unmapped");
+            const uint64_t nullError = 0;
+            std::memcpy(errorOut, &nullError, sizeof(nullError));
+        }
+        StaticCode code;
+        std::optional<Requirement> requirement;
+        {
+            std::lock_guard lock(state().mutex);
+            const auto foundCode = state().staticCodes.find(frame.generalPurpose[0]);
+            if (foundCode == state().staticCodes.end()) {
+                setStatus(frame, kErrSecCSInvalidObjectRef); return core::Status::ok();
+            }
+            code = *foundCode->second;
+            if (frame.generalPurpose[2] != 0) {
+                const auto foundReq = state().requirements.find(frame.generalPurpose[2]);
+                if (foundReq == state().requirements.end()) {
+                    setStatus(frame, kErrSecCSInvalidObjectRef); return core::Status::ok();
+                }
+                requirement = *foundReq->second;
+            }
+        }
+        setStatus(frame, checkValidity(code, requirement ? &*requirement : nullptr));
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+}  // namespace
+
+bool isWin32SecurityInstallName(std::string_view installName) noexcept {
+    const auto slash = installName.find_last_of("/\\");
+    const auto base = slash == std::string_view::npos ? installName : installName.substr(slash + 1);
+    return base == "Security" || base == "MU";
+}
+
+core::Status bindWin32SecurityProviderSymbol(
+    std::string_view symbolName, exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress, bool& handled) {
+    const auto symbol = bareSymbol(symbolName);
+    handled = true;
+    if (symbol == "SecRequirementCreateWithString")
+        return bindRequirementCreate(symbolName, bridge, guestAddress);
+    if (symbol == "SecStaticCodeCreateWithPath")
+        return bindStaticCodeCreate(symbolName, bridge, guestAddress);
+    if (symbol == "SecStaticCodeCheckValidityWithErrors")
+        return bindStaticCodeCheck(symbolName, bridge, guestAddress);
+    handled = false;
+    guestAddress = 0;
+    return core::Status::ok();
+}
+
+}  // namespace mosaic::runtime::detail
+
+#endif

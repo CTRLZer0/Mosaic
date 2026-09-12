@@ -58,3 +58,8 @@ locales/.translation-cache/
 /.xcode-analysis/
 /.xcode-analysis.json
 /_runtime-fixtures
+*.txt
+/.freecad-portable
+*.log
+/.runtime-darwin
+*.json

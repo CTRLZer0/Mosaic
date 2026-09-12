@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include <mosaic/core/Status.h>
@@ -35,8 +36,15 @@ std::optional<ObjectiveCMethodResolution> resolveWindowsHostMethod(
 core::Status dispatchWindowsHostRuntimeMessage(
     exec::AArch64GuestServiceCallFrame& frame, bool& handled);
 bool retainWindowsHostObject(uint64_t object, uint64_t& result);
+bool autoreleaseWindowsHostObject(uint64_t object, uint64_t& result);
 bool retainAutoreleaseWindowsHostObject(uint64_t object, uint64_t& result);
 bool autoreleaseReturnWindowsHostObject(uint64_t object, uint64_t& result);
+uint64_t pushWindowsAutoreleasePool();
+void popWindowsAutoreleasePool(uint64_t pool);
+bool setWindowsAssociatedObject(uint64_t object, uint64_t key, uint64_t value, uint64_t policy);
+bool windowsHostObjectClass(uint64_t object, uint64_t& result);
+bool windowsHostClassSuperclass(uint64_t cls, uint64_t& result);
+bool windowsRuntimeClassName(uint64_t cls, std::string& result);
 bool releaseWindowsHostObject(uint64_t object);
 bool handleWindowsEnumerationMutation(uint64_t object);
 

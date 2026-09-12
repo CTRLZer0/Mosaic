@@ -1,5 +1,5 @@
 /*
- * Mosaic — legacy dyld rebase/bind fixups.
+ * Mosaic â€” legacy dyld rebase/bind fixups.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
@@ -352,11 +352,10 @@ core::Status applyBind(MappedImage& image, BindState& state,
                                            imported.name);
         }
     } else {
-        const auto withAddend = addSigned(*resolved, imported.addend);
-        if (!withAddend.has_value()) {
-            return invalid("legacy bind target overflows after addend");
-        }
-        target = *withAddend;
+        // dyld applies pointer bind addends with uintptr_t arithmetic. The
+        // wrap is intentional: Apple/Clang use INT64_MIN to tag some
+        // non-unique C++ RTTI name pointers by setting the top address bit.
+        target = *resolved + static_cast<uint64_t>(imported.addend);
     }
     if (info.imports.size() > std::numeric_limits<uint32_t>::max()) {
         return invalid("legacy bind import count exceeds supported range");

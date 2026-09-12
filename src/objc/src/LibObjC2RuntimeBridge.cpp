@@ -40,6 +40,8 @@ struct BridgeState {
     std::unordered_map<runtime::Method, GuestMethodPayload> guestMethods;
     std::unordered_set<runtime::Class> hostClasses;
     std::unordered_set<runtime::Object> hostObjects;
+    std::unordered_map<uint64_t, std::unordered_map<runtime::Object, size_t>>
+        autoreleasesByPool;
     std::vector<detail::CategoryDescriptor> pendingCategories;
 };
 
@@ -47,6 +49,8 @@ BridgeState& bridgeState() {
     static auto* state = new BridgeState;
     return *state;
 }
+
+thread_local std::vector<uint64_t> hostAutoreleasePoolStack;
 
 runtime::Object guestMethodSentinel(runtime::Object, runtime::Selector, ...) {
     return nullptr;
@@ -559,21 +563,154 @@ bool retainWindowsHostObject(uint64_t object, uint64_t& result) {
     return true;
 }
 
+bool autoreleaseWindowsHostObject(uint64_t object, uint64_t& result) {
+    if (object == 0) { result = 0; return true; }
+    runtime::ensureRuntimeInitialized();
+    const auto value = reinterpret_cast<runtime::Object>(object);
+    {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(object))) {
+            result = object;
+            return true;
+        }
+        if (!state.hostObjects.contains(value)) return false;
+    }
+    result = reinterpret_cast<uint64_t>(runtime::objc_autorelease(value));
+    if (!hostAutoreleasePoolStack.empty()) {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        ++state.autoreleasesByPool[hostAutoreleasePoolStack.back()][value];
+    }
+    return true;
+}
+
 bool retainAutoreleaseWindowsHostObject(uint64_t object, uint64_t& result) {
+    if (object == 0) { result = 0; return true; }
+    runtime::ensureRuntimeInitialized();
+    const auto value = reinterpret_cast<runtime::Object>(object);
+    {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(object))) {
+            result = object;
+            return true;
+        }
+        if (!state.hostObjects.contains(value)) return false;
+    }
+    result = reinterpret_cast<uint64_t>(runtime::objc_retainAutorelease(value));
+    return true;
+}
+
+bool autoreleaseReturnWindowsHostObject(uint64_t object, uint64_t& result) {
+    if (object == 0) { result = 0; return true; }
+    runtime::ensureRuntimeInitialized();
+    const auto value = reinterpret_cast<runtime::Object>(object);
+    {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(object))) {
+            result = object;
+            return true;
+        }
+        if (!state.hostObjects.contains(value)) return false;
+    }
+    result = reinterpret_cast<uint64_t>(runtime::objc_autoreleaseReturnValue(value));
+    return true;
+}
+
+uint64_t pushWindowsAutoreleasePool() {
+    runtime::ensureRuntimeInitialized();
+    const uint64_t pool = reinterpret_cast<uint64_t>(runtime::objc_autoreleasePoolPush());
+    hostAutoreleasePoolStack.push_back(pool);
+    return pool;
+}
+
+void popWindowsAutoreleasePool(uint64_t pool) {
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    {
+        std::lock_guard lock(state.mutex);
+        if (const auto found = state.autoreleasesByPool.find(pool);
+            found != state.autoreleasesByPool.end()) {
+            for (const auto& [object, releases] : found->second) {
+                if (state.hostObjects.contains(object) &&
+                    runtime::object_getRetainCount_np(object) <= releases) {
+                    state.hostObjects.erase(object);
+                }
+            }
+            state.autoreleasesByPool.erase(found);
+        }
+    }
+    runtime::objc_autoreleasePoolPop(reinterpret_cast<void*>(pool));
+    if (!hostAutoreleasePoolStack.empty() && hostAutoreleasePoolStack.back() == pool)
+        hostAutoreleasePoolStack.pop_back();
+}
+
+bool setWindowsAssociatedObject(uint64_t object, uint64_t key,
+                                uint64_t value, uint64_t policy) {
+    if (object == 0 || key == 0) return false;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    {
+        std::lock_guard lock(state.mutex);
+        const bool objectTracked =
+            state.hostClasses.contains(reinterpret_cast<runtime::Class>(object)) ||
+            state.hostObjects.contains(reinterpret_cast<runtime::Object>(object));
+        const bool valueTracked = value == 0 ||
+            state.hostClasses.contains(reinterpret_cast<runtime::Class>(value)) ||
+            state.hostObjects.contains(reinterpret_cast<runtime::Object>(value));
+        if (!objectTracked || !valueTracked) return false;
+    }
+    runtime::objc_setAssociatedObject(
+        reinterpret_cast<runtime::Object>(object), reinterpret_cast<const void*>(key),
+        reinterpret_cast<runtime::Object>(value), static_cast<uintptr_t>(policy));
+    return true;
+}
+
+bool windowsHostObjectClass(uint64_t object, uint64_t& result) {
     if (object == 0) { result = 0; return true; }
     runtime::ensureRuntimeInitialized();
     auto& state = bridgeState();
     std::lock_guard lock(state.mutex);
     if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(object)) ||
         state.hostObjects.contains(reinterpret_cast<runtime::Object>(object))) {
-        result = object;
+        result = reinterpret_cast<uint64_t>(runtime::object_getClass(
+            reinterpret_cast<runtime::Object>(object)));
         return true;
     }
     return false;
 }
 
-bool autoreleaseReturnWindowsHostObject(uint64_t object, uint64_t& result) {
-    return retainAutoreleaseWindowsHostObject(object, result);
+bool windowsHostClassSuperclass(uint64_t cls, uint64_t& result) {
+    if (cls == 0) { result = 0; return true; }
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    const auto value = reinterpret_cast<runtime::Class>(cls);
+    if (!state.hostClasses.contains(value)) return false;
+    result = reinterpret_cast<uint64_t>(runtime::class_getSuperclass(value));
+    return true;
+}
+
+bool windowsRuntimeClassName(uint64_t cls, std::string& result) {
+    if (cls == 0) return false;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    runtime::Class runtimeClass = nullptr;
+    const auto hostClass = reinterpret_cast<runtime::Class>(cls);
+    if (state.hostClasses.contains(hostClass)) {
+        runtimeClass = hostClass;
+    } else if (const auto guest = state.shadowByGuest.find(cls);
+               guest != state.shadowByGuest.end()) {
+        runtimeClass = guest->second;
+    }
+    if (runtimeClass == nullptr) return false;
+    const char* name = runtime::class_getName(runtimeClass);
+    if (name == nullptr) return false;
+    result = name;
+    return true;
 }
 
 bool releaseWindowsHostObject(uint64_t object) {

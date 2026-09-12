@@ -4,7 +4,11 @@
 
 #if defined(_WIN32)
 
+#include <array>
+#include <cstring>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 #include <mosaic/appkit/AppKitCompat.h>
@@ -25,6 +29,32 @@ std::string_view bareSymbol(std::string_view symbol) {
     if (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);
     return symbol;
 }
+
+struct ProviderState {
+    std::mutex mutex;
+    alignas(16) std::array<uint8_t, 4096> arena{};
+    size_t offset = 32;
+    std::unordered_map<std::string, uint64_t> strings;
+
+    uint64_t cString(std::string_view text) {
+        const std::string key(text);
+        if (const auto found = strings.find(key); found != strings.end()) return found->second;
+        if (text.size() + 1 > arena.size() - offset) return 0;
+        auto* bytes = arena.data() + offset;
+        std::memcpy(bytes, text.data(), text.size());
+        bytes[text.size()] = 0;
+        const uint64_t address = reinterpret_cast<uint64_t>(bytes);
+        offset += text.size() + 1;
+        strings.emplace(key, address);
+        return address;
+    }
+};
+
+ProviderState& providerState() {
+    static ProviderState value;
+    return value;
+}
+
 core::Status unsupportedObject(std::string_view symbol) {
     return core::Status::error(
         core::StatusCode::Unsupported,
@@ -33,6 +63,12 @@ core::Status unsupportedObject(std::string_view symbol) {
 }
 
 }  // namespace
+
+Win32LibObjCProviderData win32LibObjCProviderData() noexcept {
+    auto& value = providerState();
+    return {reinterpret_cast<uint64_t>(value.arena.data()), value.arena.size()};
+}
+
 bool isWin32LibObjCInstallName(std::string_view installName) noexcept {
     const auto slash = installName.find_last_of("/\\");
     const auto base = slash == std::string_view::npos
@@ -48,6 +84,11 @@ core::Status bindWin32LibObjCProviderCall(
     bool& handled) {
     handled = true;
     const auto symbol = bareSymbol(symbolName);
+
+    if (symbol == "_objc_empty_cache" || symbol == "objc_empty_cache") {
+        guestAddress = reinterpret_cast<uint64_t>(providerState().arena.data());
+        return core::Status::ok();
+    }
 
     constexpr std::string_view kClassPrefix = "OBJC_CLASS_$_";
     if (symbol.starts_with(kClassPrefix)) {
@@ -149,6 +190,82 @@ core::Status bindWin32LibObjCProviderCall(
             return core::Status::ok();
         }, guestAddress, true);
     }
+    if (symbol == "objc_autoreleasePoolPush") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            frame.generalPurpose[0] = objc::pushWindowsAutoreleasePool();
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "objc_autoreleasePoolPop") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            objc::popWindowsAutoreleasePool(frame.generalPurpose[0]);
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "objc_autorelease") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            uint64_t result = 0;
+            if (!objc::autoreleaseWindowsHostObject(frame.generalPurpose[0], result))
+                return unsupportedObject("objc_autorelease");
+            frame.generalPurpose[0] = result;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "class_getSuperclass") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            uint64_t result = 0;
+            if (objc::windowsHostClassSuperclass(frame.generalPurpose[0], result)) {
+                frame.generalPurpose[0] = result;
+                return core::Status::ok();
+            }
+            const auto guest = objc::superclassAddress(frame.generalPurpose[0]);
+            frame.generalPurpose[0] = guest.value_or(0);
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "object_getClass") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            uint64_t result = 0;
+            if (objc::windowsHostObjectClass(frame.generalPurpose[0], result)) {
+                frame.generalPurpose[0] = result;
+                return core::Status::ok();
+            }
+            const auto* bytes = readableGuestBytes(frame, frame.generalPurpose[0], sizeof(uint64_t));
+            if (bytes == nullptr) return unsupportedObject("object_getClass");
+            std::memcpy(&result, bytes, sizeof(result));
+            frame.generalPurpose[0] = result;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "object_getClassName") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            uint64_t cls = 0;
+            if (!objc::windowsHostObjectClass(frame.generalPurpose[0], cls)) {
+                const auto* bytes = readableGuestBytes(frame, frame.generalPurpose[0], sizeof(uint64_t));
+                if (bytes == nullptr) return unsupportedObject("object_getClassName");
+                std::memcpy(&cls, bytes, sizeof(cls));
+            }
+            std::string name;
+            if (!objc::windowsRuntimeClassName(cls, name))
+                return unsupportedObject("object_getClassName");
+            auto& state = providerState();
+            std::lock_guard lock(state.mutex);
+            frame.generalPurpose[0] = state.cString(name);
+            return frame.generalPurpose[0] != 0 ? core::Status::ok()
+                : core::Status::error(core::StatusCode::InternalError,
+                                      "libobjc provider string arena exhausted");
+        }, guestAddress);
+    }
+    if (symbol == "objc_setAssociatedObject") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            if (!objc::setWindowsAssociatedObject(
+                    frame.generalPurpose[0], frame.generalPurpose[1],
+                    frame.generalPurpose[2], frame.generalPurpose[3]))
+                return unsupportedObject("objc_setAssociatedObject");
+            return core::Status::ok();
+        }, guestAddress);
+    }
+
     if (symbol == "objc_retain" ||
         symbol == "objc_retainAutoreleasedReturnValue") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [symbol](auto& frame) {

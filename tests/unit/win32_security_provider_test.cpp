@@ -1,0 +1,102 @@
+// Mosaic ? Win32 Security provider contracts.
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "Win32CoreFoundationRuntime.h"
+#include "Win32SecurityProvider.h"
+
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string_view>
+#include <vector>
+
+#include <mosaic/exec/AArch64GuestExecutor.h>
+#include <mosaic/exec/AArch64HostCallBridge.h>
+
+namespace {
+void require(bool condition, std::string_view message) {
+    if (condition) return;
+    std::cerr << "failure: " << message << '\n';
+    std::exit(1);
+}
+uint64_t addressOf(std::array<uint8_t, 4096>& memory, size_t offset) {
+    return reinterpret_cast<uint64_t>(memory.data() + offset);
+}
+}
+
+int main() {
+    namespace runtime = mosaic::runtime::detail;
+    require(runtime::isWin32SecurityInstallName("@rpath/MU.framework/MU"),
+            "MU is recognized as Security");
+    require(runtime::isWin32SecurityInstallName(
+                "/System/Library/Frameworks/Security.framework/Security"),
+            "Security install name is recognized");
+
+    mosaic::exec::AArch64HostCallBridge bridge;
+    auto executor = mosaic::exec::makeDynarmicAArch64GuestExecutor();
+    require(executor != nullptr, "Dynarmic executor is available");
+
+    std::array<uint8_t, 4096> scratch{};
+    std::vector<mosaic::exec::AArch64GuestMemoryRegion> memory{
+        bridge.memoryRegion(),
+        {reinterpret_cast<uint64_t>(scratch.data()), scratch.data(), scratch.size(),
+         mosaic::exec::GuestMemoryAccess::Read | mosaic::exec::GuestMemoryAccess::Write}};
+
+    auto invoke = [&](std::string_view symbol, std::array<uint64_t, 8> args) {
+        uint64_t entry = 0;
+        bool handled = false;
+        auto status = runtime::bindWin32SecurityProviderSymbol(symbol, bridge, entry, handled);
+        require(status && handled && entry != 0, "Security symbol binds");
+        memory[0] = bridge.memoryRegion();
+        mosaic::exec::AArch64GuestCall call;
+        call.entryPoint = entry;
+        call.arguments = args;
+        call.argumentCount = args.size();
+        call.serviceDispatcher = &bridge;
+        mosaic::exec::AArch64GuestCallResult result;
+        status = executor->invoke(call, memory, result);
+        if (!status) std::cerr << symbol << ": " << status.message << '\n';
+        require(static_cast<bool>(status), "Security trampoline executes");
+        return static_cast<int32_t>(result.x0);
+    };
+
+    const uint64_t requirementText = runtime::win32CoreFoundationCreateString(
+        "entitlement[\"com.apple.security.app-sandbox\"] exists", true);
+    const uint64_t requirementOut = addressOf(scratch, 0);
+    require(invoke("_SecRequirementCreateWithString",
+                   {requirementText, 0, requirementOut}) == 0,
+            "SecRequirementCreateWithString succeeds");
+    uint64_t requirement = 0;
+    std::memcpy(&requirement, scratch.data(), sizeof(requirement));
+    require(requirement != 0, "requirement handle is non-null");
+
+    const uint64_t missingURL = runtime::win32CoreFoundationCreateURL(
+        "Z:/mosaic/security-provider/definitely-missing", true);
+    const uint64_t codeOut = addressOf(scratch, 16);
+    require(invoke("_SecStaticCodeCreateWithPath", {missingURL, 0, codeOut}) == 0,
+            "SecStaticCodeCreateWithPath creates an opaque code reference");
+    uint64_t code = 0;
+    std::memcpy(&code, scratch.data() + 16, sizeof(code));
+    require(code != 0, "static-code handle is non-null");
+
+    const uint64_t errorOut = addressOf(scratch, 32);
+    const uint64_t sentinel = 0xfeedfacecafebeefULL;
+    std::memcpy(scratch.data() + 32, &sentinel, sizeof(sentinel));
+    const int32_t validity = invoke("_SecStaticCodeCheckValidityWithErrors",
+                                    {code, 0, requirement, errorOut});
+    require(validity != 0, "missing code cannot satisfy a requirement");
+    uint64_t error = sentinel;
+    std::memcpy(&error, scratch.data() + 32, sizeof(error));
+    require(error == 0, "unsupported CFError details are cleared safely");
+
+    uint64_t unknown = 0;
+    bool handled = true;
+    auto status = runtime::bindWin32SecurityProviderSymbol(
+        "_DefinitelyMissingSecuritySymbol", bridge, unknown, handled);
+    require(status && !handled && unknown == 0,
+            "unknown Security symbols stay fail-closed");
+
+    std::cout << "Win32 Security provider contracts passed\n";
+    return 0;
+}
