@@ -122,6 +122,14 @@ struct DarwinTimezoneData {
     }
 };
 
+struct SavedJumpContext {
+    std::array<uint64_t, 11> calleeSavedGeneralPurpose{};
+    std::array<exec::AArch64GuestVector, 8> calleeSavedVectors{};
+    uint64_t linkRegister = 0;
+    uint64_t stackPointer = 0;
+    std::thread::id thread;
+};
+
 struct Win32LibSystemProviderState {
     Win32LibSystemProviderState() : primitivesStatus(primitives.initialize()) {
         timezoneData.refresh();
@@ -143,6 +151,7 @@ struct Win32LibSystemProviderState {
     Win32LibSystemPrimitives primitives;
     core::Status primitivesStatus;
     std::unordered_map<int, uint64_t> signalHandlers;
+    std::unordered_map<uint64_t, SavedJumpContext> jumpContexts;
     std::vector<uint64_t> removeImageCallbacks;
     Win32GuestDynamicLoader loader;
 };
@@ -272,6 +281,58 @@ core::Status bindSleep(std::string_view identity,
         const uint64_t seconds = frame.generalPurpose[0];
         std::this_thread::sleep_for(std::chrono::seconds(seconds));
         frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindSetJmp(std::string_view identity,
+                        exec::AArch64HostCallBridge& bridge,
+                        const std::shared_ptr<Win32LibSystemProviderState>& state,
+                        uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
+        const uint64_t buffer = frame.generalPurpose[0];
+        if (buffer == 0 || writableGuestBytes(frame, buffer, 1) == nullptr) {
+            return core::Status::error(core::StatusCode::InvalidArgument,
+                                       "setjmp buffer is outside writable guest memory");
+        }
+        SavedJumpContext saved;
+        saved.calleeSavedGeneralPurpose = frame.calleeSavedGeneralPurpose;
+        saved.calleeSavedVectors = frame.calleeSavedVectors;
+        saved.linkRegister = frame.linkRegister;
+        saved.stackPointer = frame.stackPointer;
+        saved.thread = std::this_thread::get_id();
+        { std::lock_guard lock(state->mutex); state->jumpContexts[buffer] = saved; }
+        frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindLongJmp(std::string_view identity,
+                         exec::AArch64HostCallBridge& bridge,
+                         const std::shared_ptr<Win32LibSystemProviderState>& state,
+                         uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
+        const uint64_t buffer = frame.generalPurpose[0];
+        const uint64_t requestedValue = frame.generalPurpose[1];
+        SavedJumpContext saved;
+        {
+            std::lock_guard lock(state->mutex);
+            const auto found = state->jumpContexts.find(buffer);
+            if (found == state->jumpContexts.end()) {
+                return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "longjmp has no matching guest setjmp context");
+            }
+            saved = found->second;
+        }
+        if (saved.thread != std::this_thread::get_id()) {
+            return core::Status::error(core::StatusCode::InvalidArgument,
+                                       "longjmp attempted across host threads");
+        }
+        frame.calleeSavedGeneralPurpose = saved.calleeSavedGeneralPurpose;
+        frame.calleeSavedVectors = saved.calleeSavedVectors;
+        frame.stackPointer = saved.stackPointer;
+        frame.linkRegister = saved.linkRegister;
+        frame.generalPurpose[0] = requestedValue == 0 ? 1 : requestedValue;
         return core::Status::ok();
     }, guestAddress);
 }
@@ -667,6 +728,12 @@ core::Status bindWin32LibSystemProviderSymbol(
     if (symbol == "fprintf") return bindFprintf(symbolName, bridge, guestAddress);
     if (symbol == "signal") return bindSignal(symbolName, bridge, state, guestAddress);
     if (symbol == "sleep") return bindSleep(symbolName, bridge, guestAddress);
+    if (symbol == "setjmp" || symbol == "_setjmp") {
+        return bindSetJmp(symbolName, bridge, state, guestAddress);
+    }
+    if (symbol == "longjmp" || symbol == "_longjmp") {
+        return bindLongJmp(symbolName, bridge, state, guestAddress);
+    }
     if (symbol == "dlopen") return bindDlopen(symbolName, bridge, state, guestAddress);
     if (symbol == "dlsym") return bindDlsym(symbolName, bridge, state, guestAddress);
     if (symbol == "dlerror") return bindDlerror(symbolName, bridge, state, guestAddress);

@@ -251,6 +251,12 @@ public:
                 frame.generalPurpose[index] = jit_->GetRegister(index);
                 frame.vectors[index] = jit_->GetVector(index);
             }
+            for (size_t index = 0; index < frame.calleeSavedGeneralPurpose.size(); ++index) {
+                frame.calleeSavedGeneralPurpose[index] = jit_->GetRegister(19 + index);
+            }
+            for (size_t index = 0; index < frame.calleeSavedVectors.size(); ++index) {
+                frame.calleeSavedVectors[index] = jit_->GetVector(8 + index);
+            }
             frame.scratch16 = jit_->GetRegister(16);
             frame.linkRegister = jit_->GetRegister(30);
             frame.invocationReturnAddress = invocationReturnAddress_;
@@ -266,6 +272,12 @@ public:
             for (size_t index = 0; index < frame.generalPurpose.size(); ++index) {
                 jit_->SetRegister(index, frame.generalPurpose[index]);
                 jit_->SetVector(index, frame.vectors[index]);
+            }
+            for (size_t index = 0; index < frame.calleeSavedGeneralPurpose.size(); ++index) {
+                jit_->SetRegister(19 + index, frame.calleeSavedGeneralPurpose[index]);
+            }
+            for (size_t index = 0; index < frame.calleeSavedVectors.size(); ++index) {
+                jit_->SetVector(8 + index, frame.calleeSavedVectors[index]);
             }
             jit_->SetRegister(16, frame.scratch16);
             jit_->SetRegister(30, frame.linkRegister);

@@ -43,6 +43,8 @@
 #include "Win32LibSystemProvider.h"
 #include "Win32CoreFoundationRuntime.h"
 #include "Win32FoundationRuntime.h"
+#include "Win32CGLProvider.h"
+#include "Win32OpenGLProvider.h"
 #include "Win32LibObjCProvider.h"
 #include "Win32UniformTypeIdentifiersProvider.h"
 #include "Win32IOKitProvider.h"
@@ -520,6 +522,38 @@ ApplicationRuntime::ApplicationRuntime(
         registerCompatibilityDataSymbol(
             "_NSAppearanceNameDarkAqua", reinterpret_cast<uint64_t>(&darkAqua), sizeof(darkAqua),
             exec::GuestMemoryAccess::Read);
+
+        static uint64_t documentType = detail::win32FoundationStringConstant("DocumentType");
+        static uint64_t fontSetChanged = detail::win32FoundationStringConstant("NSFontSetChangedNotification");
+        static uint64_t htmlDocumentType = detail::win32FoundationStringConstant("NSHTML");
+        static uint64_t rtfDocumentType = detail::win32FoundationStringConstant("NSRTF");
+        registerCompatibilityDataSymbol("_NSDocumentTypeDocumentAttribute",
+            reinterpret_cast<uint64_t>(&documentType), sizeof(documentType), exec::GuestMemoryAccess::Read);
+        registerCompatibilityDataSymbol("_NSFontSetChangedNotification",
+            reinterpret_cast<uint64_t>(&fontSetChanged), sizeof(fontSetChanged), exec::GuestMemoryAccess::Read);
+        registerCompatibilityDataSymbol("_NSHTMLTextDocumentType",
+            reinterpret_cast<uint64_t>(&htmlDocumentType), sizeof(htmlDocumentType), exec::GuestMemoryAccess::Read);
+        registerCompatibilityDataSymbol("_NSRTFTextDocumentType",
+            reinterpret_cast<uint64_t>(&rtfDocumentType), sizeof(rtfDocumentType), exec::GuestMemoryAccess::Read);
+
+        static double ultraLight = -0.80000001192092896;
+        static double thin = -0.60000002384185791;
+        static double light = -0.40000000596046448;
+        static double regular = 0.0;
+        static double medium = 0.23000000417232513;
+        static double semibold = 0.30000001192092896;
+        static double bold = 0.40000000596046448;
+        static double heavy = 0.56000000238418579;
+        static double black = 0.62000000476837158;
+        for (const auto& [name, value] : std::initializer_list<std::pair<const char*, double*>>{
+                 {"_NSFontWeightUltraLight", &ultraLight}, {"_NSFontWeightThin", &thin},
+                 {"_NSFontWeightLight", &light}, {"_NSFontWeightRegular", &regular},
+                 {"_NSFontWeightMedium", &medium}, {"_NSFontWeightSemibold", &semibold},
+                 {"_NSFontWeightBold", &bold}, {"_NSFontWeightHeavy", &heavy},
+                 {"_NSFontWeightBlack", &black}}) {
+            registerCompatibilityDataSymbol(name, reinterpret_cast<uint64_t>(value), sizeof(*value),
+                                            exec::GuestMemoryAccess::Read);
+        }
     }
     void* constantStringClass = nullptr;
     const auto constantStringStatus = objc::ensureWindowsHostClass(
@@ -1059,6 +1093,16 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         if (coreFoundationData.arenaAddress != 0 && coreFoundationData.arenaSize != 0) {
             appendReadWriteHostRegion(reinterpret_cast<void*>(coreFoundationData.arenaAddress),
                                       coreFoundationData.arenaSize, translatedMemory);
+        }
+        const auto openGLData = detail::win32OpenGLProviderData();
+        if (openGLData.arenaAddress != 0 && openGLData.arenaSize != 0) {
+            appendReadOnlyHostRegion(reinterpret_cast<const void*>(openGLData.arenaAddress),
+                                     openGLData.arenaSize, translatedMemory);
+        }
+        const auto cglData = detail::win32CGLProviderData();
+        if (cglData.address != 0 && cglData.size != 0) {
+            appendReadOnlyHostRegion(reinterpret_cast<const void*>(cglData.address),
+                                     cglData.size, translatedMemory);
         }
         const auto libObjCData = detail::win32LibObjCProviderData();
         if (libObjCData.address != 0 && libObjCData.size != 0) {

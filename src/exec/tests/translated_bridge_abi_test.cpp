@@ -53,6 +53,30 @@ int main() {
     require(validTranslatedBridgeABI(absoluteTimeABI),
             "CFAbsoluteTimeGetCurrent ABI validates");
 
+    const auto glGetStringABI = darwinBridgeABIForSymbol("_glGetString");
+    require(glGetStringABI.result == TranslatedBridgeValueClass::GPR &&
+                glGetStringABI.argumentCount == 1 &&
+                glGetStringABI.arguments[0] == TranslatedBridgeValueClass::GPR,
+            "glGetString preserves GLenum and pointer return ABI");
+    require(validTranslatedBridgeABI(glGetStringABI), "glGetString ABI validates");
+
+    const auto glGetIntegervABI = darwinBridgeABIForSymbol("_glGetIntegerv");
+    require(glGetIntegervABI.result == TranslatedBridgeValueClass::Void &&
+                glGetIntegervABI.argumentCount == 2,
+            "glGetIntegerv preserves query/output pointer ABI");
+    require(validTranslatedBridgeABI(glGetIntegervABI), "glGetIntegerv ABI validates");
+
+    const auto cglChooseABI = darwinBridgeABIForSymbol("_CGLChoosePixelFormat");
+    require(cglChooseABI.result == TranslatedBridgeValueClass::GPR &&
+                cglChooseABI.argumentCount == 3,
+            "CGLChoosePixelFormat preserves its Darwin C ABI");
+    require(validTranslatedBridgeABI(cglChooseABI), "CGLChoosePixelFormat ABI validates");
+    const auto cglOffscreenABI = darwinBridgeABIForSymbol("_CGLSetOffScreen");
+    require(cglOffscreenABI.result == TranslatedBridgeValueClass::GPR &&
+                cglOffscreenABI.argumentCount == 5,
+            "CGLSetOffScreen preserves its five GPR arguments");
+    require(validTranslatedBridgeABI(cglOffscreenABI), "CGLSetOffScreen ABI validates");
+
     const auto openABI = darwinBridgeABIForSymbol("_open");
     require(openABI.variadic && openABI.argumentCount == 2,
             "open remains explicitly variadic");

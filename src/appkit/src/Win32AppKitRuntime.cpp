@@ -36,6 +36,7 @@ enum class HostClassKind : uint8_t {
     Alert,
     OpenGLPixelFormat,
     OpenGLContext,
+    Generic,
 };
 struct HostObject {
     HostClassKind kind;
@@ -62,6 +63,7 @@ struct Win32AppKitState {
     void* alertClass = nullptr;
     void* openGLPixelFormatClass = nullptr;
     void* openGLContextClass = nullptr;
+    std::unordered_map<std::string, void*> genericClasses;
     uint64_t applicationObject = 0;
     int64_t nextWindowNumber = 1;
     std::mutex mutex;
@@ -107,6 +109,10 @@ std::optional<HostClassKind> classKindForToken(uint64_t token) {
     }
     if (matches(value.openGLContextClass)) {
         return HostClassKind::OpenGLContext;
+    }
+    for (const auto& [name, genericClass] : value.genericClasses) {
+        (void)name;
+        if (matches(genericClass)) return HostClassKind::Generic;
     }
     return std::nullopt;
 }
@@ -258,6 +264,14 @@ core::Status initializeWin32AppKitRuntime(
     if (!status) return status;
     status = ensureClass("NSOpenGLContext", "NSObject", value.openGLContextClass);
     if (!status) return status;
+    for (const char* className : {"NSBitmapImageRep", "NSColor", "NSColorSpace",
+                                  "NSFontManager", "NSGraphicsContext", "NSImage",
+                                  "NSImageSymbolConfiguration"}) {
+        void* genericClass = nullptr;
+        status = ensureClass(className, "NSObject", genericClass);
+        if (!status) return status;
+        value.genericClasses.emplace(className, genericClass);
+    }
 
     void* application = objc::createWindowsHostObject(value.applicationClass);
     value.applicationObject = reinterpret_cast<uint64_t>(application);
@@ -281,6 +295,10 @@ core::Status initializeWin32AppKitRuntime(
                     reinterpret_cast<uint64_t>(value.openGLPixelFormatClass));
     symbols.emplace("_OBJC_CLASS_$_NSOpenGLContext",
                     reinterpret_cast<uint64_t>(value.openGLContextClass));
+    for (const auto& [className, genericClass] : value.genericClasses) {
+        symbols.emplace("_OBJC_CLASS_$_" + className,
+                        reinterpret_cast<uint64_t>(genericClass));
+    }
     return core::Status::ok();
 }
 

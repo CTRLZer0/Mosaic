@@ -40,10 +40,11 @@ typedef enum MOSAICGraphicsBackend {
     MOSAICGraphicsBackendSoftwareRaster = 5,
     MOSAICGraphicsBackendHeadless = 6,
     MOSAICGraphicsBackendDawnMetal = 7,
+    MOSAICGraphicsBackendNativeOpenGL = 8,
 } MOSAICGraphicsBackend;
 
 #define MOSAIC_GRAPHICS_BACKEND_AUTOMATIC UINT32_MAX
-#define MOSAIC_GRAPHICS_BACKEND_COUNT 8u
+#define MOSAIC_GRAPHICS_BACKEND_COUNT 9u
 
 typedef enum MOSAICGraphicsAPI {
     MOSAICGraphicsAPIUnknown = 0,

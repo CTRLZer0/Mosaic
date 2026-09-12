@@ -362,6 +362,33 @@ if(WIN32)
     set_tests_properties(win32_foundation_provider_contracts PROPERTIES
         LABELS "runtime;foundation;compatibility;provider;unit;host")
 
+    add_executable(mosaic_win32_coregraphics_provider_test win32_coregraphics_provider_test.cpp)
+    target_link_libraries(mosaic_win32_coregraphics_provider_test PRIVATE mosaic::runtime mosaic::exec)
+    target_include_directories(mosaic_win32_coregraphics_provider_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/runtime/src")
+    mosaic_enable_warnings(mosaic_win32_coregraphics_provider_test)
+    add_test(NAME win32_coregraphics_provider_contracts COMMAND mosaic_win32_coregraphics_provider_test)
+    set_tests_properties(win32_coregraphics_provider_contracts PROPERTIES
+        LABELS "runtime;coregraphics;compatibility;provider;unit;host")
+
+    add_executable(mosaic_win32_opengl_provider_test win32_opengl_provider_test.cpp)
+    target_link_libraries(mosaic_win32_opengl_provider_test PRIVATE mosaic::runtime mosaic::exec)
+    target_include_directories(mosaic_win32_opengl_provider_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/runtime/src")
+    mosaic_enable_warnings(mosaic_win32_opengl_provider_test)
+    add_test(NAME win32_opengl_provider_contracts COMMAND mosaic_win32_opengl_provider_test)
+    set_tests_properties(win32_opengl_provider_contracts PROPERTIES
+        LABELS "runtime;opengl;m8;compatibility;provider;unit;host")
+
+    add_executable(mosaic_win32_cgl_provider_test win32_cgl_provider_test.cpp)
+    target_link_libraries(mosaic_win32_cgl_provider_test PRIVATE mosaic::runtime mosaic::exec)
+    target_include_directories(mosaic_win32_cgl_provider_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/runtime/src")
+    mosaic_enable_warnings(mosaic_win32_cgl_provider_test)
+    add_test(NAME win32_cgl_provider_contracts COMMAND mosaic_win32_cgl_provider_test)
+    set_tests_properties(win32_cgl_provider_contracts PROPERTIES
+        LABELS "runtime;opengl;cgl;m8;compatibility;provider;unit;host")
+
     add_executable(mosaic_win32_coreservices_provider_test win32_coreservices_provider_test.cpp)
     target_link_libraries(mosaic_win32_coreservices_provider_test PRIVATE mosaic::runtime mosaic::exec)
     target_include_directories(mosaic_win32_coreservices_provider_test PRIVATE

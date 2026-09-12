@@ -73,6 +73,32 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::FPR64, {});
     }
 
+    if (symbol == "CGMainDisplayID") return cABI(Value::GPR, {});
+    if (symbol == "CGDisplayPixelsWide" || symbol == "CGDisplayPixelsHigh")
+        return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "CGDisplayScreenSize") return cABI(Value::Aggregate, {Value::GPR});
+
+    if (symbol == "glGetString") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "glGetStringi") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "glGetIntegerv") return cABI(Value::Void, {Value::GPR, Value::GPR});
+    if (symbol == "glGetError") return cABI(Value::GPR, {});
+
+    if (symbolIsAny(symbol, {"CGLChoosePixelFormat", "CGLCreateContext"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"CGLDestroyContext", "CGLDestroyPixelFormat",
+                             "CGLSetCurrentContext", "CGLErrorString"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "CGLGetCurrentContext") return cABI(Value::GPR, {});
+    if (symbol == "CGLGetVirtualScreen") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "CGLSetOffScreen") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+
     if (symbol == "CFArrayCreate") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
     }
@@ -150,6 +176,12 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     }
     if (symbol == "signal") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "setjmp" || symbol == "_setjmp") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "longjmp" || symbol == "_longjmp") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR});
     }
     if (symbol == "sleep") return cABI(Value::GPR, {Value::GPR});
 
