@@ -5,6 +5,9 @@
  *
  * Module: narrow internal seams between launch orchestration, guest preparation,
  * isolated-runner execution and the local development execution path.
+ * Changelog:
+ * - 2026-09-01: add Legacy32 data-bundle + signed AOT carrier staging seam.
+ * - 2026-08-31: carry native UIKit guest identity through the shared runner pipeline.
  */
 #pragma once
 
@@ -21,6 +24,7 @@
 #import "MosaicLaunch.h"
 
 @class MOSAICRunnerLease;
+@class MOSAICLegacy32PreparedArtifact;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -28,6 +32,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong) NSURL* bundleURL;
 @property(nonatomic, copy) NSString* cacheKey;
 @property(nonatomic, copy) NSString* executableRelativePath;
+@property(nonatomic, copy) NSString* guestKind;
+@property(nonatomic, copy, nullable) NSString* bundleIdentifier;
 @property(nonatomic, assign) NSTimeInterval startupGracePeriod;
 @end
 
@@ -48,6 +54,16 @@ FOUNDATION_EXPORT MOSAICPreparedGuestBundle* _Nullable MOSAICPrepareSharedGuestB
     NSString* signedMainPath,
     NSString* appGroupIdentifier,
     NSString* runnerExtensionIdentifier,
+    void (^_Nullable outputHandler)(NSString* line),
+    NSError** error);
+
+/// Stages an ARM32 bundle as guest data plus the already compiled/signed AOT32
+/// artifacts. The original ARM32 Mach-O is never dlopened or granted host
+/// execute permission; the runner consumes the signed carrier instead.
+FOUNDATION_EXPORT MOSAICPreparedGuestBundle* _Nullable MOSAICPrepareLegacy32RunnerBundle(
+    NSString* bundlePath,
+    MOSAICLegacy32PreparedArtifact* artifact,
+    NSString* appGroupIdentifier,
     void (^_Nullable outputHandler)(NSString* line),
     NSError** error);
 

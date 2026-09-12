@@ -48,6 +48,8 @@ constexpr uint32_t kDyldChainedFixups = 0x80000034;
 constexpr uint32_t kDyldInfo = 0x22;
 constexpr uint32_t kDyldInfoOnly = 0x80000022;
 constexpr uint32_t kSymtab = 0x2;
+constexpr uint32_t kEncryptionInfo = 0x21;
+constexpr uint32_t kEncryptionInfo64 = 0x2c;
 constexpr size_t kMachHeader64Size = 32;
 constexpr size_t kSegmentCommand64Size = 72;
 constexpr size_t kSection64Size = 80;
@@ -56,6 +58,8 @@ constexpr size_t kEntryPointCommandSize = 24;
 constexpr size_t kLinkeditDataCommandSize = 16;
 constexpr size_t kDyldInfoCommandSize = 48;
 constexpr size_t kSymtabCommandSize = 24;
+constexpr size_t kEncryptionInfoCommandSize = 20;
+constexpr size_t kEncryptionInfo64CommandSize = 24;
 constexpr size_t kNList64Size = 16;
 constexpr uint8_t kNStab = 0xe0;
 constexpr uint8_t kNType = 0x0e;
@@ -425,6 +429,21 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
             if (command == kCodeSignature) parsed.codeSignature = data;
             else if (command == kDyldExportsTrie) parsed.exportsTrie = data;
             else parsed.chainedFixups = data;
+        } else if (command == kEncryptionInfo || command == kEncryptionInfo64) {
+            const size_t minimumSize = command == kEncryptionInfo64
+                                           ? kEncryptionInfo64CommandSize
+                                           : kEncryptionInfoCommandSize;
+            if (commandSize < minimumSize)
+                return invalid("LC_ENCRYPTION_INFO command is truncated");
+            if (parsed.encryption.has_value())
+                return invalid("Mach-O image contains multiple encryption commands");
+            ImageEncryptionInfo encryption;
+            encryption.fileOffset = readLittle32(slice, commandOffset + 8);
+            encryption.size = readLittle32(slice, commandOffset + 12);
+            encryption.cryptId = readLittle32(slice, commandOffset + 16);
+            if (!rangeFits(encryption.fileOffset, encryption.size, sliceSize))
+                return invalid("encrypted Mach-O range exceeds slice bounds");
+            parsed.encryption = encryption;
         } else if (command == kSymtab) {
             if (commandSize < kSymtabCommandSize) return invalid("LC_SYMTAB command is truncated");
             SymbolTableInfo table;
@@ -593,8 +612,9 @@ core::Status MachOLoader::inspectImage(const std::string& path, ImageInfo& out,
     return core::Status::ok();
 }
 
-core::Status MachOLoader::materializeImage(const std::string& path, uint64_t loadAddress,
-                                           MappedImage& out) const {
+core::Status MachOLoader::materializeImage(
+    const std::string& path, uint64_t loadAddress, MappedImage& out,
+    const ProtectedImageMaterializer* protectedMaterializer) const {
     // Read exactly once. Parsing, FAT slice selection, export inspection and
     // segment materialization all consume this same immutable buffer.
     std::vector<uint8_t> fileBytes;
@@ -639,12 +659,49 @@ core::Status MachOLoader::materializeImage(const std::string& path, uint64_t loa
     mapped.loadAddress_ = loadAddress;
     mapped.bytes_.resize(static_cast<size_t>(imageSize), 0);
     const auto slice = std::span<const uint8_t>(fileBytes).subspan(info.sliceOffset, info.sliceSize);
+    const auto encryption = info.encryption;
     for (const auto* segment : mappedSegments) {
         if (segment->fileSize == 0) continue;
         const uint64_t destination = segment->virtualAddress - preferredBase;
-        std::copy_n(slice.begin() + static_cast<size_t>(segment->fileOffset),
-                    static_cast<size_t>(segment->fileSize),
-                    mapped.bytes_.begin() + static_cast<size_t>(destination));
+        const uint64_t segmentStart = segment->fileOffset;
+        const uint64_t segmentEnd = segmentStart + segment->fileSize;
+        uint64_t cursor = segmentStart;
+
+        if (encryption.has_value() && encryption->encrypted()) {
+            const uint64_t encryptedStart = encryption->fileOffset;
+            const uint64_t encryptedEnd = encryptedStart + encryption->size;
+            const uint64_t overlapStart = std::max(segmentStart, encryptedStart);
+            const uint64_t overlapEnd = std::min(segmentEnd, encryptedEnd);
+            if (overlapStart < overlapEnd) {
+                if (overlapStart > cursor) {
+                    std::copy_n(slice.begin() + static_cast<size_t>(cursor),
+                                static_cast<size_t>(overlapStart - cursor),
+                                mapped.bytes_.begin() + static_cast<size_t>(
+                                    destination + cursor - segmentStart));
+                }
+                if (protectedMaterializer == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::Unsupported,
+                        "encrypted Mach-O image requires a protected image materializer");
+                }
+                const auto protectedBytes = slice.subspan(
+                    static_cast<size_t>(overlapStart),
+                    static_cast<size_t>(overlapEnd - overlapStart));
+                auto destinationBytes = std::span<uint8_t>(mapped.bytes_).subspan(
+                    static_cast<size_t>(destination + overlapStart - segmentStart),
+                    protectedBytes.size());
+                status = protectedMaterializer->materializeEncryptedRange(
+                    path, info, overlapStart, protectedBytes, destinationBytes);
+                if (!status) return status;
+                cursor = overlapEnd;
+            }
+        }
+        if (cursor < segmentEnd) {
+            std::copy_n(slice.begin() + static_cast<size_t>(cursor),
+                        static_cast<size_t>(segmentEnd - cursor),
+                        mapped.bytes_.begin() + static_cast<size_t>(
+                            destination + cursor - segmentStart));
+        }
     }
     if (info.entryPointOffset.has_value()) {
         mapped.entryPointAddress_ = mapped.runtimeAddressForFileOffset(*info.entryPointOffset);

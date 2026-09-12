@@ -13,6 +13,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/ui/guest/console/MosaicGuestConsoleController+RemoteInput.mm
     src/ui/guest/console/MosaicGuestConsoleController+QtBridge.mm
     src/ui/guest/console/MosaicGuestConsoleController+QtWindows.mm
+    src/ui/guest/console/MosaicGuestConsoleController+WindowSurfaceAdapter.mm
 
     src/ui/shared/controls/MosaicOptionPickerController.mm
     src/ui/shared/controls/MosaicKeyboardAccessoryView.mm

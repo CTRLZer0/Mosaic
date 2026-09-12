@@ -1,0 +1,86 @@
+name: Native Mobile Runtime
+
+on:
+  pull_request:
+    paths:
+      - 'ios/MosaicAOT/**'
+      - 'apps/mobile-host/src/runtime/**'
+      - 'apps/mobile-host/src/library/**'
+      - 'apps/mobile-host/src/packaging/macho/**'
+      - 'src/process/**'
+      - 'src/core/include/mosaic/core/InputRing.h'
+      - 'src/core/include/mosaic/core/WindowSurfaceProtocol.h'
+      - 'tools/mosaic-macho-patch/**'
+      - 'tools/mosaic-signer-test/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/native-mobile-runtime.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  iphoneos-contract:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+
+      - name: Native UIKit runner syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun clang -fobjc-arc -fblocks -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            ios/MosaicAOT/Sources/MosaicRunnerPerformanceTelemetry.m
+
+      - name: Runner process interpose syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun clang -std=c11 -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            ios/MosaicAOT/Sources/MosaicAOTIOSurfaceInterpose.c
+
+      - name: Guest Mach-O loader path contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/native-mobile-contract \
+            -DMOSAIC_BUILD_TESTS=ON \
+            -DMOSAIC_BUILD_HOST_TOOLS=ON \
+            -DMOSAIC_BUILD_EXAMPLES=OFF
+          cmake --build build/native-mobile-contract \
+            --target mosaic_macho_path_rewrite_test --parallel 2
+          ctest --test-dir build/native-mobile-contract \
+            -R '^macho_guest_loader_path_contracts$' --output-on-failure
+
+      - name: Build isolated runner slot without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project ios/MosaicAOT/MosaicAOT.xcodeproj \
+            -target MosaicAOTSlot0 \
+            -configuration Debug \
+            -sdk iphoneos \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM= \
+            build

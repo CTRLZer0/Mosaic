@@ -78,6 +78,9 @@ NS_ASSUME_NONNULL_BEGIN
     if (self.entry.version.length > 0) {
         [subtitleParts addObject:MOSAICLF(@"library.detail.version_format", self.entry.version)];
     }
+    if (self.entry.platformLabel.length > 0) {
+        [subtitleParts addObject:self.entry.platformLabel];
+    }
     if (self.entry.bundleIdentifier.length > 0) {
         [subtitleParts addObject:self.entry.bundleIdentifier];
     }
@@ -93,10 +96,14 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)buildActions {
-    BOOL aotReady = [MOSAICLibraryManager.sharedManager isAOTReady:self.entry];
-    self.architecture = MOSAICDetectArchitecture(
-        [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path);
+    MOSAICLibraryManager* manager = MOSAICLibraryManager.sharedManager;
+    BOOL nativeMobile = self.entry.nativeMobileApplication;
+    BOOL launchPrepared = [manager isAOTReady:self.entry];
+    NSString* bundlePath = [manager bundleURLForEntry:self.entry].path;
+    self.architecture = MOSAICDetectArchitecture(bundlePath);
     BOOL supported = MOSAICArchitectureIsSupported(self.architecture);
+    BOOL minimumVersionSatisfied = !nativeMobile ||
+        MOSAICSystemMeetsBundleMinimumVersion(bundlePath, nil);
 
     self.runButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.runButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -106,16 +113,15 @@ NS_ASSUME_NONNULL_BEGIN
     configuration.imagePadding = 8;
     configuration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
     self.runButton.configuration = configuration;
-    // Launching an imported app may trigger automatic AOT preparation in the
-    // host. Keep the primary action available so users do not need to learn
-    // the internal image-generation workflow first.
-    self.runButton.enabled = supported;
+    // The native path is preparation-free, but it still obeys the same
+    // architecture/minimum-OS preflight used by the planner and launcher.
+    self.runButton.enabled = supported && minimumVersionSatisfied;
     [self.runButton addTarget:self
                        action:@selector(runTapped)
              forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:self.runButton];
 
-    if (!aotReady && supported) {
+    if (!nativeMobile && !launchPrepared && supported) {
         self.buildAOTButton = [UIButton buttonWithType:UIButtonTypeSystem];
         self.buildAOTButton.translatesAutoresizingMaskIntoConstraints = NO;
         UIButtonConfiguration* buildConfiguration =
@@ -194,6 +200,7 @@ NS_ASSUME_NONNULL_BEGIN
 
     MOSAICLibraryManager* manager = MOSAICLibraryManager.sharedManager;
     uint64_t size = [manager bundleSizeForEntry:self.entry];
+    NSString* bundlePath = [manager bundleURLForEntry:self.entry].path;
 
     [self addInfoRowWithTitle:MOSAICL(@"common.size") value:[MOSAICLibraryManager formattedSize:size]];
     [self addInfoRowWithTitle:MOSAICL(@"common.version") value:self.entry.version ?: @"—"];
@@ -204,7 +211,18 @@ NS_ASSUME_NONNULL_BEGIN
         (long)self.entry.launchCount];
     [self addInfoRowWithTitle:MOSAICL(@"library.detail.last_launch") value:launchSummary];
 
-    BOOL aotReady = [manager isAOTReady:self.entry];
+    BOOL nativeMobile = self.entry.nativeMobileApplication;
+    NSString* minimumVersion = nil;
+    BOOL minimumVersionSatisfied = !nativeMobile ||
+        MOSAICSystemMeetsBundleMinimumVersion(bundlePath, &minimumVersion);
+    if (nativeMobile && minimumVersion.length > 0) {
+        [self addInfoRowWithTitle:@"iOS/iPadOS minimo"
+                            value:minimumVersion
+                       valueColor:minimumVersionSatisfied
+                            ? UIColor.labelColor : UIColor.systemRedColor];
+    }
+
+    BOOL launchPrepared = [manager isAOTReady:self.entry];
     BOOL supported = MOSAICArchitectureIsSupported(self.architecture);
     NSString* statusText = MOSAICL(@"library.detail.aot_image_missing");
     UIColor* statusColor = UIColor.systemOrangeColor;
@@ -218,6 +236,17 @@ NS_ASSUME_NONNULL_BEGIN
                    ? MOSAICL(@"library.detail.unrecognized_architecture")
                    : MOSAICL(@"library.detail.unsupported_architecture"));
         statusColor = UIColor.systemRedColor;
+    } else if (nativeMobile && !minimumVersionSatisfied) {
+        statusText = minimumVersion.length > 0
+            ? [NSString stringWithFormat:@"Richiede iOS/iPadOS %@+", minimumVersion]
+            : @"Versione iOS/iPadOS non compatibile";
+        statusColor = UIColor.systemRedColor;
+    } else if (nativeMobile) {
+        statusText = @"Pronta (nativa)";
+        statusColor = UIColor.systemGreenColor;
+    } else if (launchPrepared) {
+        statusText = @"Pronta (AOT)";
+        statusColor = UIColor.systemGreenColor;
     }
     self.statusValueLabel = [self addInfoRowWithTitle:MOSAICL(@"common.status")
                                                 value:statusText
@@ -357,6 +386,32 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)populateTechnicalWithSummary:(nullable MOSAICRuntimeSummary*)summary {
+    if (self.entry.nativeMobileApplication) {
+        NSString* bundlePath = [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path;
+        NSString* minimumVersion = nil;
+        BOOL minimumVersionSatisfied = MOSAICSystemMeetsBundleMinimumVersion(
+            bundlePath, &minimumVersion);
+        NSOperatingSystemVersion host = NSProcessInfo.processInfo.operatingSystemVersion;
+        [self addTechnicalRowWithTitle:@"Eseguibile" value:self.entry.executablePath];
+        [self addTechnicalRowWithTitle:@"Piattaforma" value:self.entry.platformLabel];
+        [self addTechnicalRowWithTitle:@"Architettura" value:self.architecture ?: @"—"];
+        if (minimumVersion.length > 0) {
+            [self addTechnicalRowWithTitle:@"MinimumOSVersion" value:minimumVersion];
+        }
+        [self addTechnicalRowWithTitle:@"Sistema host"
+                                 value:[NSString stringWithFormat:@"%ld.%ld.%ld · %@",
+                                     (long)host.majorVersion,
+                                     (long)host.minorVersion,
+                                     (long)host.patchVersion,
+                                     minimumVersionSatisfied ? @"compatibile" : @"troppo vecchio"]];
+        [self addTechnicalRowWithTitle:@"Runtime" value:@"Native iOS/iPadOS runner"];
+        [self addTechnicalRowWithTitle:@"Dati" value:@"Mosaic VFS · AppData isolato"];
+        if (self.entry.launchCount > 0) {
+            [self addTechnicalRowWithTitle:@"Durata media"
+                                     value:[NSString stringWithFormat:@"%.1f s", self.entry.averageExecutionTime]];
+        }
+        return;
+    }
     if (!summary) {
         [self addTechnicalRowWithTitle:MOSAICL(@"library.detail.executable") value:self.entry.executablePath];
         [self addTechnicalRowWithTitle:MOSAICL(@"common.architecture") value:self.architecture ?: @"—"];
@@ -503,7 +558,7 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)buildAOTTapped {
-    if (self.buildingAOT) {
+    if (self.entry.nativeMobileApplication || self.buildingAOT) {
         return;
     }
     self.buildingAOT = YES;
@@ -566,11 +621,18 @@ NS_ASSUME_NONNULL_BEGIN
             [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path, error);
     } completion:^(id result) {
         NSDictionary* report = (NSDictionary*)result;
+        BOOL nativeMobile = [report[@"nativeMobileRuntime"] boolValue];
+        BOOL nativeReady = [report[@"nativeMobilePreflightReady"] boolValue];
         NSString* state = [self localizedCompatibilityState:report[@"state"]];
-        self.statusValueLabel.text = state;
-        self.statusValueLabel.textColor = [self colorForStateCode:[report[@"stateCode"] integerValue]];
+        self.statusValueLabel.text = nativeMobile
+            ? (nativeReady ? @"Pronta (nativa)" : @"Non pronta (preflight)")
+            : state;
+        self.statusValueLabel.textColor = nativeMobile && !nativeReady
+            ? UIColor.systemRedColor
+            : [self colorForStateCode:[report[@"stateCode"] integerValue]];
+        self.runButton.enabled = !nativeMobile || nativeReady;
         NSMutableString* message = [NSMutableString stringWithFormat:
-            @"%@ · %@\n%@\n\n%@",
+            @"%@ · %@\n%@\n%@\n\n%@",
             state,
             report[@"architecture"] ?: MOSAICL(@"library.detail.architecture_unknown"),
             [self formattedGeneratedAt:report[@"generatedAt"]],
@@ -612,6 +674,7 @@ NS_ASSUME_NONNULL_BEGIN
             [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path, error);
     } completion:^(id result) {
         NSDictionary* plan = (NSDictionary*)result;
+        BOOL nativeMobile = [plan[@"nativeMobileRuntime"] boolValue];
         NSString* readiness = [plan[@"ready"] boolValue]
             ? MOSAICL(@"library.detail.ready_to_launch")
             : ([plan[@"requiresPreparation"] boolValue]
@@ -808,23 +871,27 @@ NS_ASSUME_NONNULL_BEGIN
              "- Name: %@\n"
              "- Bundle identifier: %@\n"
              "- Version: %@\n"
+             "- Platform: %@\n"
              "- Architecture: %@\n"
              "- Imported: %@\n\n"
              "## Execution plan\n\n"
              "- Provider: %@\n"
              "- Ready: %@\n"
              "- Preparation required: %@\n"
+             "- Native mobile runtime: %@\n"
              "- Rationale: %@\n"
              "- Recorded sessions: %lu\n\n"
              "## Compatibility report\n\n%@",
             self.entry.name ?: @"—",
             self.entry.bundleIdentifier ?: @"—",
             self.entry.version ?: @"—",
+            self.entry.platformLabel ?: @"—",
             MOSAICDetectArchitecture(bundlePath) ?: @"—",
             [MOSAICLibraryManager formattedDate:self.entry.importedAt],
             plan[@"providerName"] ?: @"—",
             [plan[@"ready"] boolValue] ? @"yes" : @"no",
             [plan[@"requiresPreparation"] boolValue] ? @"yes" : @"no",
+            [plan[@"nativeMobileRuntime"] boolValue] ? @"yes" : @"no",
             plan[@"rationale"] ?: @"—",
             (unsigned long)sessions.count,
             report];

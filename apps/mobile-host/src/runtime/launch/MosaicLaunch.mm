@@ -14,6 +14,7 @@
 #import <TargetConditionals.h>
 
 #import "MosaicLaunchInternal.h"
+#import "MosaicLegacy32Runtime.h"
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRuntime.h"
 #import "MosaicLocalization.h"
@@ -23,6 +24,9 @@
 #include <mosaic/compatibility/CompatibilityAnalyzer.h>
 #include <mosaic/compatibility/ShimRegistry.h>
 #include <mosaic/runtime/ApplicationRuntime.h>
+
+#include <string>
+#include <mosaic/process/ApplicationBundle.h>
 
 namespace {
 static NSString* const kLegacyRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
@@ -117,8 +121,22 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(NSString* bundlePath,
         NSError* aotError = nil;
         if (!MOSAICBuildAOTImage(bundlePath, &aotError) && outputHandler != nil) {
             outputHandler([NSString stringWithFormat:
-                @"AOT non disponibile, continuo con il percorso firmato: %@",
-                aotError.localizedDescription ?: @"errore sconosciuto"]);
+                @"Guest iOS Legacy %@: selezionato provider ARM32 full-AOT.",
+                legacyArchitecture ?: @"armv7"]);
+        }
+    } else if (MOSAICArchitectureIsSupported(architecture)) {
+        if (nativeMobileGuest) {
+            if (outputHandler != nil) {
+                outputHandler(@"Guest iOS/iPadOS ARM64: preflight superato; preparazione nativa nella runner slot…");
+            }
+        } else {
+            if (outputHandler != nil) outputHandler(@"Preparazione AOT automatica…");
+            NSError* aotError = nil;
+            if (!MOSAICBuildAOTImage(bundlePath, &aotError) && outputHandler != nil) {
+                outputHandler([NSString stringWithFormat:
+                    @"AOT non disponibile, continuo con il percorso firmato: %@",
+                    aotError.localizedDescription ?: @"errore sconosciuto"]);
+            }
         }
     }
 
@@ -140,6 +158,46 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(NSString* bundlePath,
             (unsigned long)lease.slotIndex,
             (unsigned long long)lease.generation,
             lease.extensionIdentifier]);
+    }
+
+    if (legacy32Guest) {
+        MOSAICLegacy32PreparedArtifact* legacyArtifact = MOSAICPrepareLegacy32Artifact(
+            bundlePath,
+            lease.appGroupIdentifier,
+            lease.extensionIdentifier,
+            outputHandler,
+            &error);
+        if (legacyArtifact == nil) {
+            result.ran = NO;
+            result.title = @"Preparazione AOT32 fallita";
+            result.message = error.localizedDescription ?: @"Il backend ARM32 non ha prodotto un artifact valido.";
+            result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+            MOSAICRecycleRunnerLease(lease, outputHandler);
+            return result;
+        }
+
+        MOSAICPreparedGuestBundle* preparedBundle = MOSAICPrepareLegacy32RunnerBundle(
+            bundlePath,
+            legacyArtifact,
+            lease.appGroupIdentifier,
+            outputHandler,
+            &error);
+        if (preparedBundle == nil) {
+            result.ran = NO;
+            result.title = @"Staging Legacy32 fallito";
+            result.message = error.localizedDescription ?: @"Impossibile stageare artifact e carrier nella runner slot.";
+            result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+            MOSAICRecycleRunnerLease(lease, outputHandler);
+            return result;
+        }
+
+        return MOSAICLaunchPreparedGuestInRunner(
+            preparedBundle,
+            lease,
+            validatedArguments,
+            startedAt,
+            outputHandler,
+            terminationHandler);
     }
 
     NSString* cacheTag = [NSString stringWithFormat:@"slot%lu", (unsigned long)lease.slotIndex];
@@ -188,6 +246,14 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(NSString* bundlePath,
         outputHandler,
         terminationHandler);
 #else
+    if (legacy32Guest) {
+        result.ran = NO;
+        result.title = @"Legacy32 richiede la runner iOS/iPadOS";
+        result.message = @"La preparazione ARM32 è disponibile, ma l'esecuzione Legacy32 è confinata alle runner slot mobile generation-bound.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        return result;
+    }
+
     NSString* dylibPath = MOSAICPrepareSignedGuestDylib(
         bundlePath, kLegacyRunnerExtensionIdentifier, nil, &error);
     if (dylibPath.length == 0) {

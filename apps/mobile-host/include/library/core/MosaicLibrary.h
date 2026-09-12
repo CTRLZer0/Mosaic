@@ -3,8 +3,9 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: safe import, persistence and lifecycle metadata for guest bundles.
+ * Module: safe import, persistence and lifecycle metadata for Apple guest bundles.
  * Changelog:
+ * - 2026-08-31: model native iOS/iPadOS guests in the shared application library.
  * - 2026-08-27: accept DMG sources through the disk-image backend.
  */
 #import <Foundation/Foundation.h>
@@ -12,7 +13,18 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// A single imported macOS application bundle.
+typedef NS_ENUM(NSInteger, MOSAICGuestKind) {
+    MOSAICGuestKindMacOS = 0,
+    MOSAICGuestKindUIKit = 1,
+};
+
+typedef NS_OPTIONS(NSUInteger, MOSAICMobileDeviceFamily) {
+    MOSAICMobileDeviceFamilyNone = 0,
+    MOSAICMobileDeviceFamilyIPhone = 1u << 0,
+    MOSAICMobileDeviceFamilyIPad = 1u << 1,
+};
+
+/// A single imported Apple application bundle.
 @interface MOSAICLibraryEntry : NSObject
 
 @property(nonatomic, copy) NSString* entryID;
@@ -24,6 +36,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong, nullable) NSURL* bundleURL;
 @property(nonatomic, strong) NSDate* importedAt;
 @property(nonatomic, strong, nullable) NSDate* lastLaunchAt;
+@property(nonatomic, assign) MOSAICGuestKind guestKind;
+@property(nonatomic, assign) MOSAICMobileDeviceFamily mobileDeviceFamilies;
 
 /// Usage statistics, persisted alongside the entry.
 @property(nonatomic, assign) NSInteger launchCount;
@@ -31,6 +45,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Custom grid order; lower values come first.
 @property(nonatomic, assign) NSInteger orderIndex;
+
+@property(nonatomic, readonly, getter=isNativeMobileApplication) BOOL nativeMobileApplication;
+@property(nonatomic, readonly) NSString* platformLabel;
 
 - (NSTimeInterval)averageExecutionTime;
 
@@ -44,9 +61,9 @@ typedef NS_ENUM(NSInteger, MOSAICSortMode) {
     MOSAICSortModeSize,
 };
 
-/// High-level compatibility state shown in the application library.  The
-/// state is intentionally derived from the bundle on disk so it cannot become
-/// stale when a preparation job replaces the AOT image.
+/// High-level compatibility state shown in the application library. The state
+/// is intentionally derived from the bundle on disk so it cannot become stale
+/// when a preparation job replaces a cached execution image.
 typedef NS_ENUM(NSInteger, MOSAICCompatibilityState) {
     MOSAICCompatibilityStateReady = 0,
     MOSAICCompatibilityStatePreparationRequired,
@@ -74,10 +91,9 @@ typedef void (^MOSAICLibraryImportProgressHandler)(NSUInteger completedItems,
 - (BOOL)isAOTReady:(MOSAICLibraryEntry*)entry;
 - (MOSAICCompatibilityState)compatibilityStateForEntry:(MOSAICLibraryEntry*)entry;
 
-/// Imports any mix of .app bundles, .zip archives and .dmg disk images. DMGs
-/// are decoded through the platform disk-image backend before normal bundle
-/// validation and persistence. Returns successful entries; `errors` collects
-/// per-URL failure descriptions.
+/// Imports any mix of Apple .app bundles, ZIP/IPA archives and macOS disk
+/// images. Every imported application is normalized into the same library and
+/// lifecycle model; platform-specific execution is selected later by launch.
 - (NSArray<MOSAICLibraryEntry*>*)importBundlesAtURLs:(NSArray<NSURL*>*)urls
                                               errors:(NSArray<NSError*>* _Nullable * _Nullable)errors;
 
@@ -93,7 +109,7 @@ typedef void (^MOSAICLibraryImportProgressHandler)(NSUInteger completedItems,
 - (uint64_t)bundleSizeForEntry:(MOSAICLibraryEntry*)entry;
 - (uint64_t)totalLibrarySize;
 
-/// Icon extracted from the bundle (.icns), or a monogram fallback.
+/// Icon extracted from the bundle, or a monogram fallback.
 - (UIImage*)iconForEntry:(MOSAICLibraryEntry*)entry;
 
 + (NSString*)formattedSize:(uint64_t)bytes;

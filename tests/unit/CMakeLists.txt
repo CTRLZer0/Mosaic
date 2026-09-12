@@ -146,6 +146,10 @@ add_executable(mosaic_input_ring_test input_ring_test.cpp)
 target_link_libraries(mosaic_input_ring_test PRIVATE mosaic::core)
 add_test(NAME input_ring_contracts COMMAND mosaic_input_ring_test)
 
+add_executable(mosaic_window_surface_protocol_test window_surface_protocol_test.cpp)
+target_link_libraries(mosaic_window_surface_protocol_test PRIVATE mosaic::core)
+add_test(NAME window_surface_protocol_contracts COMMAND mosaic_window_surface_protocol_test)
+
 add_executable(mosaic_runner_slot_pool_test runner_slot_pool_test.cpp)
 target_link_libraries(mosaic_runner_slot_pool_test PRIVATE mosaic::process)
 add_test(NAME runner_slot_pool_contracts COMMAND mosaic_runner_slot_pool_test)
@@ -157,6 +161,10 @@ add_test(NAME runner_environment_contracts COMMAND mosaic_runner_environment_tes
 add_executable(mosaic_application_container_test application_container_test.cpp)
 target_link_libraries(mosaic_application_container_test PRIVATE mosaic::process)
 add_test(NAME application_container_contracts COMMAND mosaic_application_container_test)
+
+add_executable(mosaic_application_bundle_layout_test application_bundle_layout_test.cpp)
+target_link_libraries(mosaic_application_bundle_layout_test PRIVATE mosaic::process)
+add_test(NAME application_bundle_layout_contracts COMMAND mosaic_application_bundle_layout_test)
 
 add_executable(mosaic_architecture_test architecture_test.cpp)
 target_link_libraries(mosaic_architecture_test PRIVATE

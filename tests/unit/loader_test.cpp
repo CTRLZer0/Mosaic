@@ -72,6 +72,29 @@ void appendLittle32(std::vector<uint8_t>& bytes, uint32_t value) {
     bytes.push_back(static_cast<uint8_t>(value >> 24U));
 }
 
+void appendLittle64(std::vector<uint8_t>& bytes, uint64_t value) {
+    appendLittle32(bytes, static_cast<uint32_t>(value));
+    appendLittle32(bytes, static_cast<uint32_t>(value >> 32U));
+}
+
+class TestProtectedMaterializer final : public mosaic::loader::ProtectedImageMaterializer {
+public:
+    mosaic::core::Status materializeEncryptedRange(
+        std::string_view, const mosaic::loader::ImageInfo&, uint64_t fileOffset,
+        std::span<const uint8_t> protectedBytes,
+        std::span<uint8_t> destination) const override {
+        ++calls;
+        observedOffset = fileOffset;
+        observedProtectedBytes.assign(protectedBytes.begin(), protectedBytes.end());
+        std::fill(destination.begin(), destination.end(), 0x5a);
+        return mosaic::core::Status::ok();
+    }
+
+    mutable size_t calls = 0;
+    mutable uint64_t observedOffset = 0;
+    mutable std::vector<uint8_t> observedProtectedBytes;
+};
+
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -259,6 +282,66 @@ int main(int argc, char** argv) try {
         require(static_cast<bool>(status), status.message);
         require(arm64eImage.architecture == mosaic::loader::Architecture::Arm64e,
                 "thin arm64e image is recognized independently of host ISA");
+    }
+
+    // FairPlay-style encrypted ranges are metadata, never executable bytes.
+    {
+        constexpr uint64_t kVmAddress = 0x100000000ULL;
+        constexpr uint32_t kFileSize = 256;
+        constexpr uint32_t kCryptOffset = 128;
+        constexpr uint32_t kCryptSize = 16;
+        std::vector<uint8_t> encrypted;
+        for (auto value : {0xfeedfacfU, 0x0100000cU, 0U, 2U, 2U, 96U, 0U, 0U})
+            appendLittle32(encrypted, value);
+        appendLittle32(encrypted, 0x19); // LC_SEGMENT_64
+        appendLittle32(encrypted, 72);
+        encrypted.resize(encrypted.size() + 16, 0); // segname
+        appendLittle64(encrypted, kVmAddress);
+        appendLittle64(encrypted, kFileSize);
+        appendLittle64(encrypted, 0);
+        appendLittle64(encrypted, kFileSize);
+        for (auto value : {5U, 5U, 0U, 0U}) appendLittle32(encrypted, value);
+        appendLittle32(encrypted, 0x2c); // LC_ENCRYPTION_INFO_64
+        appendLittle32(encrypted, 24);
+        appendLittle32(encrypted, kCryptOffset);
+        appendLittle32(encrypted, kCryptSize);
+        appendLittle32(encrypted, 1); // cryptid
+        appendLittle32(encrypted, 0); // pad
+        encrypted.resize(kFileSize, 0x11);
+        std::fill(encrypted.begin() + kCryptOffset,
+                  encrypted.begin() + kCryptOffset + kCryptSize, 0xa5);
+
+        TemporaryFile encryptedFile(encrypted);
+        mosaic::loader::ImageInfo encryptedInfo;
+        status = loader.inspectImage(encryptedFile.path().string(), encryptedInfo);
+        require(static_cast<bool>(status), status.message);
+        require(encryptedInfo.isEncrypted() && encryptedInfo.encryption.has_value(),
+                "LC_ENCRYPTION_INFO_64 is exposed as protected image metadata");
+        require(encryptedInfo.encryption->fileOffset == kCryptOffset &&
+                    encryptedInfo.encryption->size == kCryptSize &&
+                    encryptedInfo.encryption->cryptId == 1,
+                "encrypted range preserves cryptoff, cryptsize and cryptid");
+
+        mosaic::loader::MappedImage rejected;
+        status = loader.materializeImage(encryptedFile.path().string(), 0, rejected);
+        require(status.code == mosaic::core::StatusCode::Unsupported,
+                "raw materialization refuses encrypted executable bytes");
+
+        TestProtectedMaterializer materializer;
+        mosaic::loader::MappedImage materialized;
+        status = loader.materializeImage(
+            encryptedFile.path().string(), 0, materialized, &materializer);
+        require(static_cast<bool>(status), status.message);
+        require(materializer.calls == 1 && materializer.observedOffset == kCryptOffset &&
+                    materializer.observedProtectedBytes ==
+                        std::vector<uint8_t>(kCryptSize, 0xa5),
+                "protected materializer receives the original encrypted range exactly once");
+        const auto mappedCryptOffset = materialized.offsetForFileOffset(kCryptOffset, kCryptSize);
+        require(mappedCryptOffset.has_value(), "encrypted file range maps into guest memory");
+        require(std::all_of(materialized.bytes().begin() + *mappedCryptOffset,
+                            materialized.bytes().begin() + *mappedCryptOffset + kCryptSize,
+                            [](uint8_t byte) { return byte == 0x5a; }),
+                "protected materializer output replaces ciphertext only in guest memory");
     }
 
     // A universal binary containing only an x86-64 slice is recognized too.
