@@ -47,6 +47,10 @@ public:
 struct AArch64GuestServiceCallFrame {
     std::array<uint64_t, 8> generalPurpose{};
     std::array<AArch64GuestVector, 8> vectors{};
+    // AAPCS64 callee-saved state. Provider transitions such as setjmp/longjmp
+    // need these even though ordinary C calls only marshal x0-x7/v0-v7.
+    std::array<uint64_t, 11> calleeSavedGeneralPurpose{}; // x19-x29
+    std::array<AArch64GuestVector, 8> calleeSavedVectors{}; // v8-v15
     uint64_t scratch16 = 0;
     uint64_t linkRegister = 0;
     uint64_t invocationReturnAddress = 0;

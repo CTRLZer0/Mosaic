@@ -64,6 +64,16 @@ BackendCapabilities capabilitiesFor(Backend backend) noexcept {
                 .nativeHostAPI = false,
                 .translationLayer = true,
             };
+        case Backend::NativeOpenGL:
+            return {
+                .guestAPIs = apiMask({GraphicsAPI::OpenGL}),
+                .presentation = true,
+                .offscreen = true,
+                .compute = false,
+                .sharedContexts = true,
+                .externalMemory = false,
+                .nativeHostAPI = true,
+            };
         case Backend::NativeOpenGLES:
             // Desktop OpenGL reaches this backend through Mosaic's semantic
             // NSOpenGL/OpenGL compatibility surface; OpenGLES can use it directly.
@@ -134,6 +144,7 @@ int priorityFor(Backend backend) noexcept {
         case Backend::NativeMetal: return 100;
         case Backend::Angle: return 90;
         case Backend::MoltenVK: return 90;
+        case Backend::NativeOpenGL: return 100;
         case Backend::NativeOpenGLES: return 90;
         case Backend::NativeCoreGraphics: return 90;
         case Backend::SoftwareRaster: return 25;
@@ -150,8 +161,10 @@ int selectionScore(const BackendInfo& info, const BackendRequirements& requireme
             if (info.backend == Backend::NativeMetal) score += 40;
             break;
         case GraphicsAPI::OpenGL:
-            // ANGLE is the preferred desktop-GL compatibility backend when it
-            // is bundled; the native GLES path remains the dependency-free fallback.
+            // Prefer native desktop OpenGL when the host exposes it. ANGLE is
+            // the portable translation fallback, followed by native GLES on
+            // platforms such as iPadOS where desktop GL has no native API.
+            if (info.backend == Backend::NativeOpenGL) score += 50;
             if (info.backend == Backend::Angle) score += 40;
             if (info.backend == Backend::NativeOpenGLES) score += 20;
             break;
@@ -190,6 +203,7 @@ void GraphicsBridge::setPreferredBackend(Backend backend) {
 bool GraphicsBridge::supportsBackend(Backend backend) {
     switch (backend) {
         case Backend::NativeMetal: return nativeMetalAvailable();
+        case Backend::NativeOpenGL: return nativeOpenGLAvailable();
         case Backend::Angle: return angleAvailable();
         case Backend::MoltenVK: return moltenVKAvailable();
         case Backend::NativeOpenGLES: return nativeOpenGLESAvailable();
@@ -221,6 +235,7 @@ BackendInfo GraphicsBridge::backendInfo(Backend backend) {
 std::vector<BackendInfo> GraphicsBridge::enumerateBackends() {
     static constexpr std::array<Backend, kGraphicsBackendCount> kBackends = {
         Backend::NativeMetal,
+        Backend::NativeOpenGL,
         Backend::Angle,
         Backend::MoltenVK,
         Backend::NativeOpenGLES,
@@ -298,6 +313,7 @@ std::optional<Backend> GraphicsBridge::selectBackend(
 std::string_view GraphicsBridge::backendName(Backend backend) noexcept {
     switch (backend) {
         case Backend::NativeMetal: return "metal";
+        case Backend::NativeOpenGL: return "opengl-native";
         case Backend::Angle: return "angle-metal";
         case Backend::MoltenVK: return "moltenvk-metal";
         case Backend::NativeOpenGLES: return "opengles";
@@ -311,6 +327,8 @@ std::string_view GraphicsBridge::backendName(Backend backend) noexcept {
 
 std::optional<Backend> GraphicsBridge::backendFromName(std::string_view name) noexcept {
     if (name == "metal" || name == "native-metal") return Backend::NativeMetal;
+    if (name == "opengl" || name == "native-opengl" || name == "opengl-native")
+        return Backend::NativeOpenGL;
     if (name == "angle" || name == "angle-metal") return Backend::Angle;
     if (name == "moltenvk" || name == "moltenvk-metal" || name == "vulkan") return Backend::MoltenVK;
     if (name == "opengles" || name == "gles" || name == "eagl") return Backend::NativeOpenGLES;
@@ -335,8 +353,9 @@ std::string_view GraphicsBridge::graphicsAPIName(GraphicsAPI api) noexcept {
     return "unknown";
 }
 
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(_WIN32)
 bool GraphicsBridge::nativeMetalAvailable() { return false; }
+bool GraphicsBridge::nativeOpenGLAvailable() { return false; }
 bool GraphicsBridge::nativeOpenGLESAvailable() { return false; }
 bool GraphicsBridge::nativeCoreGraphicsAvailable() { return false; }
 bool GraphicsBridge::angleAvailable() { return false; }

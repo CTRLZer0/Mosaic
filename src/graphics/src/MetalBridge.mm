@@ -99,6 +99,12 @@ void* metalHandle() {
     return handle;
 }
 
+void* openGLHandle() {
+    static void* handle = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL",
+                                 RTLD_LAZY | RTLD_LOCAL);
+    return handle;
+}
+
 void* openGLESHandle() {
     static void* handle = dlopen("/System/Library/Frameworks/OpenGLES.framework/OpenGLES",
                                  RTLD_LAZY | RTLD_LOCAL);
@@ -194,6 +200,10 @@ bool GraphicsBridge::nativeMetalAvailable() {
     return metalHandle() != nullptr && sharedMetalDevice() != nil;
 }
 
+bool GraphicsBridge::nativeOpenGLAvailable() {
+    return hasSymbols(openGLHandle(), {"glGetString", "glGetIntegerv", "glGetError"});
+}
+
 bool GraphicsBridge::nativeOpenGLESAvailable() {
     void* handle = openGLESHandle();
     Class eaglContext = NSClassFromString(@"EAGLContext");
@@ -251,6 +261,8 @@ void* GraphicsBridge::resolveBackendSymbol(Backend backend, std::string_view sym
     switch (backend) {
         case Backend::NativeMetal:
             return symbolFromHandle(metalHandle(), symbol);
+        case Backend::NativeOpenGL:
+            return symbolFromHandle(openGLHandle(), symbol);
         case Backend::Angle:
             return symbolFromHandle(angleHandle(), symbol);
         case Backend::MoltenVK:

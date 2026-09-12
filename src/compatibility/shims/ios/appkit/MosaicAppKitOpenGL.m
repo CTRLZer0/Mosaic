@@ -143,7 +143,7 @@ static void* MosaicResolveOpenGLSymbolForBackend(MOSAICOpenGLBackendState* backe
 
 __attribute__((visibility("default")))
 void* MosaicOpenGLESResolve(const char* name) {
-    return MosaicResolveOpenGLSymbolForBackend(MosaicCurrentBackend(), name);
+    return MOSAICGraphicsResolveCurrentSymbol(MOSAICGraphicsAPIOpenGL, name);
 }
 
 static uint32_t MosaicPreferredOpenGLBackend(void) {
@@ -291,10 +291,16 @@ static MOSAICOpenGLBackendState* MosaicBackendForContext(id context, BOOL create
 
 static BOOL MosaicMakeBackendCurrent(MOSAICOpenGLBackendState* backend) {
     if (backend == nil) return NO;
-    if (backend.backendID == MOSAICGraphicsBackendANGLE) {
-        return MosaicANGLEMakeCurrent(backend.angleContext);
+    BOOL current = backend.backendID == MOSAICGraphicsBackendANGLE
+        ? MosaicANGLEMakeCurrent(backend.angleContext)
+        : (backend.eaglContext != nil && [EAGLContext setCurrentContext:backend.eaglContext]);
+    if (!current) return NO;
+    if (!MOSAICGraphicsSetCurrentBackendForAPI(MOSAICGraphicsAPIOpenGL, backend.backendID)) {
+        if (backend.backendID == MOSAICGraphicsBackendANGLE) MosaicANGLEClearCurrent();
+        else [EAGLContext setCurrentContext:nil];
+        return NO;
     }
-    return backend.eaglContext != nil && [EAGLContext setCurrentContext:backend.eaglContext];
+    return YES;
 }
 
 static void MosaicDeleteFramebufferObjects(MOSAICOpenGLBackendState* backend) {
@@ -680,6 +686,8 @@ void MosaicOpenGLContextClearCurrentTarget(void) {
     } else {
         [EAGLContext setCurrentContext:nil];
     }
+    (void)MOSAICGraphicsSetCurrentBackendForAPI(
+        MOSAICGraphicsAPIOpenGL, MOSAIC_GRAPHICS_BACKEND_AUTOMATIC);
 }
 
 __attribute__((visibility("default")))

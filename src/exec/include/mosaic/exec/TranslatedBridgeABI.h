@@ -10,7 +10,7 @@
 
 namespace mosaic::exec {
 
-constexpr size_t kTranslatedBridgeMaximumArguments = 8U;
+constexpr size_t kTranslatedBridgeMaximumArguments = 16U;
 
 enum class TranslatedBridgeCallingConvention : uint8_t {
     Unspecified = 0,

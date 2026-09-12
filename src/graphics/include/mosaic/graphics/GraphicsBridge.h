@@ -36,9 +36,11 @@ enum class Backend : uint8_t {
     SoftwareRaster = 5,
     Headless = 6,
     DawnMetal = 7,
+    // Native desktop OpenGL. Appended to preserve all previously persisted IDs.
+    NativeOpenGL = 8,
 };
 
-inline constexpr size_t kGraphicsBackendCount = 8;
+inline constexpr size_t kGraphicsBackendCount = 9;
 
 constexpr uint32_t graphicsBackendMask(Backend backend) noexcept {
     return 1u << static_cast<uint32_t>(backend);
@@ -137,6 +139,7 @@ public:
     static std::string_view graphicsAPIName(GraphicsAPI api) noexcept;
 
     static bool nativeMetalAvailable();
+    static bool nativeOpenGLAvailable();
     static bool nativeOpenGLESAvailable();
     static bool nativeCoreGraphicsAvailable();
     static bool angleAvailable();
