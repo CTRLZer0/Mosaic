@@ -1,0 +1,51 @@
+/*
+ * Mosaic — Objective-C 2 ARM32 metadata scanner.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: bounded discovery of guest Objective-C implementation pointers from
+ * materialized 32-bit Mach-O metadata. It performs no host Objective-C calls.
+ */
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include <mosaic/core/Status.h>
+#include <mosaic/legacy32/GuestAddressSpace.h>
+#include <mosaic/loader/MachOLoader.h>
+
+namespace mosaic::legacy32 {
+
+struct ObjC32MetadataReport {
+    size_t classListEntries = 0;
+    size_t categoryListEntries = 0;
+    size_t classObjectsVisited = 0;
+    size_t methodListsVisited = 0;
+    size_t methodsVisited = 0;
+};
+
+class ObjC32MetadataScanner {
+public:
+    // Returns raw ARM32 IMP function pointers from the materialized image. The
+    // historical low Thumb bit is intentionally preserved and normalized later
+    // by AOT32SeedDiscovery. `slide` relocates section VM addresses; pointer
+    // fields read from guest memory are already rebased and must not be slid a
+    // second time.
+    static core::Status collectIMPs(const GuestAddressSpace& memory,
+                                    const loader::ImageInfo& image,
+                                    int64_t slide,
+                                    std::vector<uint32_t>& encodedIMPs,
+                                    ObjC32MetadataReport* report = nullptr);
+
+    // Preferred-address compatibility overload used by single-image callers.
+    static core::Status collectIMPs(const GuestAddressSpace& memory,
+                                    const loader::ImageInfo& image,
+                                    std::vector<uint32_t>& encodedIMPs,
+                                    ObjC32MetadataReport* report = nullptr) {
+        return collectIMPs(memory, image, 0, encodedIMPs, report);
+    }
+};
+
+}  // namespace mosaic::legacy32

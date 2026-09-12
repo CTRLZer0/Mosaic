@@ -13,10 +13,21 @@ namespace mosaic::loader {
 class MappedImage;
 
 enum class Architecture {
+    Armv7,
+    Armv7s,
     Arm64,
     Arm64e,
     X86_64,
 };
+
+constexpr bool is32BitArchitecture(Architecture architecture) {
+    return architecture == Architecture::Armv7 || architecture == Architecture::Armv7s;
+}
+
+constexpr bool isArmArchitecture(Architecture architecture) {
+    return architecture == Architecture::Armv7 || architecture == Architecture::Armv7s ||
+           architecture == Architecture::Arm64 || architecture == Architecture::Arm64e;
+}
 
 enum class ImageType {
     Executable,
@@ -71,6 +82,13 @@ struct ExportedSymbol {
     bool isAbsolute() const { return (flags & 0x03U) == 0x02U; }
 };
 
+struct FunctionStartInfo {
+    // Canonical unslid guest VM address. ARM images use a separate Thumb flag
+    // rather than leaking the historical low-bit ISA marker into the address.
+    uint64_t address = 0;
+    bool thumb = false;
+};
+
 struct ImageInfo {
     std::string installName;
     std::string path;
@@ -83,6 +101,7 @@ struct ImageInfo {
     std::optional<LinkeditDataInfo> codeSignature;
     std::optional<LinkeditDataInfo> chainedFixups;
     std::optional<LinkeditDataInfo> exportsTrie;
+    std::optional<LinkeditDataInfo> functionStartsData;
     std::optional<DyldInfo> dyldInfo;
     std::vector<std::string> dependencies;
     std::vector<size_t> weakDependencyIndexes;
@@ -90,6 +109,7 @@ struct ImageInfo {
     std::vector<std::string> runPaths;
     std::vector<SegmentInfo> segments;
     std::vector<ExportedSymbol> exports;
+    std::vector<FunctionStartInfo> functionStarts;
 };
 
 class MachOLoader {
