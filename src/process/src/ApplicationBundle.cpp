@@ -105,7 +105,9 @@ std::string xmlPlistString(std::string_view plist, std::string_view key) {
     return std::string(valueStart.substr(0, valueEnd));
 }
 
-core::Status parseInfoPlist(const std::vector<uint8_t>& bytes, ApplicationInfo& parsed) {
+core::Status parseInfoPlist(const std::vector<uint8_t>& bytes,
+                            ApplicationBundleLayout layout,
+                            ApplicationInfo& parsed) {
     if (bytes.size() >= 8 &&
         std::string_view(reinterpret_cast<const char*>(bytes.data()), 8) == "bplist00") {
         core::PropertyListValue root;
@@ -119,6 +121,10 @@ core::Status parseInfoPlist(const std::vector<uint8_t>& bytes, ApplicationInfo& 
         if (parsed.displayName.empty())
             parsed.displayName = core::propertyListString(*dictionary, "CFBundleName");
         parsed.version = core::propertyListString(*dictionary, "CFBundleShortVersionString");
+        parsed.minimumSystemVersion = core::propertyListString(
+            *dictionary, layout == ApplicationBundleLayout::AppleMobileRoot
+                ? "MinimumOSVersion" : "LSMinimumSystemVersion");
+        parsed.layout = layout;
         return core::Status::ok();
     }
     const std::string_view plist(reinterpret_cast<const char*>(bytes.data()), bytes.size());
@@ -144,6 +150,9 @@ core::Status parseInfoPlist(const std::vector<uint8_t>& bytes, ApplicationInfo& 
         parsed.displayName = stringValue(dictionary, CFSTR("CFBundleName"));
     }
     parsed.version = stringValue(dictionary, CFSTR("CFBundleShortVersionString"));
+    parsed.minimumSystemVersion = layout == ApplicationBundleLayout::AppleMobileRoot
+        ? stringValue(dictionary, CFSTR("MinimumOSVersion"))
+        : stringValue(dictionary, CFSTR("LSMinimumSystemVersion"));
 #else
     parsed.bundleIdentifier = xmlPlistString(plist, "CFBundleIdentifier");
     parsed.executableName = xmlPlistString(plist, "CFBundleExecutable");
@@ -152,7 +161,11 @@ core::Status parseInfoPlist(const std::vector<uint8_t>& bytes, ApplicationInfo& 
         parsed.displayName = xmlPlistString(plist, "CFBundleName");
     }
     parsed.version = xmlPlistString(plist, "CFBundleShortVersionString");
+    parsed.minimumSystemVersion = xmlPlistString(
+        plist, layout == ApplicationBundleLayout::AppleMobileRoot
+            ? "MinimumOSVersion" : "LSMinimumSystemVersion");
 #endif
+    parsed.layout = layout;
     (void)plist;
     return core::Status::ok();
 }
@@ -189,7 +202,7 @@ core::Status ApplicationBundle::inspect(const std::string& bundlePath, Applicati
     ApplicationInfo parsed;
     parsed.bundlePath = std::filesystem::absolute(bundle).lexically_normal().string();
     parsed.infoPlistPath = std::filesystem::absolute(infoPlist).lexically_normal().string();
-    status = parseInfoPlist(bytes, parsed);
+    status = parseInfoPlist(bytes, layout, parsed);
     if (!status) {
         return status;
     }
