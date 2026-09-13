@@ -6,8 +6,10 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -19,6 +21,7 @@
 #include <mosaic/exec/AArch64HostCallBridge.h>
 #include <mosaic/objc/RuntimeBridge.h>
 #include <mosaic/objc/WindowsHostRuntime.h>
+#include <mosaic/platform/Environment.h>
 #include <mosaic/process/ApplicationContainer.h>
 
 #include "Win32ProviderBridge.h"
@@ -31,7 +34,9 @@ constexpr size_t kStringArenaSize = 128U * 1024U;
 enum class ObjectKind {
     String,
     Array,
+    Dictionary,
     UserDefaults,
+    ProcessInfo,
     Generic,
 };
 
@@ -40,6 +45,7 @@ struct ObjectPayload {
     std::string text;
     uint64_t utf8Address = 0;
     std::vector<uint64_t> values;
+    std::unordered_map<std::string, uint64_t> keyedValues;
 };
 
 struct State {
@@ -49,8 +55,14 @@ struct State {
     void* nsObjectClass = nullptr;
     void* nsStringClass = nullptr;
     void* nsArrayClass = nullptr;
+    void* nsDictionaryClass = nullptr;
     void* nsUserDefaultsClass = nullptr;
+    void* nsProcessInfoClass = nullptr;
     uint64_t standardUserDefaults = 0;
+    uint64_t processInfo = 0;
+    uint64_t processEnvironment = 0;
+    uint64_t processNameObject = 0;
+    std::string processName = "mosaic";
     std::unordered_map<uint64_t, ObjectPayload> objects;
     std::unordered_map<std::string, uint64_t> defaultObjects;
     std::unordered_map<std::string, uint64_t> defaultScalars;
@@ -69,7 +81,8 @@ std::string_view bareSymbol(std::string_view symbol) {
 core::Status ensureClasses() {
     auto& value = state();
     if (value.nsObjectClass != nullptr && value.nsStringClass != nullptr &&
-        value.nsArrayClass != nullptr && value.nsUserDefaultsClass != nullptr)
+        value.nsArrayClass != nullptr && value.nsDictionaryClass != nullptr &&
+        value.nsUserDefaultsClass != nullptr && value.nsProcessInfoClass != nullptr)
         return core::Status::ok();
 
     auto status = objc::ensureWindowsHostClass(
@@ -81,8 +94,14 @@ core::Status ensureClasses() {
     status = objc::ensureWindowsHostClass(
         "NSArray", "NSObject", value.nsArrayClass);
     if (!status) return status;
-    return objc::ensureWindowsHostClass(
+    status = objc::ensureWindowsHostClass(
+        "NSDictionary", "NSObject", value.nsDictionaryClass);
+    if (!status) return status;
+    status = objc::ensureWindowsHostClass(
         "NSUserDefaults", "NSObject", value.nsUserDefaultsClass);
+    if (!status) return status;
+    return objc::ensureWindowsHostClass(
+        "NSProcessInfo", "NSObject", value.nsProcessInfoClass);
 }
 
 uint64_t allocateUtf8Locked(State& value, std::string_view text) {
@@ -125,14 +144,32 @@ uint64_t createString(std::string text) {
     return token;
 }
 
+uint64_t createDictionary(std::unordered_map<std::string, uint64_t> values) {
+    if (!ensureClasses()) return 0;
+    void* object = objc::createWindowsHostObject(state().nsDictionaryClass);
+    if (object == nullptr) return 0;
+
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    std::lock_guard lock(state().mutex);
+    ObjectPayload payload;
+    payload.kind = ObjectKind::Dictionary;
+    payload.keyedValues = std::move(values);
+    state().objects.emplace(token, std::move(payload));
+    return token;
+}
+
 std::optional<ObjectKind> classKind(uint64_t token) {
     if (!ensureClasses()) return std::nullopt;
     if (token == reinterpret_cast<uint64_t>(state().nsStringClass))
         return ObjectKind::String;
     if (token == reinterpret_cast<uint64_t>(state().nsArrayClass))
         return ObjectKind::Array;
+    if (token == reinterpret_cast<uint64_t>(state().nsDictionaryClass))
+        return ObjectKind::Dictionary;
     if (token == reinterpret_cast<uint64_t>(state().nsUserDefaultsClass))
         return ObjectKind::UserDefaults;
+    if (token == reinterpret_cast<uint64_t>(state().nsProcessInfoClass))
+        return ObjectKind::ProcessInfo;
     if (token == reinterpret_cast<uint64_t>(state().nsObjectClass))
         return ObjectKind::Generic;
     return std::nullopt;
@@ -226,6 +263,90 @@ uint64_t standardUserDefaultsObject() {
     return state().standardUserDefaults;
 }
 
+uint64_t processInfoObject() {
+    if (!ensureClasses()) return 0;
+    {
+        std::lock_guard lock(state().mutex);
+        if (state().processInfo != 0) return state().processInfo;
+    }
+    void* object = objc::createWindowsHostObject(state().nsProcessInfoClass);
+    if (object == nullptr) return 0;
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    std::lock_guard lock(state().mutex);
+    if (state().processInfo == 0) {
+        state().processInfo = token;
+        state().objects.emplace(token, ObjectPayload{ObjectKind::ProcessInfo});
+        return token;
+    }
+    return state().processInfo;
+}
+
+uint64_t processNameObject() {
+    std::string name;
+    {
+        std::lock_guard lock(state().mutex);
+        if (state().processNameObject != 0) return state().processNameObject;
+        name = state().processName;
+    }
+    const uint64_t token = createString(std::move(name));
+    if (token == 0) return 0;
+    std::lock_guard lock(state().mutex);
+    if (state().processNameObject == 0) state().processNameObject = token;
+    return state().processNameObject;
+}
+
+std::array<int64_t, 3> guestOperatingSystemVersion() {
+    constexpr std::array<int64_t, 3> kDefault{15, 0, 0};
+    const char* configured = std::getenv("MOSAIC_DARWIN_OS_VERSION");
+    if (configured == nullptr || configured[0] == '\0') return kDefault;
+
+    std::array<int64_t, 3> result{};
+    std::string_view remaining(configured);
+    size_t index = 0;
+    while (!remaining.empty() && index < result.size()) {
+        const size_t separator = remaining.find('.');
+        const std::string_view component = remaining.substr(0, separator);
+        uint64_t parsed = 0;
+        const auto conversion = std::from_chars(
+            component.data(), component.data() + component.size(), parsed);
+        if (component.empty() || conversion.ec != std::errc{} ||
+            conversion.ptr != component.data() + component.size() ||
+            parsed > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+            return kDefault;
+        }
+        result[index++] = static_cast<int64_t>(parsed);
+        if (separator == std::string_view::npos) {
+            remaining = {};
+            break;
+        }
+        remaining.remove_prefix(separator + 1);
+    }
+    if (!remaining.empty()) return kDefault;
+    return result;
+}
+
+uint64_t processEnvironmentObject() {
+    {
+        std::lock_guard lock(state().mutex);
+        if (state().processEnvironment != 0) return state().processEnvironment;
+    }
+    std::unordered_map<std::string, uint64_t> values;
+    for (const char* entry : platform::environmentPointers()) {
+        if (entry == nullptr) continue;
+        const std::string_view text(entry);
+        const size_t separator = text.find('=');
+        if (separator == std::string_view::npos || separator == 0) continue;
+        const uint64_t value = createString(std::string(text.substr(separator + 1)));
+        if (value == 0) return 0;
+        values.insert_or_assign(std::string(text.substr(0, separator)), value);
+    }
+    const uint64_t token = createDictionary(std::move(values));
+    if (token == 0) return 0;
+    std::lock_guard lock(state().mutex);
+    if (state().processEnvironment == 0) state().processEnvironment = token;
+    return state().processEnvironment;
+}
+
 bool defaultsKey(const exec::AArch64GuestServiceCallFrame& frame,
                  uint64_t token, std::string& key) {
     return token != 0 && win32FoundationStringValue(frame, token, key);
@@ -249,6 +370,18 @@ core::Status dispatchClassMessage(
     }
     if (kind == ObjectKind::Array && selector == "arrayWithObject:") {
         frame.generalPurpose[0] = createArray({frame.generalPurpose[2]});
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Dictionary && selector == "dictionary") {
+        frame.generalPurpose[0] = createDictionary({});
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::ProcessInfo && selector == "processInfo") {
+        frame.generalPurpose[0] = processInfoObject();
+        if (frame.generalPurpose[0] == 0) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "NSProcessInfo singleton allocation failed");
+        }
         return core::Status::ok();
     }
     if (kind == ObjectKind::UserDefaults && selector == "standardUserDefaults") {
@@ -310,6 +443,81 @@ core::Status dispatchArrayMessage(
     if (selector == "objectAtIndex:" || selector == "objectAtIndexedSubscript:") {
         const size_t index = static_cast<size_t>(frame.generalPurpose[2]);
         frame.generalPurpose[0] = index < object.values.size() ? object.values[index] : 0;
+        return core::Status::ok();
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+core::Status dispatchDictionaryMessage(
+    exec::AArch64GuestServiceCallFrame& frame,
+    const ObjectPayload& object, std::string_view selector, bool& handled) {
+    handled = true;
+    if (selector == "init") return core::Status::ok();
+    if (selector == "count") {
+        frame.generalPurpose[0] = object.keyedValues.size();
+        return core::Status::ok();
+    }
+    if (selector == "objectForKey:" || selector == "objectForKeyedSubscript:" ||
+        selector == "valueForKey:") {
+        std::string key;
+        if (!win32FoundationStringValue(frame, frame.generalPurpose[2], key)) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        const auto found = object.keyedValues.find(key);
+        frame.generalPurpose[0] = found == object.keyedValues.end() ? 0 : found->second;
+        return core::Status::ok();
+    }
+    if (selector == "allKeys") {
+        std::vector<uint64_t> keys;
+        keys.reserve(object.keyedValues.size());
+        for (const auto& [key, value] : object.keyedValues) {
+            (void)value;
+            const uint64_t string = createString(key);
+            if (string == 0) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            keys.push_back(string);
+        }
+        frame.generalPurpose[0] = createArray(std::move(keys));
+        return core::Status::ok();
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+core::Status dispatchProcessInfoMessage(
+    exec::AArch64GuestServiceCallFrame& frame, std::string_view selector, bool& handled) {
+    handled = true;
+    if (selector == "init") return core::Status::ok();
+    if (selector == "processName") {
+        frame.generalPurpose[0] = processNameObject();
+        if (frame.generalPurpose[0] == 0) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "NSProcessInfo processName allocation failed");
+        }
+        return core::Status::ok();
+    }
+    if (selector == "environment") {
+        frame.generalPurpose[0] = processEnvironmentObject();
+        if (frame.generalPurpose[0] == 0) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "NSProcessInfo environment allocation failed");
+        }
+        return core::Status::ok();
+    }
+    if (selector == "operatingSystemVersion") {
+        const auto version = guestOperatingSystemVersion();
+        auto* destination = writableGuestBytes(
+            frame, frame.indirectResult, sizeof(version));
+        if (destination == nullptr) {
+            return core::Status::error(
+                core::StatusCode::InvalidFormat,
+                "NSProcessInfo operatingSystemVersion result is not writable");
+        }
+        std::memcpy(destination, version.data(), sizeof(version));
         return core::Status::ok();
     }
     handled = false;
@@ -403,6 +611,13 @@ bool win32FoundationStringValue(
     return true;
 }
 
+void win32FoundationSetProcessName(std::string_view processName) {
+    std::lock_guard lock(state().mutex);
+    state().processName = processName.empty() ? "mosaic" : std::string(processName);
+    state().processNameObject = 0;
+    state().processEnvironment = 0;
+}
+
 Win32FoundationRuntimeData win32FoundationRuntimeData() noexcept {
     auto& value = state();
     return {reinterpret_cast<uint64_t>(value.stringArena.data()),
@@ -417,13 +632,14 @@ bool allocateWin32FoundationObject(uint64_t classToken,
 
     if (*kind == ObjectKind::String) objectToken = createString({});
     else if (*kind == ObjectKind::Array) objectToken = createArray({});
-    else if (*kind == ObjectKind::UserDefaults) {
+    else if (*kind == ObjectKind::Dictionary) objectToken = createDictionary({});
+    else if (*kind == ObjectKind::UserDefaults || *kind == ObjectKind::ProcessInfo) {
         void* object = objc::createWindowsHostObject(
             reinterpret_cast<void*>(classToken));
         objectToken = reinterpret_cast<uint64_t>(object);
         if (objectToken != 0) {
             std::lock_guard lock(state().mutex);
-            state().objects.emplace(objectToken, ObjectPayload{ObjectKind::UserDefaults});
+            state().objects.emplace(objectToken, ObjectPayload{*kind});
         }
     } else {
         void* object = objc::createWindowsHostObject(
@@ -459,8 +675,12 @@ core::Status dispatchWin32FoundationMessage(
         return dispatchStringMessage(frame, payload, selector, handled);
     if (payload.kind == ObjectKind::Array)
         return dispatchArrayMessage(frame, payload, selector, handled);
+    if (payload.kind == ObjectKind::Dictionary)
+        return dispatchDictionaryMessage(frame, payload, selector, handled);
     if (payload.kind == ObjectKind::UserDefaults)
         return dispatchUserDefaultsMessage(frame, selector, handled);
+    if (payload.kind == ObjectKind::ProcessInfo)
+        return dispatchProcessInfoMessage(frame, selector, handled);
     if (selector == "init") {
         frame.generalPurpose[0] = receiver;
         handled = true;

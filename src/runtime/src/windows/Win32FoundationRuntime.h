@@ -23,6 +23,7 @@ struct Win32FoundationRuntimeData {
     size_t stringArenaSize = 0;
 };
 Win32FoundationRuntimeData win32FoundationRuntimeData() noexcept;
+void win32FoundationSetProcessName(std::string_view processName);
 uint64_t win32FoundationStringConstant(std::string_view text);
 bool win32FoundationStringValue(
     const exec::AArch64GuestServiceCallFrame& frame,

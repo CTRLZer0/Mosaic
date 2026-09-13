@@ -1094,6 +1094,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     if (!status) {
         return status;
     }
+    detail::win32FoundationSetProcessName(programName);
 #endif
     status = foundation::FoundationOverlay::setGuestMainBundle(
         prepared.plan.application.bundlePath);

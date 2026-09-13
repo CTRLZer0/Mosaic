@@ -148,7 +148,8 @@ int main() {
     require(status && objcMessageEntry != 0, "Foundation objc_msgSend contract binds");
 
     auto invokeObjc = [&](uint64_t receiver, std::string_view selector,
-                          uint64_t argument = 0, uint64_t argument2 = 0) {
+                          uint64_t argument = 0, uint64_t argument2 = 0,
+                          uint64_t indirectResultAddress = 0) {
         memory[0] = bridge.memoryRegion();
         mosaic::exec::AArch64GuestCall call;
         call.entryPoint = objcMessageEntry;
@@ -157,6 +158,7 @@ int main() {
         call.arguments[2] = argument;
         call.arguments[3] = argument2;
         call.argumentCount = 4;
+        call.indirectResultAddress = indirectResultAddress;
         call.serviceDispatcher = &bridge;
         mosaic::exec::AArch64GuestCallResult result;
         auto invokeStatus = executor->invoke(call, memory, result);
@@ -164,6 +166,45 @@ int main() {
         require(static_cast<bool>(invokeStatus), "Foundation objc_msgSend executes through Dynarmic");
         return result.x0;
     };
+
+    runtime::win32FoundationSetProcessName("contract-guest");
+    _putenv_s("MOSAIC_FOUNDATION_CONTRACT", "visible");
+    uint64_t processInfoClass = 0;
+    handled = false;
+    status = runtime::resolveWin32FoundationProviderSymbol(
+        "_OBJC_CLASS_$_NSProcessInfo", processInfoClass, handled);
+    require(status && handled && processInfoClass != 0,
+            "NSProcessInfo class resolves through the Foundation provider");
+    const uint64_t processInfo = invokeObjc(processInfoClass, "processInfo");
+    require(processInfo != 0 && processInfo == invokeObjc(processInfoClass, "processInfo"),
+            "NSProcessInfo processInfo returns a stable process singleton");
+    const uint64_t processName = invokeObjc(processInfo, "processName");
+    require(processName != 0, "NSProcessInfo processName returns an NSString");
+    const uint64_t processNameUtf8 = invokeObjc(processName, "UTF8String");
+    require(processNameUtf8 != 0 &&
+            std::string_view(reinterpret_cast<const char*>(processNameUtf8)) == "contract-guest",
+            "NSProcessInfo processName reflects the configured guest executable name");
+    _putenv_s("MOSAIC_DARWIN_OS_VERSION", "14.7.2");
+    std::array<int64_t, 3> operatingSystemVersion{};
+    const uint64_t operatingSystemVersionAddress =
+        reinterpret_cast<uint64_t>(scratch.data());
+    (void)invokeObjc(processInfo, "operatingSystemVersion", 0, 0,
+                     operatingSystemVersionAddress);
+    std::memcpy(operatingSystemVersion.data(), scratch.data(),
+                sizeof(operatingSystemVersion));
+    require(operatingSystemVersion == std::array<int64_t, 3>{14, 7, 2},
+            "NSProcessInfo operatingSystemVersion writes the Darwin version through x8");
+    const uint64_t environment = invokeObjc(processInfo, "environment");
+    require(environment != 0, "NSProcessInfo environment returns an NSDictionary");
+    const uint64_t environmentKey =
+        runtime::win32FoundationStringConstant("MOSAIC_FOUNDATION_CONTRACT");
+    const uint64_t environmentValue =
+        invokeObjc(environment, "objectForKeyedSubscript:", environmentKey);
+    require(environmentValue != 0, "NSProcessInfo environment exposes host/guest environment entries");
+    const uint64_t environmentValueUtf8 = invokeObjc(environmentValue, "UTF8String");
+    require(environmentValueUtf8 != 0 &&
+            std::string_view(reinterpret_cast<const char*>(environmentValueUtf8)) == "visible",
+            "NSProcessInfo environment values are bridged as NSString objects");
 
     uint64_t defaultsClass = 0;
     handled = false;
