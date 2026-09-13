@@ -3,7 +3,7 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/GuestAddressSpace.h>
+#include <GuestAddressSpace.h>
 
 #include <algorithm>
 #include <cstring>

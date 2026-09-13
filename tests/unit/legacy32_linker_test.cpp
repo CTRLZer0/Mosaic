@@ -3,15 +3,15 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/AOT32Linker.h>
+#include <AOT32Linker.h>
 
 #include <array>
 #include <cassert>
 #include <cstdint>
 #include <span>
 
-#include <mosaic/legacy32/AArch64Encoder.h>
-#include <mosaic/legacy32/AOT32ExecutionABI.h>
+#include <AArch64Encoder.h>
+#include <AOT32ExecutionABI.h>
 
 using namespace mosaic::legacy32;
 
@@ -33,6 +33,7 @@ int main() {
     assert(memory.map(0x1000U, GuestAddressSpace::kPageSize, rwx));
     assert(memory.map(0x3000U, GuestAddressSpace::kPageSize, rwx));
     assert(memory.map(0x5000U, GuestAddressSpace::kPageSize, rwx));
+    assert(memory.map(0x7000U, GuestAddressSpace::kPageSize, rwx));
 
     {
         // 1000: MOVS r0,#1
@@ -64,6 +65,18 @@ int main() {
     }
 
     {
+        // 7000: CBZ r4,7008; false path loops at 7002; true path loops at 7008.
+        constexpr std::array<uint8_t, 10> code = {
+            0x14, 0xB1,
+            0xFE, 0xE7,
+            0x00, 0xBF,
+            0x00, 0xBF,
+            0xFE, 0xE7,
+        };
+        assert(memory.write(0x7000U, std::span<const uint8_t>(code)));
+    }
+
+    {
         // 5000: POP {r4,r5,pc}. The target is dynamic and is deliberately not
         // discovered by the static graph; runtime dispatch may select only an
         // already translated (PC,mode) block from the immutable artifact.
@@ -76,6 +89,8 @@ int main() {
     assert(memory.protect(0x3000U, GuestAddressSpace::kPageSize,
                           MemoryAccess::Read | MemoryAccess::Execute));
     assert(memory.protect(0x5000U, GuestAddressSpace::kPageSize,
+                          MemoryAccess::Read | MemoryAccess::Execute));
+    assert(memory.protect(0x7000U, GuestAddressSpace::kPageSize,
                           MemoryAccess::Read | MemoryAccess::Execute));
 
     const auto registers = AOT32RegisterMap::mosaicDefault();
@@ -162,6 +177,20 @@ int main() {
         assert(AArch64Encoder::branch(relative, expectedBranch));
         assert(readWord(artifact, static_cast<size_t>(call->hostCodeOffset) + 4U) ==
                expectedBranch);
+    }
+
+    {
+        AOT32CompiledGraph graph;
+        assert(AOT32GraphBuilder::build(memory,
+                                         {0x7000U, AOT32BlockMode::Thumb},
+                                         buildConfig, registers, graph));
+        AOT32Artifact artifact;
+        assert(AOT32Linker::link(graph, registers, {}, artifact));
+        const auto* cbz = AOT32Image::findBlock(artifact, 0x7000U, AOT32BlockMode::Thumb);
+        assert(cbz != nullptr && cbz->hostCodeSize == 12U);
+        uint32_t expectedSkip = 0;
+        assert(AArch64Encoder::compareBranchZero32(7U, 8, true, expectedSkip));
+        assert(readWord(artifact, static_cast<size_t>(cbz->hostCodeOffset)) == expectedSkip);
     }
 
     {

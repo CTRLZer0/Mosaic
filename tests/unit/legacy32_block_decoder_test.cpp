@@ -3,11 +3,12 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/AOT32BlockDecoder.h>
+#include <AOT32BlockDecoder.h>
 
 #include <array>
 #include <cassert>
 #include <cstdint>
+#include <string>
 
 using namespace mosaic::legacy32;
 
@@ -130,8 +131,25 @@ int main() {
             0x00, 0xE0,
         };
         AOT32IRBlock block;
-        assert(!AOT32BlockDecoder::decode(unsupported, 0x2000U,
-                                           AOT32BlockMode::Thumb, 8, block));
+        const auto status = AOT32BlockDecoder::decode(unsupported, 0x2000U,
+                                                       AOT32BlockMode::Thumb, 8, block);
+        assert(!status);
+        assert(status.message.find("Thumb decode failed at 0x00002000") != std::string::npos);
+        assert(status.message.find("opcode 0x4000") != std::string::npos);
+    }
+
+    {
+        // The failing instruction PC must be reported, not just the block entry.
+        constexpr std::array<uint8_t, 8> code = {
+            0x00, 0xF0, 0x20, 0xE3, // ARM NOP
+            0x00, 0x00, 0x00, 0xE6, // unsupported media encoding
+        };
+        AOT32IRBlock block;
+        const auto status = AOT32BlockDecoder::decode(code, 0x6000U,
+                                                       AOT32BlockMode::Arm, 8, block);
+        assert(!status);
+        assert(status.message.find("ARM decode failed at 0x00006004") != std::string::npos);
+        assert(status.message.find("opcode 0xe6000000") != std::string::npos);
     }
 
     return 0;

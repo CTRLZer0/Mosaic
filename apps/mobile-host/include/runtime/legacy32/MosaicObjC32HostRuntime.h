@@ -7,7 +7,7 @@
 
 #include <memory>
 
-#include <mosaic/legacy32/ObjC32HostRuntime.h>
+#include <ObjC32HostRuntime.h>
 
 std::unique_ptr<mosaic::legacy32::ObjC32HostRuntime>
 MosaicCreateAppleObjC32HostRuntime();

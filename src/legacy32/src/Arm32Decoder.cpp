@@ -5,9 +5,10 @@
  *
  * Original Mosaic AOT32 implementation. See docs/legacy32/PROVENANCE.md.
  */
-#include <mosaic/legacy32/Arm32Decoder.h>
+#include <Arm32Decoder.h>
 
 #include <cstdint>
+#include <bit>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -40,6 +41,59 @@ void initialize(AOT32IRInstruction& out, uint32_t guestPC, uint8_t guestSize,
     out.targetMode = sourceMode == AOT32BlockMode::Thumb ? AOT32TargetMode::Thumb
                                                          : AOT32TargetMode::Arm;
     out.fallthroughPC = guestPC + guestSize;
+}
+
+uint32_t armImmediateOperand(uint32_t instruction) {
+    const uint32_t value = instruction & 0xFFU;
+    const unsigned rotate = static_cast<unsigned>(((instruction >> 8U) & 0xFU) * 2U);
+    return rotate == 0U ? value : std::rotr(value, static_cast<int>(rotate));
+}
+
+uint32_t thumbExpandImmediate(uint16_t firstHalfword, uint16_t secondHalfword) {
+    const uint32_t i = (firstHalfword >> 10U) & 1U;
+    const uint32_t imm3 = (secondHalfword >> 12U) & 0x7U;
+    const uint32_t imm8 = secondHalfword & 0xFFU;
+    const uint32_t imm12 = (i << 11U) | (imm3 << 8U) | imm8;
+    if ((imm12 & 0xC00U) == 0U) {
+        switch ((imm12 >> 8U) & 0x3U) {
+            case 0U: return imm8;
+            case 1U: return (imm8 << 16U) | imm8;
+            case 2U: return (imm8 << 24U) | (imm8 << 8U);
+            case 3U: return (imm8 << 24U) | (imm8 << 16U) | (imm8 << 8U) | imm8;
+        }
+    }
+    const uint32_t unrotated = 0x80U | (imm12 & 0x7FU);
+    const unsigned rotate = static_cast<unsigned>((imm12 >> 7U) & 0x1FU);
+    return std::rotr(unrotated, static_cast<int>(rotate));
+}
+
+core::Status decodeArmRegisterOperand(uint32_t instruction, AOT32IRInstruction& out) {
+    if ((instruction & (1U << 4U)) != 0U) {
+        return unsupported("ARM register-controlled Operand2 shifts are not implemented yet");
+    }
+    out.rm = static_cast<uint8_t>(instruction & 0xFU);
+    if (out.rm == 15U) return unsupported("ARM data-processing Operand2 using PC is not implemented");
+    const uint8_t type = static_cast<uint8_t>((instruction >> 5U) & 0x3U);
+    uint8_t amount = static_cast<uint8_t>((instruction >> 7U) & 0x1FU);
+    switch (type) {
+        case 0U:
+            out.shiftType = amount == 0U ? AOT32ShiftType::None : AOT32ShiftType::Lsl;
+            break;
+        case 1U:
+            out.shiftType = AOT32ShiftType::Lsr;
+            if (amount == 0U) amount = 32U;
+            break;
+        case 2U:
+            out.shiftType = AOT32ShiftType::Asr;
+            if (amount == 0U) amount = 32U;
+            break;
+        case 3U:
+            if (amount == 0U) return unsupported("ARM RRX Operand2 is not implemented yet");
+            out.shiftType = AOT32ShiftType::Ror;
+            break;
+    }
+    out.shiftAmount = amount;
+    return core::Status::ok();
 }
 
 int32_t decodeThumbBranch25(uint16_t upper, uint16_t lower) {
@@ -101,17 +155,76 @@ core::Status Arm32Decoder::decodeArm(uint32_t guestPC, uint32_t instruction,
         return core::Status::ok();
     }
 
+    // ARM data-processing instructions. Operand2 is normalized here so the
+    // emitter never has to reinterpret guest instruction bits. Forms that
+    // write PC or require carry-sensitive RRX remain fail-closed.
+    if ((instruction & 0x0C000000U) == 0x00000000U) {
+        const bool immediateOperand = (instruction & 0x02000000U) != 0U;
+        const uint8_t opcode = static_cast<uint8_t>((instruction >> 21U) & 0xFU);
+        const bool setFlags = (instruction & 0x00100000U) != 0U;
+        const uint8_t rn = static_cast<uint8_t>((instruction >> 16U) & 0xFU);
+        const uint8_t rd = static_cast<uint8_t>((instruction >> 12U) & 0xFU);
+
+        const bool compare = opcode == 0xAU;
+        const bool move = opcode == 0xDU;
+        const bool supported = opcode == 0x2U || opcode == 0x4U || compare ||
+                               move || opcode == 0xEU;
+        if (!supported) return unsupported("ARM data-processing opcode is not implemented yet");
+        if ((!move && rn == 15U) || (!compare && rd == 15U))
+            return unsupported("ARM data-processing operation involving PC is not implemented");
+        if ((move || opcode == 0xEU) && setFlags)
+            return unsupported("ARM logical/move S-bit shifter-carry semantics are not implemented yet");
+
+        if (immediateOperand) {
+            out.immediate = armImmediateOperand(instruction);
+        } else {
+            auto operandStatus = decodeArmRegisterOperand(instruction, out);
+            if (!operandStatus) return operandStatus;
+        }
+
+        if (compare) {
+            out.op = immediateOperand ? AOT32IROp::CompareImmediate : AOT32IROp::CompareRegister;
+            out.rn = rn;
+            out.flagsWritten = kAOT32FlagsNZCV;
+            out.flagPolicy = AOT32FlagPolicy::Always;
+        } else if (move) {
+            out.op = immediateOperand ? AOT32IROp::MoveImmediate : AOT32IROp::MoveRegister;
+            out.rd = rd;
+        } else if (opcode == 0x2U || opcode == 0x4U) {
+            out.op = opcode == 0x4U
+                ? (immediateOperand ? AOT32IROp::AddImmediate : AOT32IROp::AddRegister)
+                : (immediateOperand ? AOT32IROp::SubImmediate : AOT32IROp::SubRegister);
+            out.rd = rd;
+            out.rn = rn;
+            if (setFlags) {
+                out.flagsWritten = kAOT32FlagsNZCV;
+                out.flagPolicy = AOT32FlagPolicy::Always;
+            }
+        } else {
+            if (!immediateOperand)
+                return unsupported("ARM BIC register Operand2 is not implemented yet");
+            out.op = AOT32IROp::BitClearImmediate;
+            out.rd = rd;
+            out.rn = rn;
+        }
+        return core::Status::ok();
+    }
+
     if ((instruction & 0x0C000000U) == 0x04000000U &&
         (instruction & 0x02000000U) == 0) {
         const bool preIndexed = (instruction & 0x01000000U) != 0;
         const bool addOffset = (instruction & 0x00800000U) != 0;
         const bool byteTransfer = (instruction & 0x00400000U) != 0;
-        const bool writeback = (instruction & 0x00200000U) != 0;
+        const bool wBit = (instruction & 0x00200000U) != 0;
         const bool load = (instruction & 0x00100000U) != 0;
         const uint8_t rn = static_cast<uint8_t>((instruction >> 16U) & 0xFU);
         const uint8_t rd = static_cast<uint8_t>((instruction >> 12U) & 0xFU);
-        if (!preIndexed || writeback) {
-            return unsupported("ARM load/store writeback and post-index are not implemented yet");
+        if (!preIndexed && wBit) {
+            return unsupported("ARM unprivileged post-index load/store is not implemented yet");
+        }
+        const bool writeback = !preIndexed || wBit;
+        if (writeback && (rn == 15U || (load && rn == rd))) {
+            return unsupported("ARM load/store writeback has an unsupported base/destination overlap");
         }
         if (rd == 15U) return unsupported("ARM load to PC requires dedicated control-flow semantics");
         const int32_t magnitude = static_cast<int32_t>(instruction & 0x0FFFU);
@@ -126,6 +239,8 @@ core::Status Arm32Decoder::decodeArm(uint32_t guestPC, uint32_t instruction,
         out.rn = rn;
         out.rd = rd;
         out.immediate = static_cast<uint32_t>(offset);
+        out.memoryPreIndexed = preIndexed;
+        out.memoryWriteback = writeback;
         if (byteTransfer) out.op = load ? AOT32IROp::LoadByte : AOT32IROp::StoreByte;
         else out.op = load ? AOT32IROp::LoadWord : AOT32IROp::StoreWord;
         return core::Status::ok();
@@ -192,10 +307,28 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC, uint16_t instruction,
             const uint8_t rd = static_cast<uint8_t>((instruction & 0x7U) |
                                                     ((instruction >> 4U) & 0x8U));
             const uint8_t rm = static_cast<uint8_t>((instruction >> 3U) & 0xFU);
-            if (rd == 15U || rm == 15U) {
-                return unsupported("Thumb high-register operation involving PC is not implemented");
+            if (rd == 15U) {
+                return unsupported("Thumb high-register operation writing PC requires control-flow semantics");
             }
-            if (op == 0U) {
+            if (rm == 15U) {
+                const uint32_t architecturalPC = guestPC + 4U;
+                if (op == 0U) {
+                    out.op = AOT32IROp::AddImmediate;
+                    out.rd = rd;
+                    out.rn = rd;
+                    out.immediate = architecturalPC;
+                } else if (op == 1U) {
+                    out.op = AOT32IROp::CompareImmediate;
+                    out.rn = rd;
+                    out.immediate = architecturalPC;
+                    out.flagsWritten = kAOT32FlagsNZCV;
+                    out.flagPolicy = AOT32FlagPolicy::Always;
+                } else {
+                    out.op = AOT32IROp::MoveImmediate;
+                    out.rd = rd;
+                    out.immediate = architecturalPC;
+                }
+            } else if (op == 0U) {
                 out.op = AOT32IROp::AddRegister;
                 out.rd = rd;
                 out.rn = rd;
@@ -316,6 +449,18 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC, uint16_t instruction,
         return core::Status::ok();
     }
 
+    // CBZ/CBNZ T1. These branches do not update APSR, so retain them as
+    // dedicated control-flow operations instead of synthesizing CMP+B.cond.
+    if ((instruction & 0xF500U) == 0xB100U) {
+        const bool nonZero = (instruction & 0x0800U) != 0;
+        const uint32_t i = (instruction >> 9U) & 1U;
+        const uint32_t imm5 = (instruction >> 3U) & 0x1FU;
+        out.op = nonZero ? AOT32IROp::BranchNonZero : AOT32IROp::BranchZero;
+        out.rn = static_cast<uint8_t>(instruction & 0x7U);
+        out.targetPC = guestPC + 4U + (i << 6U) + (imm5 << 1U);
+        return core::Status::ok();
+    }
+
     // ADD/SUB SP,#imm7*4, no flags.
     if ((instruction & 0xFF00U) == 0xB000U) {
         const bool subtract = (instruction & 0x0080U) != 0;
@@ -396,6 +541,68 @@ core::Status Arm32Decoder::decodeThumb32(uint32_t guestPC, uint16_t firstHalfwor
     initialize(out, guestPC, 4, AOT32BlockMode::Thumb);
     out.condition = AOT32Condition::Always;
     out.targetMode = AOT32TargetMode::Thumb;
+
+    // PUSH.W / POP.W aliases of STMDB/LDMIA SP!, supporting high registers
+    // while reusing the immutable register-list IR used by Thumb-16.
+    if (firstHalfword == 0xE92DU) {
+        const uint16_t mask = secondHalfword;
+        if (mask == 0U || (mask & ((1U << 13U) | (1U << 15U))) != 0U)
+            return unsupported("Thumb-2 PUSH register list is invalid");
+        out.op = AOT32IROp::PushRegisters;
+        out.immediate = mask;
+        return core::Status::ok();
+    }
+    if (firstHalfword == 0xE8BDU) {
+        const uint16_t mask = secondHalfword;
+        if (mask == 0U || (mask & (1U << 13U)) != 0U)
+            return unsupported("Thumb-2 POP register list is invalid");
+        out.op = AOT32IROp::PopRegisters;
+        out.immediate = mask;
+        out.targetMode = (mask & (1U << 15U)) != 0U
+            ? AOT32TargetMode::FromAddressBit0 : AOT32TargetMode::Thumb;
+        return core::Status::ok();
+    }
+
+    // MOVW/MOVT encode a 16-bit immediate as imm4:i:imm3:imm8. MOVT keeps
+    // the low half of the destination and replaces only bits 31:16.
+    if ((firstHalfword & 0xFBF0U) == 0xF240U ||
+        (firstHalfword & 0xFBF0U) == 0xF2C0U) {
+        const uint8_t rd = static_cast<uint8_t>((secondHalfword >> 8U) & 0xFU);
+        if (rd == 15U) return unsupported("Thumb-2 MOVW/MOVT to PC is not implemented");
+        const uint32_t imm16 = ((firstHalfword & 0xFU) << 12U) |
+                               (((firstHalfword >> 10U) & 1U) << 11U) |
+                               (((secondHalfword >> 12U) & 0x7U) << 8U) |
+                               (secondHalfword & 0xFFU);
+        out.op = (firstHalfword & 0x0080U) != 0U
+            ? AOT32IROp::MoveTopImmediate : AOT32IROp::MoveImmediate;
+        out.rd = rd;
+        out.immediate = imm16;
+        return core::Status::ok();
+    }
+
+    // Thumb-2 data-processing modified immediate. ADD/SUB cover the normal
+    // clang stack-frame and address-generation forms; constants are expanded
+    // using the architectural ThumbExpandImm rule before entering the IR.
+    if ((firstHalfword & 0xF800U) == 0xF000U &&
+        (firstHalfword & 0x0200U) == 0U && (secondHalfword & 0x8000U) == 0U) {
+        const uint8_t opcode = static_cast<uint8_t>((firstHalfword >> 5U) & 0xFU);
+        if (opcode == 0x8U || opcode == 0xDU) {
+            const bool setFlags = (firstHalfword & 0x0010U) != 0U;
+            const uint8_t rn = static_cast<uint8_t>(firstHalfword & 0xFU);
+            const uint8_t rd = static_cast<uint8_t>((secondHalfword >> 8U) & 0xFU);
+            if (rn == 15U || rd == 15U)
+                return unsupported("Thumb-2 ADD/SUB immediate involving PC is not implemented");
+            out.op = opcode == 0x8U ? AOT32IROp::AddImmediate : AOT32IROp::SubImmediate;
+            out.rn = rn;
+            out.rd = rd;
+            out.immediate = thumbExpandImmediate(firstHalfword, secondHalfword);
+            if (setFlags) {
+                out.flagsWritten = kAOT32FlagsNZCV;
+                out.flagPolicy = AOT32FlagPolicy::Always;
+            }
+            return core::Status::ok();
+        }
+    }
 
     if ((firstHalfword & 0xF800U) == 0xF000U) {
         const uint16_t branchClass = secondHalfword & 0xD000U;

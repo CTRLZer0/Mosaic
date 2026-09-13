@@ -2,10 +2,10 @@
  * Mosaic — legacy iOS ARM32 Objective-C bridge contracts.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/AppleARM32CallLayout.h>
-#include <mosaic/legacy32/ObjC32ABICatalog.h>
-#include <mosaic/legacy32/ObjC32ProxyRegistry.h>
-#include <mosaic/legacy32/ObjCTypeEncoding.h>
+#include <AppleARM32CallLayout.h>
+#include <ObjC32ABICatalog.h>
+#include <ObjC32ProxyRegistry.h>
+#include <ObjCTypeEncoding.h>
 
 #include <cassert>
 #include <cstdint>

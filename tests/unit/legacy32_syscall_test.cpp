@@ -2,8 +2,8 @@
  * Mosaic — legacy ARM32 Darwin syscall contracts.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/AOT32MemoryArena.h>
-#include <mosaic/legacy32/Darwin32Syscall.h>
+#include <AOT32MemoryArena.h>
+#include <Darwin32Syscall.h>
 #include <mosaic/vfs/VirtualFileSystem.h>
 
 #include <array>

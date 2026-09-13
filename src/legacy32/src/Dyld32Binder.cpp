@@ -6,9 +6,11 @@
  * Original Mosaic Legacy32 implementation. This parser/applicator runs only
  * during preparation and never generates or executes guest code dynamically.
  */
-#include <mosaic/legacy32/Dyld32Binder.h>
+#include <Dyld32Binder.h>
 
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <limits>
 #include <span>
@@ -289,6 +291,14 @@ core::Status applyOne(const loader::ImageInfo& image,
         return invalid("ARM32 dyld bind could not pin target word");
     }
     writeLittle32(lease.bytes(), adjusted);
+    if (const char* trace = std::getenv("MOSAIC_LEGACY32_BIND_TRACE");
+        trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+        std::fprintf(stderr,
+                     "[legacy32-bind] %.*s loc=%08x target=%08x ord=%d addend=%lld\n",
+                     static_cast<int>(state.symbolName.size()), state.symbolName.data(),
+                     location, adjusted, state.libraryOrdinal,
+                     static_cast<long long>(state.addend));
+    }
     ++bindOperations;
     return core::Status::ok();
 }

@@ -3,7 +3,7 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/Darwin32Commpage.h>
+#include <Darwin32Commpage.h>
 
 #include <array>
 #include <cstddef>

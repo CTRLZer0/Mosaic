@@ -26,9 +26,9 @@ Dynarmic, or another ARM execution backend**:
 
 Current AOT32-owned files include, at minimum:
 
-- `src/legacy32/include/mosaic/legacy32/AOT32GuestInvoker.h`
-- `src/legacy32/include/mosaic/legacy32/AOT32Image.h`
-- `src/legacy32/include/mosaic/legacy32/Arm32Backend.h`
+- `src/legacy32/include/AOT32GuestInvoker.h`
+- `src/legacy32/include/AOT32Image.h`
+- `src/legacy32/include/Arm32Backend.h`
 - `src/legacy32/src/AOT32Image.cpp`
 - `tests/unit/legacy32_aot32_image_test.cpp`
 
@@ -56,10 +56,12 @@ Each adapted source file must retain an explicit LiveExec32 provenance notice.
 The complete Apache-2.0 license is stored at
 `third_party/licenses/LiveExec32-Apache-2.0`.
 
-LiveExec32 components that are deliberately **not** part of Mosaic's AOT32
-backend include Dynarmic execution, JIT register/page-table ownership, runtime
-code generation, generated GuestFramework/HostFramework shim trees and
-LiveContainer-specific lifecycle/container code.
+LiveExec32 components that are deliberately **not** imported into Mosaic include
+its Dynarmic executor implementation, JIT register/page-table ownership, generated
+GuestFramework/HostFramework shim trees and LiveContainer-specific lifecycle or
+container code. Mosaic's DBT32 executor is an independent integration of the pinned
+Dynarmic public A32 API and therefore carries Dynarmic's own provenance rather than
+LiveExec32 attribution.
 
 ## unidbg — reference only
 

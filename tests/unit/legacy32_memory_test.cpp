@@ -2,7 +2,7 @@
  * Mosaic — legacy ARM32 memory contracts.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/GuestAddressSpace.h>
+#include <GuestAddressSpace.h>
 
 #include <array>
 #include <cassert>

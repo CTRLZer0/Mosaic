@@ -3,7 +3,7 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/AOT32SeedDiscovery.h>
+#include <AOT32SeedDiscovery.h>
 
 #include <array>
 #include <cassert>

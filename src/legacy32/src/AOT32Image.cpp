@@ -5,7 +5,7 @@
  *
  * Original Mosaic AOT32 implementation. See docs/legacy32/PROVENANCE.md.
  */
-#include <mosaic/legacy32/AOT32Image.h>
+#include <AOT32Image.h>
 
 #include <algorithm>
 #include <array>

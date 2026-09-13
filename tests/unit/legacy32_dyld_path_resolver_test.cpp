@@ -3,7 +3,7 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/Dyld32PathResolver.h>
+#include <Dyld32PathResolver.h>
 
 #include <cassert>
 #include <string>

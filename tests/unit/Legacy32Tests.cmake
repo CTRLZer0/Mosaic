@@ -121,3 +121,8 @@ add_test(NAME legacy32_compiler_forms_contracts COMMAND mosaic_legacy32_compiler
 add_executable(mosaic_legacy32_platform_runtime_test legacy32_platform_runtime_test.cpp)
 target_link_libraries(mosaic_legacy32_platform_runtime_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_platform_runtime_contracts COMMAND mosaic_legacy32_platform_runtime_test)
+if(MOSAIC_ENABLE_LEGACY32_DBT)
+    add_executable(mosaic_legacy32_dynarmic_a32_test legacy32_dynarmic_a32_test.cpp)
+    target_link_libraries(mosaic_legacy32_dynarmic_a32_test PRIVATE mosaic::legacy32)
+    add_test(NAME legacy32_dynarmic_a32_contracts COMMAND mosaic_legacy32_dynarmic_a32_test)
+endif()

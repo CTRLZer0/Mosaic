@@ -3,9 +3,9 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/ImageMaterializer.h>
+#include <ImageMaterializer.h>
 
-#include <mosaic/legacy32/Dyld32Rebaser.h>
+#include <Dyld32Rebaser.h>
 
 #include <algorithm>
 #include <cstdint>

@@ -3,7 +3,7 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/AOT32RuntimeDispatcher.h>
+#include <AOT32RuntimeDispatcher.h>
 
 #include <string>
 
@@ -99,6 +99,14 @@ core::Status dispatchExternal(const AOT32Artifact& artifact,
         : AOT32BlockMode::Arm;
     auto status = externalRuntime.invoke(exit.targetAddress, state);
     if (!status) return status;
+
+    AOT32GuestTransfer transfer;
+    if (externalRuntime.consumeGuestTransfer(transfer)) {
+        if (transfer.targetAddress == 0U) {
+            return invalid("AOT32 external runtime requested a null guest transfer");
+        }
+        return resolveIndirect(artifact, state, transfer.targetAddress, decision);
+    }
 
     if (tailCall) {
         return resolveIndirect(artifact, state, state.lr, decision);

@@ -5,7 +5,7 @@
  *
  * Original Mosaic AOT32 implementation. See docs/legacy32/PROVENANCE.md.
  */
-#include <mosaic/legacy32/AOT32Linker.h>
+#include <AOT32Linker.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -15,8 +15,8 @@
 #include <utility>
 #include <vector>
 
-#include <mosaic/legacy32/AArch64Encoder.h>
-#include <mosaic/legacy32/AOT32ExecutionABI.h>
+#include <AArch64Encoder.h>
+#include <AOT32ExecutionABI.h>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -356,6 +356,26 @@ core::Status appendTerminal(PendingBlock& block,
     core::Status status;
 
     switch (terminal.op) {
+        case AOT32IROp::BranchZero:
+        case AOT32IROp::BranchNonZero: {
+            AOT32BlockMode targetMode;
+            if (!(status = directTargetMode(terminal.targetMode, targetMode))) return status;
+            uint8_t testRegister = 0;
+            if (!(status = registers.resolve(terminal.rn, testRegister))) return status;
+
+            // Invert the guest predicate locally to skip the taken-target B.
+            // AArch64 CBZ/CBNZ do not modify NZCV, preserving guest APSR.
+            uint32_t skipTaken = 0;
+            const bool inverseNonZero = terminal.op == AOT32IROp::BranchZero;
+            status = AArch64Encoder::compareBranchZero32(
+                testRegister, 8, inverseNonZero, skipTaken);
+            if (!(status = appendWord(status, skipTaken, block.words))) return status;
+            if (!(status = appendBranchPlaceholder({terminal.targetPC, targetMode}, block))) {
+                return status;
+            }
+            return appendBranchPlaceholder({terminal.fallthroughPC, sourceMode}, block);
+        }
+
         case AOT32IROp::BranchDirect: {
             AOT32BlockMode targetMode;
             if (!(status = directTargetMode(terminal.targetMode, targetMode))) return status;

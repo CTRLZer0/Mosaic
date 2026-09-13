@@ -1,5 +1,7 @@
 #include <cstdlib>
 #include <iostream>
+#include <filesystem>
+#include <optional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -8,10 +10,20 @@
 #include <mosaic/aot/AOTExecutionProvider.h>
 #include <mosaic/runtime/ApplicationRuntime.h>
 
+#if defined(MOSAIC_RUN_LEGACY32)
+#include <Legacy32ApplicationRunner.h>
+#include <mosaic/loader/MachO32Inspector.h>
+#include <mosaic/process/ApplicationBundle.h>
+#endif
+
 namespace {
 
 std::string_view architectureName(mosaic::loader::Architecture architecture) {
     switch (architecture) {
+        case mosaic::loader::Architecture::Armv7:
+            return "armv7";
+        case mosaic::loader::Architecture::Armv7s:
+            return "armv7s";
         case mosaic::loader::Architecture::Arm64:
             return "arm64";
         case mosaic::loader::Architecture::Arm64e:
@@ -49,6 +61,62 @@ std::string_view fixupEncodingName(mosaic::loader::FixupEncoding encoding) {
     }
     return "unknown";
 }
+
+#if defined(MOSAIC_RUN_LEGACY32)
+std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath,
+                                       int argc, char** argv, int bundleIndex,
+                                       bool execute, bool initializationProbe,
+                                       std::string_view aotImagePath) {
+    if (!execute || initializationProbe || !aotImagePath.empty()) return std::nullopt;
+
+    mosaic::process::ApplicationInfo application;
+    auto status = mosaic::process::ApplicationBundle().inspect(std::string(bundlePath), application);
+    if (!status) return std::nullopt;
+
+    mosaic::loader::ImageInfo image;
+    status = mosaic::loader::MachO32Inspector().inspectImage(application.executablePath, image);
+    if (!status || !mosaic::loader::is32BitArchitecture(image.architecture)) return std::nullopt;
+
+    std::filesystem::path bundleName = std::filesystem::path(application.bundlePath).filename();
+    if (bundleName.empty()) bundleName = std::filesystem::path(application.bundlePath).parent_path().filename();
+    const std::string guestBundlePath = "/Applications/" + bundleName.string();
+
+    mosaic::legacy32::Legacy32ApplicationRunConfig config;
+    config.sourceBundlePath = application.bundlePath;
+    config.sourceExecutablePath = application.executablePath;
+    config.guestBundlePath = guestBundlePath;
+    config.guestExecutablePath = guestBundlePath + "/" + application.executableName;
+    for (int index = bundleIndex + 1; index < argc; ++index) {
+        config.arguments.emplace_back(argv[index]);
+    }
+    config.environment = {
+        "HOME=/var/mobile",
+        "TMPDIR=/tmp",
+        "PATH=/usr/bin:/bin",
+    };
+
+    mosaic::legacy32::Legacy32ApplicationRunResult result;
+    status = mosaic::legacy32::Legacy32ApplicationRunner::run(config, result);
+    if (!status) {
+        std::cerr << "mosaic-run: Legacy32: " << status.message;
+        if (!result.diagnostic.empty()) std::cerr << " (" << result.diagnostic << ")";
+        std::cerr << '\n';
+        return 1;
+    }
+
+    std::cout << "Application: " << application.displayName << '\n'
+              << "Bundle ID:   " << application.bundleIdentifier << '\n'
+              << "Executable:  " << application.executablePath << '\n'
+              << "Architecture:" << ' ' << architectureName(image.architecture) << '\n'
+              << "Legacy32 images:" << ' ' << result.loadedImageCount << '\n'
+              << "Platform imports:" << ' ' << result.platformImportCount << '\n'
+              << "ObjC methods:" << ' ' << result.objectiveCMethodCount << '\n'
+              << "Dynarmic ticks:" << ' ' << result.ticksExecuted << '\n'
+              << "Execution:  " << (result.exited ? "EXITED" : "STOPPED")
+              << " (" << result.exitCode << ")\n";
+    return result.exited ? result.exitCode : 1;
+}
+#endif
 
 void printUsage(std::ostream& stream) {
     stream << "Usage: mosaic-run [--host-appkit] [--initialization-trace] "
@@ -136,6 +204,15 @@ int main(int argc, char** argv) {
 #endif
     }
 
+    const std::string_view bundlePath = argv[bundleIndex];
+#if defined(MOSAIC_RUN_LEGACY32)
+    if (auto legacyResult = runLegacy32IfNeeded(bundlePath, argc, argv, bundleIndex,
+                                                execute, initializationProbe, aotImagePath);
+        legacyResult.has_value()) {
+        return *legacyResult;
+    }
+#endif
+
     std::shared_ptr<mosaic::aot::AOTExecutionProvider> aotProvider;
     if (!aotImagePath.empty()) {
         if (!execute || initializationProbe) {
@@ -163,7 +240,6 @@ int main(int argc, char** argv) {
     mosaic::runtime::PreparedApplication prepared;
     mosaic::runtime::ExecutionResult execution;
     mosaic::runtime::LaunchPlan preflightPlan;
-    const std::string_view bundlePath = argv[bundleIndex];
     mosaic::core::Status status;
     if (initializationProbe) {
         status = runtime->probeInitialization(std::string(bundlePath), execution);

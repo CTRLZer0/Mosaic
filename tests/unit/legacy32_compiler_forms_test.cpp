@@ -3,8 +3,8 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/AOT32AArch64Emitter.h>
-#include <mosaic/legacy32/AOT32BlockDecoder.h>
+#include <AOT32AArch64Emitter.h>
+#include <AOT32BlockDecoder.h>
 
 #include <array>
 #include <cassert>

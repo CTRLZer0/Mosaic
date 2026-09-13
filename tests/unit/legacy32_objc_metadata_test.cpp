@@ -3,9 +3,9 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/AOT32GraphBuilder.h>
-#include <mosaic/legacy32/AOT32SeedDiscovery.h>
-#include <mosaic/legacy32/ObjC32MetadataScanner.h>
+#include <AOT32GraphBuilder.h>
+#include <AOT32SeedDiscovery.h>
+#include <ObjC32MetadataScanner.h>
 
 #include <array>
 #include <cassert>

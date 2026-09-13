@@ -5,7 +5,7 @@
  *
  * Original Mosaic AOT32 implementation. See docs/legacy32/PROVENANCE.md.
  */
-#include <mosaic/legacy32/AArch64Encoder.h>
+#include <AArch64Encoder.h>
 
 namespace mosaic::legacy32 {
 

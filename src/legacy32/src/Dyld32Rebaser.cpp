@@ -6,7 +6,7 @@
  * Original Mosaic Legacy32 implementation. The opcode contract is implemented
  * from the public Mach-O/dyld ABI; no XEC/JIT execution path is used here.
  */
-#include <mosaic/legacy32/Dyld32Rebaser.h>
+#include <Dyld32Rebaser.h>
 
 #include <array>
 #include <cstdint>

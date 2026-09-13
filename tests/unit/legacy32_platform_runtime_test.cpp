@@ -1,4 +1,4 @@
-#include <mosaic/legacy32/Legacy32PlatformRuntime.h>
+#include <Legacy32PlatformRuntime.h>
 
 #include <cassert>
 #include <cmath>
@@ -25,6 +25,7 @@ public:
     static constexpr uintptr_t kClass = 0x11110000U;
     static constexpr uintptr_t kMetaClass = 0x11111000U;
     static constexpr uintptr_t kObject = 0x22220000U;
+    static constexpr char kCString[] = "legacy-cstring";
 
     uintptr_t resolveClass(std::string_view name) override {
         return name == "Widget" ? kClass : 0;
@@ -43,6 +44,34 @@ public:
         }
         return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
                                            "unknown fake selector");
+    }
+    mosaic::core::Status createString(std::string_view value, uintptr_t& object) override {
+        const auto [it, inserted] = strings_.try_emplace(nextString_, std::string(value));
+        object = it->first;
+        if (inserted) nextString_ += 0x10U;
+        return mosaic::core::Status::ok();
+    }
+    mosaic::core::Status stringValue(uintptr_t object, std::string& out) override {
+        const auto it = strings_.find(object);
+        if (it == strings_.end()) {
+            return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
+                                               "unknown fake string");
+        }
+        out = it->second;
+        return mosaic::core::Status::ok();
+    }
+    mosaic::core::Status cstringValue(uintptr_t pointer, size_t maximumBytes,
+                                      std::string& out) override {
+        if (pointer != reinterpret_cast<uintptr_t>(kCString)) {
+            return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
+                                               "unknown fake C string");
+        }
+        if (sizeof(kCString) > maximumBytes) {
+            return mosaic::core::Status::error(mosaic::core::StatusCode::ResourceExhausted,
+                                               "fake C string exceeds limit");
+        }
+        out = kCString;
+        return mosaic::core::Status::ok();
     }
     mosaic::core::Status className(uintptr_t receiver, bool classObject,
                                    std::string& out) override {
@@ -77,6 +106,10 @@ public:
                                       "{CGRect={CGPoint=dd}{CGSize=dd}}");
             return mosaic::core::Status::ok();
         }
+        if (selector == "nameCString" && !classMethod) {
+            out.returnType = hostType(BridgeValueKind::CString, sizeof(uintptr_t), "*");
+            return mosaic::core::Status::ok();
+        }
         return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
                                            "unknown fake method");
     }
@@ -106,13 +139,21 @@ public:
             std::memcpy(result.bytes.data(), frame, sizeof(frame));
             return mosaic::core::Status::ok();
         }
+        if (method.selectorName == "nameCString") {
+            const uintptr_t pointer = reinterpret_cast<uintptr_t>(kCString);
+            result.bytes.resize(sizeof(pointer));
+            std::memcpy(result.bytes.data(), &pointer, sizeof(pointer));
+            return mosaic::core::Status::ok();
+        }
         return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
                                            "unknown fake invocation");
     }
 
 private:
     uintptr_t nextSelector_ = 0x33330000U;
+    uintptr_t nextString_ = 0x44440000U;
     std::unordered_map<std::string, uintptr_t> selectors_;
+    std::unordered_map<uintptr_t, std::string> strings_;
 };
 
 uint32_t bind(Dyld32PlatformImportRegistry& imports, std::string_view image,
@@ -138,6 +179,7 @@ int main() {
     writeCString(sparse, 0x1000U, "sharedWidget");
     writeCString(sparse, 0x1100U, "addNumber:");
     writeCString(sparse, 0x1200U, "frame");
+    writeCString(sparse, 0x1300U, "nameCString");
 
     AOT32MemoryArena arena;
     assert(arena.populate(sparse));
@@ -147,6 +189,14 @@ int main() {
     const uint32_t msgSendStret = bind(imports, "/usr/lib/libobjc.A.dylib", "_objc_msgSend_stret");
     const uint32_t widgetClass = bind(imports,
         "/System/Library/Frameworks/UIKit.framework/UIKit", "_OBJC_CLASS_$_Widget");
+    const uint32_t stringFromClass = bind(imports,
+        "/System/Library/Frameworks/Foundation.framework/Foundation", "_NSStringFromClass");
+    const uint32_t classFromString = bind(imports,
+        "/System/Library/Frameworks/Foundation.framework/Foundation", "_NSClassFromString");
+    const uint32_t stringFromSelector = bind(imports,
+        "/System/Library/Frameworks/Foundation.framework/Foundation", "_NSStringFromSelector");
+    const uint32_t selectorFromString = bind(imports,
+        "/System/Library/Frameworks/Foundation.framework/Foundation", "_NSSelectorFromString");
     const uint32_t mallocToken = bind(imports, "/usr/lib/libSystem.B.dylib", "_malloc");
     const uint32_t callocToken = bind(imports, "/usr/lib/libSystem.B.dylib", "_calloc");
     const uint32_t reallocToken = bind(imports, "/usr/lib/libSystem.B.dylib", "_realloc");
@@ -156,7 +206,8 @@ int main() {
     assert(catalog.loadText(
         "C\tWidget\tsharedWidget\t@8@0:4\n"
         "I\tWidget\taddNumber:\ti12@0:4i8\n"
-        "I\tWidget\tframe\t{CGRect={CGPoint=ff}{CGSize=ff}}8@0:4\n"));
+        "I\tWidget\tframe\t{CGRect={CGPoint=ff}{CGSize=ff}}8@0:4\n"
+        "I\tWidget\tnameCString\t*8@0:4\n"));
 
     Legacy32PlatformRuntime runtime(imports, arena, std::make_unique<FakeHostRuntime>(),
                                     std::move(catalog));
@@ -168,6 +219,27 @@ int main() {
     assert(runtime.invoke(msgSend, state));
     const uint32_t objectProxy = state.r[0];
     assert(objectProxy >= 0xf8000000U && runtime.proxyCount() == 1);
+
+    state = {};
+    state.r[0] = widgetClass;
+    assert(runtime.invoke(stringFromClass, state));
+    const uint32_t classNameProxy = state.r[0];
+    assert(classNameProxy >= 0xf8000000U);
+    state.r[0] = classNameProxy;
+    assert(runtime.invoke(classFromString, state));
+    assert(state.r[0] >= 0xf8000000U);
+
+    state = {};
+    state.r[0] = 0x1100U;
+    const uint32_t selRegister = bind(imports, "/usr/lib/libobjc.A.dylib", "_sel_registerName");
+    assert(runtime.invoke(selRegister, state));
+    const uint32_t selectorProxy = state.r[0];
+    state.r[0] = selectorProxy;
+    assert(runtime.invoke(stringFromSelector, state));
+    const uint32_t selectorNameProxy = state.r[0];
+    state.r[0] = selectorNameProxy;
+    assert(runtime.invoke(selectorFromString, state));
+    assert(state.r[0] == selectorProxy);
 
     state = {};
     state.r[0] = objectProxy;
@@ -186,6 +258,15 @@ int main() {
     float frame[4]{};
     std::memcpy(frame, frameBytes.data(), sizeof(frame));
     assert(std::fabs(frame[0] - 1.0f) < 0.001f && std::fabs(frame[3] - 4.0f) < 0.001f);
+
+    state = {};
+    state.r[0] = objectProxy;
+    state.r[1] = 0x1300U;
+    assert(runtime.invoke(msgSend, state));
+    assert(state.r[0] >= 0x30000000U);
+    std::string copiedCString;
+    assert(arena.readCString(state.r[0], 256U, copiedCString));
+    assert(copiedCString == FakeHostRuntime::kCString);
 
     state = {};
     state.r[0] = 64U;

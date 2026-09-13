@@ -6,9 +6,9 @@
  * Syscall numbers and ARM32 Darwin ABI behavior were cross-checked against
  * unidbg's ARM32SyscallHandler, Apache-2.0. Host integration is Mosaic-owned.
  */
-#include <mosaic/legacy32/Darwin32Syscall.h>
+#include <Darwin32Syscall.h>
 
-#include <mosaic/legacy32/AOT32MemoryArena.h>
+#include <AOT32MemoryArena.h>
 #include <mosaic/vfs/VirtualFileSystem.h>
 
 #include <array>
@@ -182,6 +182,54 @@ void Darwin32SyscallDispatcher::closeGuestFd(int guestFd) {
     if (it == fileDescriptors_.end()) return;
     ::close(it->second);
     fileDescriptors_.erase(it);
+}
+
+core::Status Darwin32SyscallDispatcher::openFile(std::string_view guestPath,
+                                                  uint32_t darwinFlags,
+                                                  uint32_t mode,
+                                                  int& guestFd,
+                                                  int& errorNumber) {
+    guestFd = -1;
+    errorNumber = 0;
+    auto resolved = vfs_.resolve(guestPath);
+    if (!resolved.has_value()) { errorNumber = ENOENT; return core::Status::ok(); }
+    const int flags = translateDarwinOpenFlags(darwinFlags);
+    if (flags < 0) { errorNumber = EINVAL; return core::Status::ok(); }
+    const int hostFd = ::open(resolved->c_str(), flags, static_cast<mode_t>(mode & 0777U));
+    if (hostFd < 0) { errorNumber = errno; return core::Status::ok(); }
+    guestFd = allocateGuestFd(hostFd);
+    if (guestFd < 0) { ::close(hostFd); errorNumber = EMFILE; }
+    return core::Status::ok();
+}
+
+core::Status Darwin32SyscallDispatcher::readFile(int guestFd, std::span<uint8_t> out,
+                                                  size_t& transferred, int& errorNumber) {
+    transferred = 0; errorNumber = 0;
+    const int hostFd = hostFdForGuest(guestFd);
+    if (hostFd < 0) { errorNumber = EBADF; return core::Status::ok(); }
+    const ssize_t count = ::read(hostFd, out.data(), out.size());
+    if (count < 0) { errorNumber = errno; return core::Status::ok(); }
+    transferred = static_cast<size_t>(count);
+    return core::Status::ok();
+}
+
+core::Status Darwin32SyscallDispatcher::writeFile(int guestFd, std::span<const uint8_t> data,
+                                                   size_t& transferred, int& errorNumber) {
+    transferred = 0; errorNumber = 0;
+    const int hostFd = hostFdForGuest(guestFd);
+    if (hostFd < 0) { errorNumber = EBADF; return core::Status::ok(); }
+    const ssize_t count = ::write(hostFd, data.data(), data.size());
+    if (count < 0) { errorNumber = errno; return core::Status::ok(); }
+    transferred = static_cast<size_t>(count);
+    return core::Status::ok();
+}
+
+core::Status Darwin32SyscallDispatcher::closeFile(int guestFd, int& errorNumber) {
+    errorNumber = 0;
+    if (guestFd >= 0 && guestFd <= 2) return core::Status::ok();
+    if (hostFdForGuest(guestFd) < 0) { errorNumber = EBADF; return core::Status::ok(); }
+    closeGuestFd(guestFd);
+    return core::Status::ok();
 }
 
 core::Status Darwin32SyscallDispatcher::dispatch(Arm32State& state, uint32_t svcImmediate,
@@ -371,51 +419,21 @@ core::Status Darwin32SyscallDispatcher::sysWrite(Arm32State& state) {
 core::Status Darwin32SyscallDispatcher::sysOpen(Arm32State& state) {
     std::string guestPath;
     auto status = memoryReadCString(state.r[0], kMaximumPathBytes, guestPath);
-    if (!status) {
-        setError(state, EFAULT);
-        return core::Status::ok();
-    }
-    auto resolved = vfs_.resolve(guestPath);
-    if (!resolved.has_value()) {
-        setError(state, ENOENT);
-        return core::Status::ok();
-    }
-
-    const int flags = translateDarwinOpenFlags(state.r[1]);
-    if (flags < 0) {
-        setError(state, EINVAL);
-        return core::Status::ok();
-    }
-    const mode_t mode = static_cast<mode_t>(state.r[2] & 0777U);
-    const int hostFd = ::open(resolved->c_str(), flags, mode);
-    if (hostFd < 0) {
-        setError(state, errno);
-        return core::Status::ok();
-    }
-    const int guestFd = allocateGuestFd(hostFd);
-    if (guestFd < 0) {
-        ::close(hostFd);
-        setError(state, EMFILE);
-        return core::Status::ok();
-    }
-    setSuccess(state, static_cast<uint32_t>(guestFd));
+    if (!status) { setError(state, EFAULT); return core::Status::ok(); }
+    int guestFd = -1, errorNumber = 0;
+    status = openFile(guestPath, state.r[1], state.r[2], guestFd, errorNumber);
+    if (!status) return status;
+    if (errorNumber != 0) setError(state, errorNumber);
+    else setSuccess(state, static_cast<uint32_t>(guestFd));
     return core::Status::ok();
 }
 
 core::Status Darwin32SyscallDispatcher::sysClose(Arm32State& state) {
-    const int guestFd = static_cast<int>(state.r[0]);
-    if (guestFd >= 0 && guestFd <= 2) {
-        // Keep runner stdio owned by Mosaic; guest close behaves successfully
-        // without destroying the generation's logging transport.
-        setSuccess(state, 0);
-        return core::Status::ok();
-    }
-    if (hostFdForGuest(guestFd) < 0) {
-        setError(state, EBADF);
-        return core::Status::ok();
-    }
-    closeGuestFd(guestFd);
-    setSuccess(state, 0);
+    int errorNumber = 0;
+    auto status = closeFile(static_cast<int>(state.r[0]), errorNumber);
+    if (!status) return status;
+    if (errorNumber != 0) setError(state, errorNumber);
+    else setSuccess(state, 0);
     return core::Status::ok();
 }
 

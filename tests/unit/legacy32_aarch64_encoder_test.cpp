@@ -3,7 +3,7 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/AArch64Encoder.h>
+#include <AArch64Encoder.h>
 
 #include <cassert>
 #include <cstdint>
@@ -26,6 +26,11 @@ int main() {
     assert(word == 0x54000040U);
     assert(AArch64Encoder::branchConditional(-4, AOT32Condition::NotEqual, word));
     assert(word == 0x54FFFFE1U);
+
+    assert(AArch64Encoder::compareBranchZero32(7, 8, false, word));
+    assert(word == 0x34000047U); // CBZ w7,+8
+    assert(AArch64Encoder::compareBranchZero32(7, 8, true, word));
+    assert(word == 0x35000047U); // CBNZ w7,+8
 
     assert(AArch64Encoder::addImmediate32(1, 2, 5, false, word));
     assert(word == 0x11001441U);
@@ -110,6 +115,8 @@ int main() {
     assert(!AArch64Encoder::branchConditional(int64_t{1} << 20,
                                                AOT32Condition::Equal, word));
     assert(!AArch64Encoder::branchConditional(4, AOT32Condition::Always, word));
+    assert(!AArch64Encoder::compareBranchZero32(32, 4, false, word));
+    assert(!AArch64Encoder::compareBranchZero32(0, 2, false, word));
     assert(!AArch64Encoder::addImmediate32(0, 1, 4096, false, word));
     assert(!AArch64Encoder::addImmediate64(0, 1, 4096, false, word));
     assert(!AArch64Encoder::movz32(0, 1, 8, word));

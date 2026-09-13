@@ -1,4 +1,4 @@
-#include <mosaic/legacy32/AppleObjC32HostRuntime.h>
+#include <AppleObjC32HostRuntime.h>
 
 #if defined(__APPLE__)
 
@@ -99,6 +99,56 @@ public:
                                        "unable to resolve Objective-C selector name");
         }
         out = name;
+        return core::Status::ok();
+    }
+
+    core::Status createString(std::string_view value, uintptr_t& object) override {
+        object = 0;
+        NSString* string = [[NSString alloc]
+            initWithBytes:value.data() length:value.size() encoding:NSUTF8StringEncoding];
+        if (string == nil) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "unable to create host NSString from UTF-8");
+        }
+        object = reinterpret_cast<uintptr_t>((__bridge void*)string);
+        return core::Status::ok();
+    }
+
+    core::Status stringValue(uintptr_t object, std::string& value) override {
+        value.clear();
+        if (object == 0) {
+            return core::Status::error(core::StatusCode::InvalidArgument,
+                                       "host NSString object is null");
+        }
+        id candidate = (__bridge id)reinterpret_cast<void*>(object);
+        if (![candidate isKindOfClass:[NSString class]]) {
+            return core::Status::error(core::StatusCode::InvalidArgument,
+                                       "host Objective-C object is not an NSString");
+        }
+        const char* utf8 = [(NSString*)candidate UTF8String];
+        if (utf8 == nullptr) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "host NSString cannot be represented as UTF-8");
+        }
+        value = utf8;
+        return core::Status::ok();
+    }
+
+    core::Status cstringValue(uintptr_t pointer, size_t maximumBytes,
+                              std::string& value) override {
+        value.clear();
+        if (pointer == 0) return core::Status::ok();
+        if (maximumBytes == 0) {
+            return core::Status::error(core::StatusCode::InvalidArgument,
+                                       "host C-string copy has a zero safety limit");
+        }
+        const char* bytes = reinterpret_cast<const char*>(pointer);
+        const size_t length = ::strnlen(bytes, maximumBytes);
+        if (length == maximumBytes) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "host C string exceeds the guest bridge safety limit");
+        }
+        value.assign(bytes, length);
         return core::Status::ok();
     }
 

@@ -5,11 +5,12 @@
  *
  * Original Mosaic AOT32 work. See docs/legacy32/PROVENANCE.md.
  */
-#include <mosaic/legacy32/AOT32BlockDecoder.h>
+#include <AOT32BlockDecoder.h>
 
 #include <limits>
+#include <string>
 
-#include <mosaic/legacy32/Arm32Decoder.h>
+#include <Arm32Decoder.h>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -46,6 +47,26 @@ void advanceITState(uint8_t& state) {
         return;
     }
     state = static_cast<uint8_t>((state & 0xE0U) | ((state << 1U) & 0x1FU));
+}
+
+void appendHex(std::string& out, uint32_t value, unsigned digits) {
+    constexpr char hex[] = "0123456789abcdef";
+    for (int shift = static_cast<int>((digits - 1U) * 4U); shift >= 0; shift -= 4) {
+        out.push_back(hex[(value >> shift) & 0xFU]);
+    }
+}
+
+core::Status instructionFailure(core::Status status, uint32_t pc, uint32_t opcode,
+                                uint8_t size, AOT32BlockMode mode) {
+    if (status) return status;
+    std::string message = mode == AOT32BlockMode::Arm ? "ARM" : "Thumb";
+    message += " decode failed at 0x";
+    appendHex(message, pc, 8U);
+    message += " opcode 0x";
+    appendHex(message, opcode, size == 2U ? 4U : 8U);
+    message += ": ";
+    message += status.message;
+    return core::Status::error(status.code, std::move(message));
 }
 
 }  // namespace
@@ -85,12 +106,14 @@ core::Status AOT32BlockDecoder::decode(std::span<const uint8_t> bytes,
         core::Status status;
         size_t instructionSize = 0;
 
+        uint32_t opcode = 0U;
         if (mode == AOT32BlockMode::Arm) {
             instructionSize = 4;
             if (bytes.size() - cursor < instructionSize) {
                 return truncated("ARM basic block ends in a partial instruction");
             }
-            status = Arm32Decoder::decodeArm(pc, readLE32(bytes, cursor), instruction);
+            opcode = readLE32(bytes, cursor);
+            status = Arm32Decoder::decodeArm(pc, opcode, instruction);
         } else {
             instructionSize = 2;
             if (bytes.size() - cursor < instructionSize) {
@@ -101,13 +124,17 @@ core::Status AOT32BlockDecoder::decode(std::span<const uint8_t> bytes,
             if (bytes.size() - cursor < instructionSize) {
                 return truncated("Thumb basic block ends in a partial Thumb-2 instruction");
             }
-            status = instructionSize == 2
-                         ? Arm32Decoder::decodeThumb16(pc, first, instruction)
-                         : Arm32Decoder::decodeThumb32(pc, first,
-                                                       readLE16(bytes, cursor + 2U),
-                                                       instruction);
+            if (instructionSize == 2U) {
+                opcode = first;
+                status = Arm32Decoder::decodeThumb16(pc, first, instruction);
+            } else {
+                const uint16_t second = readLE16(bytes, cursor + 2U);
+                opcode = (static_cast<uint32_t>(first) << 16U) | second;
+                status = Arm32Decoder::decodeThumb32(pc, first, second, instruction);
+            }
         }
-        if (!status) return status;
+        if (!status) return instructionFailure(status, pc, opcode,
+                                                static_cast<uint8_t>(instructionSize), mode);
         if (instruction.guestSize != instructionSize) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "ARM32 decoder returned inconsistent instruction size");

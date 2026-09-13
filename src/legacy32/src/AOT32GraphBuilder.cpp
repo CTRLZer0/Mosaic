@@ -5,7 +5,7 @@
  *
  * Original Mosaic AOT32 implementation. See docs/legacy32/PROVENANCE.md.
  */
-#include <mosaic/legacy32/AOT32GraphBuilder.h>
+#include <AOT32GraphBuilder.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -14,7 +14,7 @@
 #include <string>
 #include <unordered_set>
 
-#include <mosaic/legacy32/AOT32BlockDecoder.h>
+#include <AOT32BlockDecoder.h>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -155,6 +155,14 @@ core::Status AOT32GraphBuilder::build(const GuestAddressSpace& memory,
 
         const auto& terminal = compiled.emitted.terminal;
         switch (terminal.op) {
+            case AOT32IROp::BranchZero:
+            case AOT32IROp::BranchNonZero: {
+                AOT32BlockMode mode;
+                if (!(status = targetMode(terminal.targetMode, mode))) return status;
+                if (!(status = schedule({terminal.targetPC, mode}))) return status;
+                if (!(status = schedule({terminal.fallthroughPC, key.mode}))) return status;
+                break;
+            }
             case AOT32IROp::BranchDirect: {
                 AOT32BlockMode mode;
                 if (!(status = targetMode(terminal.targetMode, mode))) return status;

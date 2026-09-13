@@ -3,9 +3,9 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/ImageLoader.h>
+#include <ImageLoader.h>
 
-#include <mosaic/legacy32/ImageMaterializer.h>
+#include <ImageMaterializer.h>
 #include <mosaic/loader/MachO32FunctionStarts.h>
 #include <mosaic/loader/MachO32Inspector.h>
 #include <mosaic/loader/MachO32LegacyProfile.h>

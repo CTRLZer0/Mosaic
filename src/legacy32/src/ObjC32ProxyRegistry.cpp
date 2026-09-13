@@ -5,7 +5,7 @@
  * (Apache-2.0), revision 467edd814ba4a52f5785e6c10518b73be26b2259.
  * Mosaic implementation is generation-local and independent of Dynarmic/JIT.
  */
-#include <mosaic/legacy32/ObjC32ProxyRegistry.h>
+#include <ObjC32ProxyRegistry.h>
 
 #include <mutex>
 

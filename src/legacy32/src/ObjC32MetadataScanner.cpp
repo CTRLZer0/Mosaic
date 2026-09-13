@@ -6,7 +6,7 @@
  * Module: bounded discovery of guest Objective-C implementation pointers from
  * materialized 32-bit Mach-O metadata. No host Objective-C runtime is touched.
  */
-#include <mosaic/legacy32/ObjC32MetadataScanner.h>
+#include <ObjC32MetadataScanner.h>
 
 #include <array>
 #include <cstdint>
@@ -198,7 +198,7 @@ private:
             if (classPointer == 0) {
                 return invalid("Objective-C ARM32 class list contains a null class pointer");
             }
-            status = scanClassObject(classPointer, true);
+            status = scanClassObject(classPointer, true, classPointer);
             if (!status) return status;
         }
         return core::Status::ok();
@@ -244,7 +244,8 @@ private:
         return core::Status::ok();
     }
 
-    core::Status scanClassObject(uint32_t classPointer, bool scanMetaClass) {
+    core::Status scanClassObject(uint32_t classPointer, bool scanMetaClass,
+                                 uint32_t dispatchClassPointer) {
         if (!visitedClasses_.insert(classPointer).second) return core::Status::ok();
         if (visitedClasses_.size() > kMaximumClassObjects) {
             return invalid("Objective-C ARM32 class graph exceeds safety limit");
@@ -277,12 +278,13 @@ private:
         }
         if (!(status = read32(memory_, fieldAddress, methodsAddress))) return status;
         if (methodsAddress != 0) {
-            status = scanMethodList(methodsAddress, className, !scanMetaClass);
+            status = scanMethodList(methodsAddress, className,
+                                    dispatchClassPointer, !scanMetaClass);
             if (!status) return status;
         }
 
         if (scanMetaClass && isa != 0 && isa != classPointer) {
-            status = scanClassObject(isa, false);
+            status = scanClassObject(isa, false, dispatchClassPointer);
             if (!status) return status;
         }
         return core::Status::ok();
@@ -317,11 +319,11 @@ private:
             }
         }
         if (instanceMethods != 0) {
-            status = scanMethodList(instanceMethods, className, false);
+            status = scanMethodList(instanceMethods, className, classPointer, false);
             if (!status) return status;
         }
         if (classMethods != 0) {
-            status = scanMethodList(classMethods, className, true);
+            status = scanMethodList(classMethods, className, classPointer, true);
             if (!status) return status;
         }
         return core::Status::ok();
@@ -329,6 +331,7 @@ private:
 
     core::Status scanMethodList(uint32_t listPointer,
                                 std::string_view className,
+                                uint32_t dispatchClassPointer,
                                 bool classMethod) {
         if (!visitedMethodLists_.insert(listPointer).second) return core::Status::ok();
         if (visitedMethodLists_.size() > kMaximumMethodLists) {
@@ -398,6 +401,8 @@ private:
                 ObjC32MethodMetadata method;
                 method.className.assign(className);
                 method.classMethod = classMethod;
+                method.classAddress = dispatchClassPointer;
+                method.selectorAddress = nameAddress;
                 method.imp = impAddress;
                 if (!(status = memory_.readCString(nameAddress, kMaximumObjCStringLength,
                                                     method.selector))) return status;

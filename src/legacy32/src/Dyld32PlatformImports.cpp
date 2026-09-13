@@ -3,7 +3,7 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/legacy32/Dyld32PlatformImports.h>
+#include <Dyld32PlatformImports.h>
 
 #include <limits>
 
@@ -17,6 +17,19 @@ core::Status invalid(const char* message) {
 bool startsWith(std::string_view value, std::string_view prefix) {
     return value.size() >= prefix.size() &&
            value.substr(0U, prefix.size()) == prefix;
+}
+
+std::string_view canonicalSymbol(std::string_view symbol) {
+    while (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);
+    return symbol;
+}
+
+bool isPlatformDataSymbol(std::string_view symbol) {
+    symbol = canonicalSymbol(symbol);
+    // Data imports need real guest backing. Keep this as the platform ABI
+    // catalog, not an app allowlist; additional framework constants are added
+    // here as their ABI is modeled.
+    return symbol == "stack_chk_guard";
 }
 
 }  // namespace
@@ -64,20 +77,33 @@ core::Status Dyld32PlatformImportRegistry::resolve(
         return core::Status::ok();
     }
 
-    const uint64_t index = entries_.size();
-    const uint64_t address = static_cast<uint64_t>(kAddressStart) +
-                             index * kAddressStride;
-    if (address >= kAddressEndExclusive ||
-        address > std::numeric_limits<uint32_t>::max()) {
-        return core::Status::error(core::StatusCode::Unsupported,
-                                   "Legacy32 platform import token range is exhausted");
+    const Dyld32PlatformImportKind kind = isPlatformDataSymbol(request.symbolName)
+        ? Dyld32PlatformImportKind::Data : Dyld32PlatformImportKind::Token;
+    uint32_t address = 0;
+    if (kind == Dyld32PlatformImportKind::Data) {
+        if (nextDataAddress_ >= kDataAddressEndExclusive ||
+            kDataAddressEndExclusive - nextDataAddress_ < kAddressStride) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "Legacy32 platform data range is exhausted");
+        }
+        address = nextDataAddress_;
+        nextDataAddress_ += kAddressStride;
+    } else {
+        if (nextTokenAddress_ >= kAddressEndExclusive ||
+            kAddressEndExclusive - nextTokenAddress_ < kAddressStride) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "Legacy32 platform import token range is exhausted");
+        }
+        address = nextTokenAddress_;
+        nextTokenAddress_ += kAddressStride;
     }
 
     Dyld32PlatformImport entry;
-    entry.guestAddress = static_cast<uint32_t>(address);
+    entry.guestAddress = address;
     entry.installName.assign(installName);
     entry.symbolName.assign(request.symbolName);
     entry.weakImport = request.weakImport;
+    entry.kind = kind;
 
     const size_t entryIndex = entries_.size();
     entries_.push_back(entry);

@@ -5,14 +5,14 @@
  *
  * Original Mosaic AOT32 work. See docs/legacy32/PROVENANCE.md.
  */
-#include <mosaic/legacy32/AOT32Compiler.h>
+#include <AOT32Compiler.h>
 
 #include <limits>
 #include <utility>
 
-#include <mosaic/legacy32/AOT32Linker.h>
-#include <mosaic/legacy32/AOT32SeedDiscovery.h>
-#include <mosaic/legacy32/ImageLoader.h>
+#include <AOT32Linker.h>
+#include <AOT32SeedDiscovery.h>
+#include <ImageLoader.h>
 #include <mosaic/loader/MachO32Exports.h>
 
 namespace mosaic::legacy32 {

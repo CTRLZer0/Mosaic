@@ -16,10 +16,10 @@
 #include <string_view>
 #include <vector>
 
-#include <mosaic/legacy32/AOT32ArtifactCache.h>
-#include <mosaic/legacy32/AOT32Carrier.h>
-#include <mosaic/legacy32/AOT32Compiler.h>
-#include <mosaic/legacy32/AOT32ExecutionABI.h>
+#include <AOT32ArtifactCache.h>
+#include <AOT32Carrier.h>
+#include <AOT32Compiler.h>
+#include <AOT32ExecutionABI.h>
 #include <mosaic/loader/MachO32Inspector.h>
 #include <mosaic/loader/MachO32LegacyProfile.h>
 #include <mosaic/process/ApplicationBundle.h>

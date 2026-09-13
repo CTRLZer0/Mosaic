@@ -1,0 +1,44 @@
+/*
+ * Mosaic — host-side ARM32 application runner.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include <mosaic/core/Status.h>
+
+namespace mosaic::legacy32 {
+
+struct Legacy32ApplicationRunConfig {
+    std::string sourceBundlePath;
+    std::string sourceExecutablePath;
+    std::string guestBundlePath;
+    std::string guestExecutablePath;
+    std::vector<std::string> arguments;
+    std::vector<std::string> environment;
+    uint64_t tickBudget = 250'000'000;
+};
+
+struct Legacy32ApplicationRunResult {
+    bool exited = false;
+    int32_t exitCode = 0;
+    uint32_t finalPC = 0;
+    uint64_t ticksExecuted = 0;
+    size_t loadedImageCount = 0;
+    size_t platformImportCount = 0;
+    size_t objectiveCMethodCount = 0;
+    std::string diagnostic;
+};
+
+class Legacy32ApplicationRunner final {
+public:
+    static core::Status run(const Legacy32ApplicationRunConfig& config,
+                            Legacy32ApplicationRunResult& result);
+};
+
+}  // namespace mosaic::legacy32

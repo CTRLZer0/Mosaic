@@ -5,7 +5,7 @@
  *
  * Original Mosaic AOT32 implementation. See docs/legacy32/PROVENANCE.md.
  */
-#include <mosaic/legacy32/AArch64Encoder.h>
+#include <AArch64Encoder.h>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -133,6 +133,25 @@ core::Status AArch64Encoder::branchConditional(int64_t byteOffset,
     return core::Status::ok();
 }
 
+core::Status AArch64Encoder::compareBranchZero32(uint8_t rt, int64_t byteOffset,
+                                                     bool nonZero, uint32_t& word) {
+    if (!validRegister(rt)) {
+        return invalid("AArch64 compare-and-branch register is out of range");
+    }
+    if ((byteOffset % 4) != 0) {
+        return invalid("AArch64 compare-and-branch offset is not 4-byte aligned");
+    }
+    constexpr int64_t kMin = -(int64_t{1} << 20);
+    constexpr int64_t kMax = (int64_t{1} << 20) - 4;
+    if (byteOffset < kMin || byteOffset > kMax) {
+        return invalid("AArch64 compare-and-branch offset exceeds imm19 range");
+    }
+    const int64_t scaled = byteOffset / 4;
+    word = (nonZero ? 0x35000000U : 0x34000000U) |
+           ((static_cast<uint32_t>(scaled) & 0x7FFFFU) << 5U) | rt;
+    return core::Status::ok();
+}
+
 core::Status AArch64Encoder::addImmediate32(uint8_t rd, uint8_t rn,
                                             uint16_t immediate, bool setFlags,
                                             uint32_t& word) {
@@ -197,6 +216,51 @@ core::Status AArch64Encoder::orrRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
                                            uint32_t& word) {
     return encodeThreeRegister(0xAA000000U, rd, rn, rm,
                                "AArch64 64-bit ORR register operand is out of range", word);
+}
+
+core::Status AArch64Encoder::bicRegister32(uint8_t rd, uint8_t rn, uint8_t rm,
+                                           uint32_t& word) {
+    return encodeThreeRegister(0x0A200000U, rd, rn, rm,
+                               "AArch64 BIC register operand is out of range", word);
+}
+
+core::Status AArch64Encoder::lslImmediate32(uint8_t rd, uint8_t rn, uint8_t shift,
+                                            uint32_t& word) {
+    if (!validRegister(rd) || !validRegister(rn) || shift == 0U || shift > 31U)
+        return invalid("AArch64 LSL immediate operands are invalid");
+    const uint32_t immr = (32U - shift) & 31U;
+    const uint32_t imms = 31U - shift;
+    word = 0x53000000U | (immr << 16U) | (imms << 10U) |
+           (static_cast<uint32_t>(rn) << 5U) | rd;
+    return core::Status::ok();
+}
+
+core::Status AArch64Encoder::lsrImmediate32(uint8_t rd, uint8_t rn, uint8_t shift,
+                                            uint32_t& word) {
+    if (!validRegister(rd) || !validRegister(rn) || shift == 0U || shift > 31U)
+        return invalid("AArch64 LSR immediate operands are invalid");
+    word = 0x53000000U | (static_cast<uint32_t>(shift) << 16U) | (31U << 10U) |
+           (static_cast<uint32_t>(rn) << 5U) | rd;
+    return core::Status::ok();
+}
+
+core::Status AArch64Encoder::asrImmediate32(uint8_t rd, uint8_t rn, uint8_t shift,
+                                            uint32_t& word) {
+    if (!validRegister(rd) || !validRegister(rn) || shift == 0U || shift > 31U)
+        return invalid("AArch64 ASR immediate operands are invalid");
+    word = 0x13000000U | (static_cast<uint32_t>(shift) << 16U) | (31U << 10U) |
+           (static_cast<uint32_t>(rn) << 5U) | rd;
+    return core::Status::ok();
+}
+
+core::Status AArch64Encoder::rorImmediate32(uint8_t rd, uint8_t rn, uint8_t shift,
+                                            uint32_t& word) {
+    if (!validRegister(rd) || !validRegister(rn) || shift == 0U || shift > 31U)
+        return invalid("AArch64 ROR immediate operands are invalid");
+    word = 0x13800000U | (static_cast<uint32_t>(rn) << 16U) |
+           (static_cast<uint32_t>(shift) << 10U) |
+           (static_cast<uint32_t>(rn) << 5U) | rd;
+    return core::Status::ok();
 }
 
 core::Status AArch64Encoder::movz32(uint8_t rd, uint16_t immediate, uint8_t shift,

@@ -1,4 +1,4 @@
-#include <mosaic/legacy32/Legacy32GuestHeap.h>
+#include <Legacy32GuestHeap.h>
 
 #include <algorithm>
 #include <cstring>
