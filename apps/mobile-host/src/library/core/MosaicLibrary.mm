@@ -598,7 +598,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
 - (MOSAICLibraryEntry*)importAndroidPackageAtURL:(NSURL*)url error:(NSError**)error {
 #if !defined(MOSAIC_WITH_ANDROID_RUNTIME)
     if (error != nullptr) {
-        *error = MOSAICLibraryError(10, @"Android runtime support is not enabled in this build.");
+        *error = MOSAICLibraryError(10, MOSAICL(@"library.core.android_runtime_not_enabled"));
     }
     return nil;
 #else
@@ -621,12 +621,12 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         if (!status) {
             if (error != nullptr) {
                 *error = MOSAICLibraryError(11,
-                    [NSString stringWithUTF8String:status.message.c_str()] ?: @"Invalid APK package.");
+                    [NSString stringWithUTF8String:status.message.c_str()] ?: MOSAICL(@"library.core.invalid_android_package"));
             }
             return nil;
         }
         if (!mosaic::process::ApplicationContainer::validAppKey(descriptor.packageName)) {
-            if (error != nullptr) *error = MOSAICLibraryError(11, @"Android package name is invalid.");
+            if (error != nullptr) *error = MOSAICLibraryError(11, MOSAICL(@"library.core.invalid_android_package"));
             return nil;
         }
 

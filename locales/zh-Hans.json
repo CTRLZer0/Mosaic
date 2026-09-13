@@ -939,7 +939,8 @@
       "folder": "文件夹",
       "path_history": "路径历史记录",
       "create_here": "在此文件夹中创建",
-      "open_in_xcode": "在 Xcode 中打开"
+      "open_in_xcode": "在 Xcode 中打开",
+      "namespace_view": "文件系统视图"
     }
   },
   "library": {
@@ -1080,7 +1081,9 @@
       "the_archive_contains_no_macos_app_bundle": "存档不包含 macOS .app 捆绑包。",
       "the_dmg_contains_no_macos_app_bundle": "DMG 不包含 macOS .app 捆绑包。",
       "the_pkg_contains_no_macos_app_bundle": "PKG 不包含 macOS .app 捆绑包。",
-      "the_xip_contains_no_macos_app_bundle": "XIP 不包含 macOS .app 捆绑包"
+      "the_xip_contains_no_macos_app_bundle": "XIP 不包含 macOS .app 捆绑包",
+      "android_runtime_not_enabled": "此构建未启用 Android 运行时。",
+      "invalid_android_package": "所选 APK 不是有效的 Android 应用程序包。"
     },
     "grid": {
       "preparation_requested": "已请求准备",

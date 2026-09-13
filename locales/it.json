@@ -939,7 +939,8 @@
       "folder": "Cartella",
       "path_history": "Cronologia percorso",
       "create_here": "Crea in questa cartella",
-      "open_in_xcode": "Apri in Xcode"
+      "open_in_xcode": "Apri in Xcode",
+      "namespace_view": "Vista filesystem"
     }
   },
   "library": {
@@ -1080,7 +1081,9 @@
       "the_archive_contains_no_macos_app_bundle": "L'archivio non contiene macOS .app bundle.",
       "the_dmg_contains_no_macos_app_bundle": "Il DMG non contiene macOS .app bundle.",
       "the_pkg_contains_no_macos_app_bundle": "Il PKG non contiene macOS .app bundle",
-      "the_xip_contains_no_macos_app_bundle": "L'XIP non contiene macOS .app bundle"
+      "the_xip_contains_no_macos_app_bundle": "L'XIP non contiene macOS .app bundle",
+      "android_runtime_not_enabled": "Il runtime Android non è abilitato in questa build.",
+      "invalid_android_package": "L’APK selezionato non è un pacchetto applicazione Android valido."
     },
     "grid": {
       "preparation_requested": "Preparazione richiesta",

@@ -939,7 +939,8 @@
       "folder": "Klasör",
       "path_history": "Yol Geçmişi",
       "create_here": "Bu Klasörde Oluşturun",
-      "open_in_xcode": "Xcode’da Aç"
+      "open_in_xcode": "Xcode’da Aç",
+      "namespace_view": "Dosya sistemi görünümü"
     }
   },
   "library": {
@@ -1080,7 +1081,9 @@
       "the_archive_contains_no_macos_app_bundle": "Arşiv hiçbir macOS .app paketi içermiyor.",
       "the_dmg_contains_no_macos_app_bundle": "DMG, macOS .app paketi içermiyor.",
       "the_pkg_contains_no_macos_app_bundle": "PKG, macOS .app paketi içermiyor.",
-      "the_xip_contains_no_macos_app_bundle": "XIP, macOS .app paketi içermiyor."
+      "the_xip_contains_no_macos_app_bundle": "XIP, macOS .app paketi içermiyor.",
+      "android_runtime_not_enabled": "Android çalışma zamanı bu derlemede etkin değil.",
+      "invalid_android_package": "Seçilen APK geçerli bir Android uygulama paketi değil."
     },
     "grid": {
       "preparation_requested": "Hazırlık İsteniyor",

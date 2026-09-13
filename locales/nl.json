@@ -939,7 +939,8 @@
       "folder": "Map",
       "path_history": "Padgeschiedenis",
       "create_here": "Maken in deze map",
-      "open_in_xcode": "Openen in Xcode"
+      "open_in_xcode": "Openen in Xcode",
+      "namespace_view": "Bestandssysteemweergave"
     }
   },
   "library": {
@@ -1080,7 +1081,9 @@
       "the_archive_contains_no_macos_app_bundle": "Het archief bevat geen macOS .app-bundel.",
       "the_dmg_contains_no_macos_app_bundle": "De DMG bevat geen macOS .app-bundel.",
       "the_pkg_contains_no_macos_app_bundle": "De PKG bevat geen macOS .app-bundel.",
-      "the_xip_contains_no_macos_app_bundle": "De XIP bevat geen macOS .app-bundel."
+      "the_xip_contains_no_macos_app_bundle": "De XIP bevat geen macOS .app-bundel.",
+      "android_runtime_not_enabled": "De Android-runtime is niet ingeschakeld in deze build.",
+      "invalid_android_package": "De geselecteerde APK is geen geldig Android-applicatiepakket."
     },
     "grid": {
       "preparation_requested": "Voorbereiding aangevraagd",

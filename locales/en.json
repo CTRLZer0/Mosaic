@@ -939,7 +939,8 @@
       "folder": "Folder",
       "path_history": "Path History",
       "create_here": "Create in This Folder",
-      "open_in_xcode": "Open in Xcode"
+      "open_in_xcode": "Open in Xcode",
+      "namespace_view": "Filesystem View"
     }
   },
   "library": {
@@ -1080,7 +1081,9 @@
       "the_archive_contains_no_macos_app_bundle": "The archive contains no macOS .app bundle.",
       "the_dmg_contains_no_macos_app_bundle": "The DMG contains no macOS .app bundle.",
       "the_pkg_contains_no_macos_app_bundle": "The PKG contains no macOS .app bundle.",
-      "the_xip_contains_no_macos_app_bundle": "The XIP contains no macOS .app bundle."
+      "the_xip_contains_no_macos_app_bundle": "The XIP contains no macOS .app bundle.",
+      "android_runtime_not_enabled": "Android runtime is not enabled in this build.",
+      "invalid_android_package": "The selected APK is not a valid Android application package."
     },
     "grid": {
       "preparation_requested": "Preparation Requested",

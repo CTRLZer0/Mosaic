@@ -146,6 +146,31 @@ int main() {
                 updates.front().width == 640 && updates.front().height == 480,
             "host presentation metadata is derived from resized WindowServer state");
 
+    android::AndroidRuntimeInputEvent pointerInput;
+    pointerInput.event.type = input::EventType::PointerDown;
+    pointerInput.event.pointer = input::PointerType::Touch;
+    pointerInput.event.x = 25.0;
+    pointerInput.event.y = 50.0;
+    pointerInput.buttons = 1;
+    pointerInput.button = 0;
+    status = session.dispatchInput(std::move(pointerInput));
+    require(static_cast<bool>(status), "runtime routes host pointer input through WindowServer");
+    auto pendingInput = session.takePendingInputEvents();
+    require(pendingInput.size() == 1 && pendingInput.front().windowID == firstWindowID &&
+                pendingInput.front().event.x == 15.0 && pendingInput.front().event.y == 30.0 &&
+                pendingInput.front().event.pointer == input::PointerType::Touch,
+            "Android input queue receives window-local coordinates for the authoritative launcher");
+
+    android::AndroidRuntimeInputEvent keyInput;
+    keyInput.event.type = input::EventType::KeyDown;
+    keyInput.event.keyCode = 36;
+    keyInput.text = "\n";
+    status = session.dispatchInput(std::move(keyInput));
+    pendingInput = session.takePendingInputEvents();
+    require(static_cast<bool>(status) && pendingInput.size() == 1 &&
+                pendingInput.front().event.keyCode == 36 && pendingInput.front().text == "\n",
+            "keyboard input preserves key identity and UTF-8 text for Android framework dispatch");
+
     status = session.stop();
     require(static_cast<bool>(status) &&
                 session.state() == android::AndroidRuntimeSessionState::Background,

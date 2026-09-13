@@ -28,7 +28,20 @@ int main() {
     require(android.guestPathForCanonical("/Applications/com.example/base.apk") ==
                 "/data/app/com.example/base.apk",
             "Android application view projects the shared Applications tree");
-    require(!android.guestPathForCanonical("relative/path").has_value(),
-            "namespace views reject non-absolute paths");
+    require(mac.canonicalPathForGuest("/Users/marco/Documents/Projects/Mosaic") ==
+                "/Files/Projects/Mosaic",
+            "macOS namespace round-trips canonical Files paths");
+    require(ios.canonicalPathForGuest("/var/mobile/Documents/report.txt") ==
+                "/Files/report.txt",
+            "iOS namespace round-trips canonical Files paths");
+    require(android.canonicalPathForGuest("/mnt/mosaic/shared/team.txt") ==
+                "/Shared/team.txt",
+            "Android namespace round-trips canonical Shared paths");
+    require(!android.guestPathForCanonical("relative/path").has_value() &&
+                !android.canonicalPathForGuest("relative/path").has_value(),
+            "namespace views reject non-absolute paths in both directions");
+    require(android.canonicalPathForGuest("/storage/emulated/0/../0/DCIM") ==
+                "/Files/DCIM",
+            "namespace views normalize guest paths before reverse translation");
     return 0;
 }
