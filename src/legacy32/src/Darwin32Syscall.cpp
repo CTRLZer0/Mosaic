@@ -11,13 +11,14 @@
 #include <AOT32MemoryArena.h>
 #include <mosaic/vfs/VirtualFileSystem.h>
 
+#include "host/Legacy32HostServices.h"
+
 #include <array>
 #include <cerrno>
 #include <chrono>
-#include <fcntl.h>
 #include <limits>
+#include <optional>
 #include <vector>
-#include <unistd.h>
 
 #if defined(__APPLE__)
 #include <mach/mach_time.h>
@@ -55,24 +56,26 @@ constexpr uint32_t kKernNotSupported = 0x2e;
 constexpr uint32_t kVirtualHostPort = 0x101;
 constexpr uint32_t kVirtualTaskPort = 0x102;
 constexpr uint32_t kVirtualThreadPort = 0x103;
+constexpr uint32_t kVirtualUserId = 501;
+constexpr uint32_t kVirtualGroupId = 20;
 
-int translateDarwinOpenFlags(uint32_t flags) {
-    int host = 0;
+std::optional<host::OpenOptions> translateDarwinOpenFlags(uint32_t flags,
+                                                              uint32_t mode) {
+    host::OpenOptions options;
     switch (flags & 0x3U) {
-        case 0: host |= O_RDONLY; break;
-        case 1: host |= O_WRONLY; break;
-        case 2: host |= O_RDWR; break;
-        default: return -1;
+        case 0: options.access = host::OpenAccess::ReadOnly; break;
+        case 1: options.access = host::OpenAccess::WriteOnly; break;
+        case 2: options.access = host::OpenAccess::ReadWrite; break;
+        default: return std::nullopt;
     }
-    if ((flags & 0x00000004U) != 0) host |= O_NONBLOCK;
-    if ((flags & 0x00000008U) != 0) host |= O_APPEND;
-    if ((flags & 0x00000200U) != 0) host |= O_CREAT;
-    if ((flags & 0x00000400U) != 0) host |= O_TRUNC;
-    if ((flags & 0x00000800U) != 0) host |= O_EXCL;
-#ifdef O_NOFOLLOW
-    if ((flags & 0x00000100U) != 0) host |= O_NOFOLLOW;
-#endif
-    return host;
+    options.nonBlocking = (flags & 0x00000004U) != 0;
+    options.append = (flags & 0x00000008U) != 0;
+    options.noFollow = (flags & 0x00000100U) != 0;
+    options.create = (flags & 0x00000200U) != 0;
+    options.truncate = (flags & 0x00000400U) != 0;
+    options.exclusive = (flags & 0x00000800U) != 0;
+    options.mode = mode;
+    return options;
 }
 
 uint64_t monotonicTicks() {
@@ -106,7 +109,7 @@ Darwin32SyscallDispatcher::Darwin32SyscallDispatcher(AOT32MemoryArena& memory,
 Darwin32SyscallDispatcher::~Darwin32SyscallDispatcher() {
     for (const auto& [guestFd, hostFd] : fileDescriptors_) {
         (void)guestFd;
-        if (hostFd >= 0) ::close(hostFd);
+        if (hostFd >= 0) host::closeFile(hostFd);
     }
 }
 
@@ -180,7 +183,7 @@ int Darwin32SyscallDispatcher::hostFdForGuest(int guestFd) const {
 void Darwin32SyscallDispatcher::closeGuestFd(int guestFd) {
     auto it = fileDescriptors_.find(guestFd);
     if (it == fileDescriptors_.end()) return;
-    ::close(it->second);
+    host::closeFile(it->second);
     fileDescriptors_.erase(it);
 }
 
@@ -193,12 +196,12 @@ core::Status Darwin32SyscallDispatcher::openFile(std::string_view guestPath,
     errorNumber = 0;
     auto resolved = vfs_.resolve(guestPath);
     if (!resolved.has_value()) { errorNumber = ENOENT; return core::Status::ok(); }
-    const int flags = translateDarwinOpenFlags(darwinFlags);
-    if (flags < 0) { errorNumber = EINVAL; return core::Status::ok(); }
-    const int hostFd = ::open(resolved->c_str(), flags, static_cast<mode_t>(mode & 0777U));
+    const auto options = translateDarwinOpenFlags(darwinFlags, mode);
+    if (!options.has_value()) { errorNumber = EINVAL; return core::Status::ok(); }
+    const int hostFd = host::openFile(*resolved, *options);
     if (hostFd < 0) { errorNumber = errno; return core::Status::ok(); }
     guestFd = allocateGuestFd(hostFd);
-    if (guestFd < 0) { ::close(hostFd); errorNumber = EMFILE; }
+    if (guestFd < 0) { host::closeFile(hostFd); errorNumber = EMFILE; }
     return core::Status::ok();
 }
 
@@ -207,7 +210,7 @@ core::Status Darwin32SyscallDispatcher::readFile(int guestFd, std::span<uint8_t>
     transferred = 0; errorNumber = 0;
     const int hostFd = hostFdForGuest(guestFd);
     if (hostFd < 0) { errorNumber = EBADF; return core::Status::ok(); }
-    const ssize_t count = ::read(hostFd, out.data(), out.size());
+    const std::ptrdiff_t count = host::readFile(hostFd, out.data(), out.size());
     if (count < 0) { errorNumber = errno; return core::Status::ok(); }
     transferred = static_cast<size_t>(count);
     return core::Status::ok();
@@ -218,7 +221,7 @@ core::Status Darwin32SyscallDispatcher::writeFile(int guestFd, std::span<const u
     transferred = 0; errorNumber = 0;
     const int hostFd = hostFdForGuest(guestFd);
     if (hostFd < 0) { errorNumber = EBADF; return core::Status::ok(); }
-    const ssize_t count = ::write(hostFd, data.data(), data.size());
+    const std::ptrdiff_t count = host::writeFile(hostFd, data.data(), data.size());
     if (count < 0) { errorNumber = errno; return core::Status::ok(); }
     transferred = static_cast<size_t>(count);
     return core::Status::ok();
@@ -259,22 +262,22 @@ core::Status Darwin32SyscallDispatcher::dispatchBsd(Arm32State& state, int32_t n
         case kSysOpen: return sysOpen(state);
         case kSysClose: return sysClose(state);
         case kSysGetPid:
-            setSuccess(state, static_cast<uint32_t>(::getpid()));
+            setSuccess(state, host::processId());
             return core::Status::ok();
         case kSysGetPpid:
-            setSuccess(state, static_cast<uint32_t>(::getppid()));
+            setSuccess(state, host::parentProcessId());
             return core::Status::ok();
         case kSysGetUid:
-            setSuccess(state, static_cast<uint32_t>(::getuid()));
+            setSuccess(state, host::userId().value_or(kVirtualUserId));
             return core::Status::ok();
         case kSysGetEuid:
-            setSuccess(state, static_cast<uint32_t>(::geteuid()));
+            setSuccess(state, host::effectiveUserId().value_or(kVirtualUserId));
             return core::Status::ok();
         case kSysGetGid:
-            setSuccess(state, static_cast<uint32_t>(::getgid()));
+            setSuccess(state, host::groupId().value_or(kVirtualGroupId));
             return core::Status::ok();
         case kSysGetEgid:
-            setSuccess(state, static_cast<uint32_t>(::getegid()));
+            setSuccess(state, host::effectiveGroupId().value_or(kVirtualGroupId));
             return core::Status::ok();
         case kSysAccess: return sysAccess(state);
         default:
@@ -359,7 +362,7 @@ core::Status Darwin32SyscallDispatcher::sysRead(Arm32State& state) {
         setError(state, ENOMEM);
         return core::Status::ok();
     }
-    const ssize_t count = ::read(hostFd, buffer.data(), buffer.size());
+    const std::ptrdiff_t count = host::readFile(hostFd, buffer.data(), buffer.size());
     if (count < 0) {
         setError(state, errno);
         return core::Status::ok();
@@ -407,7 +410,7 @@ core::Status Darwin32SyscallDispatcher::sysWrite(Arm32State& state) {
         setError(state, EFAULT);
         return core::Status::ok();
     }
-    const ssize_t count = ::write(hostFd, buffer.data(), buffer.size());
+    const std::ptrdiff_t count = host::writeFile(hostFd, buffer.data(), buffer.size());
     if (count < 0) {
         setError(state, errno);
         return core::Status::ok();
@@ -449,7 +452,7 @@ core::Status Darwin32SyscallDispatcher::sysAccess(Arm32State& state) {
         setError(state, ENOENT);
         return core::Status::ok();
     }
-    const int result = ::access(resolved->c_str(), static_cast<int>(state.r[1]));
+    const int result = host::accessPath(*resolved, static_cast<int>(state.r[1]));
     if (result != 0) {
         setError(state, errno);
         return core::Status::ok();

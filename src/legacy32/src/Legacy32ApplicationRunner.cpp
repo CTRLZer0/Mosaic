@@ -15,14 +15,14 @@
 #include <Legacy32PlatformRuntime.h>
 #include <mosaic/vfs/VirtualFileSystem.h>
 
+#include "host/Legacy32HostServices.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
 
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -159,14 +159,15 @@ core::Status Legacy32ApplicationRunner::run(
     vfs::VirtualFileSystem vfs;
     vfs.mount(config.guestBundlePath, config.sourceBundlePath);
     const std::filesystem::path scratch = std::filesystem::temp_directory_path() /
-        "MosaicLegacy32" / std::to_string(static_cast<long long>(::getpid()));
+        "MosaicLegacy32" / std::to_string(host::processId());
     std::error_code scratchError;
     std::filesystem::create_directories(scratch, scratchError);
     if (scratchError) {
         return core::Status::error(core::StatusCode::InternalError,
                                    "Legacy32 could not create its /tmp scratch directory");
     }
-    (void)::chmod(scratch.c_str(), 0700);
+    status = host::restrictDirectoryToCurrentUser(scratch);
+    if (!status) return status;
     vfs.mount("/tmp", scratch.string());
 
     Darwin32SyscallDispatcher syscalls(memory, vfs);

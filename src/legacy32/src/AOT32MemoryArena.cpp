@@ -5,14 +5,14 @@
  */
 #include <AOT32MemoryArena.h>
 
+#include "host/Legacy32HostServices.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <limits>
 #include <vector>
 
-#include <sys/mman.h>
-#include <unistd.h>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -27,13 +27,6 @@ core::Status internal(const char* message) {
 
 constexpr uint8_t kHostRead = 1U << 0U;
 constexpr uint8_t kHostWrite = 1U << 1U;
-
-int nativeProtection(uint8_t permissions) {
-    int protection = PROT_NONE;
-    if ((permissions & kHostRead) != 0) protection |= PROT_READ;
-    if ((permissions & kHostWrite) != 0) protection |= PROT_WRITE;
-    return protection;
-}
 
 uint64_t alignDown(uint64_t value, uint64_t alignment) {
     return value & ~(alignment - 1U);
@@ -53,17 +46,15 @@ bool rangeFits32(uint32_t address, size_t size) {
 core::Status protectRange(uint8_t* base,
                           uint64_t byteOffset,
                           uint64_t byteSize,
-                          int protection) {
+                          uint8_t permissions) {
     if (byteSize == 0) return core::Status::ok();
     if (byteOffset > std::numeric_limits<size_t>::max() ||
         byteSize > std::numeric_limits<size_t>::max()) {
         return invalid("AOT32 arena host protection range exceeds size_t");
     }
-    if (::mprotect(base + static_cast<size_t>(byteOffset),
-                   static_cast<size_t>(byteSize), protection) != 0) {
-        return internal("unable to change AOT32 guest-arena page protection");
-    }
-    return core::Status::ok();
+    return host::setVirtualMemoryProtection(
+        base + static_cast<size_t>(byteOffset), static_cast<size_t>(byteSize),
+        (permissions & kHostRead) != 0, (permissions & kHostWrite) != 0);
 }
 
 }  // namespace
@@ -79,29 +70,16 @@ core::Status AOT32MemoryArena::reserve() {
                                    "AOT32 direct guest arena requires a 64-bit host process");
     }
 
-    const long pageSize = ::sysconf(_SC_PAGESIZE);
-    if (pageSize <= 0 || (static_cast<uint64_t>(pageSize) &
+    const size_t pageSize = host::pageSize();
+    if (pageSize == 0 || (static_cast<uint64_t>(pageSize) &
                           (static_cast<uint64_t>(pageSize) - 1U)) != 0) {
         return internal("unable to determine a power-of-two host page size");
     }
-    hostPageSize_ = static_cast<size_t>(pageSize);
+    hostPageSize_ = pageSize;
 
-#if defined(MAP_ANONYMOUS)
-    constexpr int anonymousFlag = MAP_ANONYMOUS;
-#elif defined(MAP_ANON)
-    constexpr int anonymousFlag = MAP_ANON;
-#else
-    return core::Status::error(core::StatusCode::Unsupported,
-                               "AOT32 direct guest arena requires anonymous mmap support");
-#endif
-
-    void* reservation = ::mmap(nullptr,
-                               static_cast<size_t>(GuestAddressSpace::kAddressSpaceSize),
-                               PROT_NONE,
-                               MAP_PRIVATE | anonymousFlag,
-                               -1,
-                               0);
-    if (reservation == MAP_FAILED) {
+    void* reservation = host::reserveVirtualMemory(
+        static_cast<size_t>(GuestAddressSpace::kAddressSpaceSize));
+    if (reservation == nullptr) {
         base_ = nullptr;
         hostPageSize_ = 0;
         return internal("unable to reserve the 4-GiB AOT32 guest virtual-address arena");
@@ -112,7 +90,7 @@ core::Status AOT32MemoryArena::reserve() {
 
 void AOT32MemoryArena::release() {
     if (base_ != nullptr) {
-        (void)::munmap(base_, static_cast<size_t>(GuestAddressSpace::kAddressSpaceSize));
+        host::releaseVirtualMemory(base_, static_cast<size_t>(GuestAddressSpace::kAddressSpaceSize));
         base_ = nullptr;
     }
     hostPageSize_ = 0;
@@ -186,7 +164,7 @@ core::Status AOT32MemoryArena::populate(const GuestAddressSpace& source) {
         while (page < hostPermissions.size() && hostPermissions[page] != 0) ++page;
         const uint64_t offset = static_cast<uint64_t>(beginPage) * hostPage;
         const uint64_t size = static_cast<uint64_t>(page - beginPage) * hostPage;
-        status = protectRange(base_, offset, size, PROT_READ | PROT_WRITE);
+        status = protectRange(base_, offset, size, kHostRead | kHostWrite);
         if (!status) return status;
     }
 
@@ -214,7 +192,7 @@ core::Status AOT32MemoryArena::populate(const GuestAddressSpace& source) {
         if (permissions == 0) continue;
         const uint64_t offset = static_cast<uint64_t>(beginPage) * hostPage;
         const uint64_t size = static_cast<uint64_t>(page - beginPage) * hostPage;
-        status = protectRange(base_, offset, size, nativeProtection(permissions));
+        status = protectRange(base_, offset, size, permissions);
         if (!status) return status;
     }
 
@@ -250,16 +228,16 @@ core::Status AOT32MemoryArena::mapDataRegion(uint32_t address, uint32_t size,
     }
 
     // Zero the new guest allocation before installing its final permissions.
-    status = protectRange(base_, address, size, PROT_READ | PROT_WRITE);
+    status = protectRange(base_, address, size, kHostRead | kHostWrite);
     if (!status) return status;
     std::memset(base_ + address, 0, size);
 
     uint8_t hostPermissions = 0;
     if (hasAccess(access, MemoryAccess::Read)) hostPermissions |= kHostRead;
     if (hasAccess(access, MemoryAccess::Write)) hostPermissions |= kHostRead | kHostWrite;
-    status = protectRange(base_, address, size, nativeProtection(hostPermissions));
+    status = protectRange(base_, address, size, hostPermissions);
     if (!status) {
-        (void)protectRange(base_, address, size, PROT_NONE);
+        (void)protectRange(base_, address, size, 0);
         return status;
     }
 
@@ -290,10 +268,10 @@ core::Status AOT32MemoryArena::unmapDataRegion(uint32_t address, uint32_t size) 
     if ((address % hostPageSize_) != 0 || (size % hostPageSize_) != 0) {
         return invalid("AOT32 dynamic data unmap is not host-page aligned");
     }
-    auto status = protectRange(base_, address, size, PROT_READ | PROT_WRITE);
+    auto status = protectRange(base_, address, size, kHostRead | kHostWrite);
     if (!status) return status;
     std::memset(base_ + address, 0, size);
-    status = protectRange(base_, address, size, PROT_NONE);
+    status = protectRange(base_, address, size, 0);
     if (!status) return status;
     regions_.erase(it);
     return core::Status::ok();

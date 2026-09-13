@@ -5,6 +5,8 @@
  */
 #include <AOT32ArtifactCache.h>
 
+#include "host/Legacy32HostServices.h"
+
 #include <cerrno>
 #include <cctype>
 #include <cstdint>
@@ -17,8 +19,6 @@
 #include <string_view>
 #include <system_error>
 
-#include <fcntl.h>
-#include <unistd.h>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -211,25 +211,11 @@ core::Status parseManifest(const std::string& path,
 }
 
 core::Status syncFile(const std::string& path) {
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return ioError("unable to open AOT32 cache file for fsync");
-    const int result = ::fsync(fd);
-    const int saved = errno;
-    ::close(fd);
-    if (result != 0) {
-        (void)saved;
-        return ioError("unable to fsync AOT32 cache file");
-    }
-    return core::Status::ok();
+    return host::syncFile(path);
 }
 
 core::Status syncDirectory(const std::filesystem::path& directory) {
-    const int fd = ::open(directory.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return ioError("unable to open AOT32 cache directory for fsync");
-    const int result = ::fsync(fd);
-    ::close(fd);
-    return result == 0 ? core::Status::ok()
-                       : ioError("unable to fsync AOT32 cache directory");
+    return host::syncDirectory(directory);
 }
 
 core::Status writeManifest(const std::string& path,
@@ -285,7 +271,7 @@ core::Status AOT32ArtifactCache::storeAtomic(
     std::filesystem::create_directories(directory, error);
     if (error) return ioError("unable to create AOT32 cache directory");
 
-    const std::string suffix = ".tmp." + std::to_string(static_cast<long long>(::getpid()));
+    const std::string suffix = ".tmp." + std::to_string(host::processId());
     const std::string artifactTemp = artifactPath + suffix;
     const std::string finalManifest = manifestPath(artifactPath);
     const std::string manifestTemp = finalManifest + suffix;
@@ -305,15 +291,17 @@ core::Status AOT32ArtifactCache::storeAtomic(
         return status;
     }
 
-    if (::rename(artifactTemp.c_str(), artifactPath.c_str()) != 0) {
+    status = host::atomicReplace(artifactTemp, artifactPath);
+    if (!status) {
         std::filesystem::remove(artifactTemp, error);
         std::filesystem::remove(manifestTemp, error);
-        return ioError("unable to atomically install AOT32 artifact");
+        return status;
     }
-    if (::rename(manifestTemp.c_str(), finalManifest.c_str()) != 0) {
+    status = host::atomicReplace(manifestTemp, finalManifest);
+    if (!status) {
         std::filesystem::remove(artifactPath, error);
         std::filesystem::remove(manifestTemp, error);
-        return ioError("unable to atomically install AOT32 manifest");
+        return status;
     }
     return syncDirectory(directory);
 }
