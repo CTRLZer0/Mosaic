@@ -75,11 +75,18 @@ inline bool validateGuestWindowSurfaceUpdate(const GuestWindowSurfaceUpdate& upd
         update.height > static_cast<int64_t>(kGuestWindowMaximumExtent) ||
         update.zOrder < 0) return false;
 
-    const bool metadataOnly = update.surfaceID == 0;
-    if (metadataOnly) return update.surfaceWidth == 0 && update.surfaceHeight == 0;
-    return update.surfaceWidth > 0 && update.surfaceHeight > 0 &&
-           update.surfaceWidth <= kGuestWindowMaximumExtent &&
-           update.surfaceHeight <= kGuestWindowMaximumExtent;
+    const bool hasWidth = update.surfaceWidth > 0;
+    const bool hasHeight = update.surfaceHeight > 0;
+    if (hasWidth != hasHeight) return false;
+    if (hasWidth && (update.surfaceWidth > kGuestWindowMaximumExtent ||
+                     update.surfaceHeight > kGuestWindowMaximumExtent)) return false;
+
+    // surfaceID == 0 means there is no direct IOSurface identity. The record may
+    // still carry non-zero dimensions when pixels are transported through the
+    // runtime-neutral SurfaceSlot channel. Keeping 0x0 valid preserves the
+    // metadata-only pre-presentation state.
+    if (update.surfaceID == 0) return !hasWidth || hasHeight;
+    return hasWidth && hasHeight;
 }
 
 namespace guest_window_protocol_detail {

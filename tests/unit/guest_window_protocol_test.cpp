@@ -67,10 +67,15 @@ int main() {
     require(encodeGuestWindowSurfaceUpdate(invalidToken).empty(),
             "protocol token cannot inject additional comma-separated fields");
 
-    GuestWindowSurfaceUpdate invalidSurface = update;
-    invalidSurface.surfaceID = 0;
-    require(encodeGuestWindowSurfaceUpdate(invalidSurface).empty(),
-            "surface metadata must be all-zero when no IOSurface is present");
+    GuestWindowSurfaceUpdate externalSurface = update;
+    externalSurface.surfaceID = 0;
+    require(!encodeGuestWindowSurfaceUpdate(externalSurface).empty(),
+            "SurfaceSlot-backed windows retain dimensions without an IOSurface id");
+
+    GuestWindowSurfaceUpdate partialSurface = externalSurface;
+    partialSurface.surfaceHeight = 0;
+    require(encodeGuestWindowSurfaceUpdate(partialSurface).empty(),
+            "external surface dimensions must remain complete or all-zero");
 
     GuestWindowSurfaceUpdate malformed;
     require(!decodeGuestWindowSurfaceLine(
