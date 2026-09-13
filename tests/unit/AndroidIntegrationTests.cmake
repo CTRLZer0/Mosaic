@@ -29,6 +29,7 @@ foreach(contract IN ITEMS
     native_graphics_abi
     native_window
     asset_manager
+    resource_table
     libandroid_abi
     surfaceview_session
     elf
