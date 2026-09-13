@@ -11,8 +11,17 @@ The whitepaper defines parallel workstreams without reducing the overall project
 | WS-5 | Translation & execution backend | `src/dbt`, `src/exec`, `src/mosaicjit`, `third_party/StikJIT` | WS-1, ADR 0003 |
 | WS-6 | Tooling & QA | `tools/api-diff`, `tools/shimgen`, `tools/difftest`, `db/`, `tests/*` | WS-2 |
 | WS-7 | Swift overlay | `swift/MosaicKit` | WS-2 |
+| WS-8 | Multiplatform host runtime *(dormant)* | `src/platform/common`, `src/platform/linux`, `src/platform/windows` | Mobile runtime maturity gate; WS-1 through WS-6 |
 
 `src/windowserver` now has a dedicated module and participates in architecture tests. Its current surface is still intentionally early: compositor/surface scheduling, multi-window ownership, external-display behavior, and broader guest integration remain active WS-3 work rather than being hidden in UIKit presenters.
+
+## Dormant future workstream: WS-8
+
+WS-8 reserves the long-term direction of making Mosaic's guest runtime independent of the host operating system, with iOS/iPadOS, Linux and Windows implemented below explicit host contracts.
+
+It is **not an active priority**. Linux and Windows implementation should resume only after the mobile runtime is mature enough to run representative macOS applications reliably without application-specific compatibility hacks. Until then, WS-8 remains scaffold/documentation-only and must not introduce desktop dependencies or destabilize mobile development.
+
+See `docs/MULTIPLATFORM_HOST_ROADMAP.md` for the architecture, activation gate, reusable-component map, Darwin ABI requirements, graphics strategy, host order and restart checklist.
 
 ## Planned milestones
 
