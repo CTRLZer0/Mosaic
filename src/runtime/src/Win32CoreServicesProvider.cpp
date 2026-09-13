@@ -286,6 +286,19 @@ core::Status bindDisposeCollator(
 }
 
 
+core::Status bindUCKeyTranslate(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress) {
+    return bindWin32ProviderCall("CoreServices", identity, bridge,
+        [](auto& frame) {
+            // Mosaic exposes no fabricated UCKeyboardLayout blob on Win32.
+            // Darwin specifies paramErr for a null/invalid layout pointer; Qt
+            // falls back before calling this when the TIS layout property is null.
+            setOSStatus(frame, kParamErr);
+            return core::Status::ok();
+        }, guestAddress);
+}
+
 core::Status bindCopyDefaultApplicationURL(
     std::string_view identity, exec::AArch64HostCallBridge& bridge,
     uint64_t& guestAddress) {
@@ -412,6 +425,8 @@ core::Status bindWin32CoreServicesProviderSymbol(
         return bindGetCollationKey(symbolName, bridge, guestAddress);
     if (symbol == "UCDisposeCollator")
         return bindDisposeCollator(symbolName, bridge, guestAddress);
+    if (symbol == "UCKeyTranslate")
+        return bindUCKeyTranslate(symbolName, bridge, guestAddress);
     if (symbol == "LSCopyDefaultApplicationURLForURL")
         return bindCopyDefaultApplicationURL(symbolName, bridge, guestAddress);
     if (symbol == "FSEventStreamCreate" || symbol == "FSEventStreamStart" ||

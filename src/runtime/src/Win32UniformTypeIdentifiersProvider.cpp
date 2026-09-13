@@ -25,9 +25,12 @@ struct TypePayload {
 };
 
 struct State {
+    struct ExportSlots {
+        uint64_t bundleObject = 0;
+        uint64_t tiffObject = 0;
+    } exports;
     std::mutex mutex;
     void* typeClass = nullptr;
-    uint64_t bundleObject = 0;
     std::unordered_map<uint64_t, TypePayload> objects;
 };
 State& state() {
@@ -64,7 +67,8 @@ std::string identifierForExtension(std::string_view extension) {
 }
 core::Status ensureRuntime() {
     auto& value = state();
-    if (value.typeClass != nullptr && value.bundleObject != 0)
+    if (value.typeClass != nullptr && value.exports.bundleObject != 0 &&
+        value.exports.tiffObject != 0)
         return core::Status::ok();
 
     void* objectClass = nullptr;
@@ -79,13 +83,17 @@ core::Status ensureRuntime() {
                                    "libobjc2 did not create UTType");
     }
     void* bundle = objc::createWindowsHostObject(value.typeClass);
-    value.bundleObject = reinterpret_cast<uint64_t>(bundle);
-    if (value.bundleObject == 0) {
+    value.exports.bundleObject = reinterpret_cast<uint64_t>(bundle);
+    void* tiff = objc::createWindowsHostObject(value.typeClass);
+    value.exports.tiffObject = reinterpret_cast<uint64_t>(tiff);
+    if (value.exports.bundleObject == 0 || value.exports.tiffObject == 0) {
         return core::Status::error(core::StatusCode::InternalError,
-                                   "libobjc2 did not create UTTypeBundle");
+                                   "libobjc2 did not create exported UTType objects");
     }
-    value.objects.emplace(value.bundleObject,
+    value.objects.emplace(value.exports.bundleObject,
                           TypePayload{"com.apple.bundle", {}, true});
+    value.objects.emplace(value.exports.tiffObject,
+                          TypePayload{"public.tiff", "tiff", false});
     return core::Status::ok();
 }
 
@@ -168,8 +176,8 @@ bool isWin32UniformTypeIdentifiersInstallName(
 Win32UniformTypeIdentifiersRuntimeData
 win32UniformTypeIdentifiersRuntimeData() noexcept {
     if (!ensureRuntime()) return {};
-    return {reinterpret_cast<uint64_t>(&state().bundleObject),
-            sizeof(state().bundleObject)};
+    return {reinterpret_cast<uint64_t>(&state().exports),
+            sizeof(state().exports)};
 }
 core::Status resolveWin32UniformTypeIdentifiersSymbol(
     std::string_view symbolName, uint64_t& guestAddress,
@@ -189,7 +197,11 @@ core::Status resolveWin32UniformTypeIdentifiersSymbol(
         return core::Status::ok();
     }
     if (symbol == "UTTypeBundle") {
-        guestAddress = reinterpret_cast<uint64_t>(&state().bundleObject);
+        guestAddress = reinterpret_cast<uint64_t>(&state().exports.bundleObject);
+        return core::Status::ok();
+    }
+    if (symbol == "UTTypeTIFF") {
+        guestAddress = reinterpret_cast<uint64_t>(&state().exports.tiffObject);
         return core::Status::ok();
     }
     handled = false;

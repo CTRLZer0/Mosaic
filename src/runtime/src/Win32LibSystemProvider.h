@@ -40,6 +40,8 @@ struct Win32LibSystemProviderData {
     size_t mbCurMaxSize = 0;
     uint64_t machTaskSelfAddress = 0;
     size_t machTaskSelfSize = 0;
+    uint64_t dispatchMainQueueAddress = 0;
+    size_t dispatchMainQueueSize = 0;
 };
 struct Win32GuestUnwindSections {
     uint64_t machHeader = 0;

@@ -36,6 +36,10 @@ std::optional<ObjectiveCMethodResolution> resolveWindowsHostMethod(
 core::Status dispatchWindowsHostRuntimeMessage(
     exec::AArch64GuestServiceCallFrame& frame, bool& handled);
 bool retainWindowsHostObject(uint64_t object, uint64_t& result);
+bool getWindowsHostProperty(uint64_t object, uint64_t selector,
+                            ptrdiff_t offset, bool atomic, uint64_t& result);
+bool setWindowsHostPropertyAtomicCopy(uint64_t object, uint64_t selector,
+                                      uint64_t value, ptrdiff_t offset);
 bool autoreleaseWindowsHostObject(uint64_t object, uint64_t& result);
 bool retainAutoreleaseWindowsHostObject(uint64_t object, uint64_t& result);
 bool autoreleaseReturnWindowsHostObject(uint64_t object, uint64_t& result);

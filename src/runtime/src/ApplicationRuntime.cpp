@@ -43,8 +43,12 @@
 #include "Win32LibSystemProvider.h"
 #include "Win32CoreFoundationRuntime.h"
 #include "Win32FoundationRuntime.h"
+#include "Win32CoreGraphicsProvider.h"
 #include "Win32CGLProvider.h"
 #include "Win32OpenGLProvider.h"
+#include "Win32TextInputSourcesProvider.h"
+#include "Win32ImageIOProvider.h"
+#include "Win32CoreTextProvider.h"
 #include "Win32LibObjCProvider.h"
 #include "Win32UniformTypeIdentifiersProvider.h"
 #include "Win32IOKitProvider.h"
@@ -523,6 +527,17 @@ ApplicationRuntime::ApplicationRuntime(
             "_NSAppearanceNameDarkAqua", reinterpret_cast<uint64_t>(&darkAqua), sizeof(darkAqua),
             exec::GuestMemoryAccess::Read);
 
+        struct NSPoint64 { double x; double y; };
+        struct NSSize64 { double width; double height; };
+        static const NSPoint64 zeroPoint{0.0, 0.0};
+        static const NSSize64 zeroSize{0.0, 0.0};
+        registerCompatibilityDataSymbol(
+            "_NSZeroPoint", reinterpret_cast<uint64_t>(&zeroPoint), sizeof(zeroPoint),
+            exec::GuestMemoryAccess::Read);
+        registerCompatibilityDataSymbol(
+            "_NSZeroSize", reinterpret_cast<uint64_t>(&zeroSize), sizeof(zeroSize),
+            exec::GuestMemoryAccess::Read);
+
         static uint64_t documentType = detail::win32FoundationStringConstant("DocumentType");
         static uint64_t fontSetChanged = detail::win32FoundationStringConstant("NSFontSetChangedNotification");
         static uint64_t htmlDocumentType = detail::win32FoundationStringConstant("NSHTML");
@@ -554,6 +569,20 @@ ApplicationRuntime::ApplicationRuntime(
             registerCompatibilityDataSymbol(name, reinterpret_cast<uint64_t>(value), sizeof(*value),
                                             exec::GuestMemoryAccess::Read);
         }
+
+        const auto rectFillABI =
+            exec::darwinBridgeABIForSymbol("_NSRectFillUsingOperation");
+        const exec::AArch64TypedHostCallHandler rectFillHandler = [](auto&) {
+            // AppKit permits startup/layout drawing probes when no graphics
+            // context is current. The iPadOS shim follows the same rule.
+            // Win32 has no CoreGraphics-backed NSGraphicsContext yet, so there
+            // is intentionally nothing to paint here.
+            return core::Status::ok();
+        };
+        registerCompatibilityHostCall(
+            "NSRectFillUsingOperation", rectFillABI, rectFillHandler);
+        registerCompatibilityHostCall(
+            "_NSRectFillUsingOperation", rectFillABI, rectFillHandler);
     }
     void* constantStringClass = nullptr;
     const auto constantStringStatus = objc::ensureWindowsHostClass(
@@ -1094,6 +1123,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             appendReadWriteHostRegion(reinterpret_cast<void*>(coreFoundationData.arenaAddress),
                                       coreFoundationData.arenaSize, translatedMemory);
         }
+        const auto coreGraphicsData = detail::win32CoreGraphicsRuntimeData();
+        if (coreGraphicsData.address != 0 && coreGraphicsData.size != 0) {
+            appendReadOnlyHostRegion(reinterpret_cast<const void*>(coreGraphicsData.address),
+                                     coreGraphicsData.size, translatedMemory);
+        }
         const auto openGLData = detail::win32OpenGLProviderData();
         if (openGLData.arenaAddress != 0 && openGLData.arenaSize != 0) {
             appendReadOnlyHostRegion(reinterpret_cast<const void*>(openGLData.arenaAddress),
@@ -1114,6 +1148,24 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             appendReadOnlyHostRegion(
                 reinterpret_cast<const void*>(foundationData.stringArenaAddress),
                 foundationData.stringArenaSize, translatedMemory);
+        }
+        const auto textInputData = detail::win32TextInputSourcesRuntimeData();
+        if (textInputData.address != 0 && textInputData.size != 0) {
+            appendReadOnlyHostRegion(
+                reinterpret_cast<const void*>(textInputData.address),
+                textInputData.size, translatedMemory);
+        }
+        const auto imageIOData = detail::win32ImageIORuntimeData();
+        if (imageIOData.address != 0 && imageIOData.size != 0) {
+            appendReadOnlyHostRegion(
+                reinterpret_cast<const void*>(imageIOData.address),
+                imageIOData.size, translatedMemory);
+        }
+        const auto coreTextData = detail::win32CoreTextRuntimeData();
+        if (coreTextData.address != 0 && coreTextData.size != 0) {
+            appendReadOnlyHostRegion(
+                reinterpret_cast<const void*>(coreTextData.address),
+                coreTextData.size, translatedMemory);
         }
         const auto utiData = detail::win32UniformTypeIdentifiersRuntimeData();
         if (utiData.address != 0 && utiData.size != 0) {
@@ -1153,6 +1205,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             if (data.machTaskSelfAddress != 0 && data.machTaskSelfSize != 0) {
                 appendReadOnlyHostRegion(reinterpret_cast<const void*>(data.machTaskSelfAddress),
                                          data.machTaskSelfSize, translatedMemory);
+            }
+            if (data.dispatchMainQueueAddress != 0 && data.dispatchMainQueueSize != 0) {
+                appendReadOnlyHostRegion(
+                    reinterpret_cast<const void*>(data.dispatchMainQueueAddress),
+                    data.dispatchMainQueueSize, translatedMemory);
             }
             if (data.heapAddress != 0 && data.heapSize != 0) {
                 translatedMemory.push_back({

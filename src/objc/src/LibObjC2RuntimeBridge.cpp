@@ -546,6 +546,48 @@ std::optional<ObjectiveCMethodResolution> resolveWindowsHostMethod(
     return result;
 }
 
+bool getWindowsHostProperty(uint64_t object, uint64_t selector,
+                            ptrdiff_t offset, bool atomic, uint64_t& result) {
+    if (object == 0) { result = 0; return true; }
+    if (offset < 0) return false;
+    runtime::ensureRuntimeInitialized();
+    const auto value = reinterpret_cast<runtime::Object>(object);
+    {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        if (!state.hostObjects.contains(value)) return false;
+        const auto cls = runtime::object_getClass(value);
+        const size_t instanceSize = runtime::class_getInstanceSize(cls);
+        if (static_cast<size_t>(offset) > instanceSize ||
+            sizeof(runtime::Object) > instanceSize - static_cast<size_t>(offset)) return false;
+    }
+    result = reinterpret_cast<uint64_t>(runtime::objc_getProperty(
+        value, reinterpret_cast<runtime::Selector>(selector), offset, atomic));
+    return true;
+}
+
+bool setWindowsHostPropertyAtomicCopy(uint64_t object, uint64_t selector,
+                                      uint64_t propertyValue, ptrdiff_t offset) {
+    if (object == 0 || offset < 0) return object == 0;
+    runtime::ensureRuntimeInitialized();
+    const auto value = reinterpret_cast<runtime::Object>(object);
+    const auto property = reinterpret_cast<runtime::Object>(propertyValue);
+    {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        if (!state.hostObjects.contains(value)) return false;
+        if (property != nullptr && !state.hostObjects.contains(property) &&
+            !state.hostClasses.contains(reinterpret_cast<runtime::Class>(propertyValue))) return false;
+        const auto cls = runtime::object_getClass(value);
+        const size_t instanceSize = runtime::class_getInstanceSize(cls);
+        if (static_cast<size_t>(offset) > instanceSize ||
+            sizeof(runtime::Object) > instanceSize - static_cast<size_t>(offset)) return false;
+    }
+    runtime::objc_setProperty_atomic_copy(
+        value, reinterpret_cast<runtime::Selector>(selector), property, offset);
+    return true;
+}
+
 bool retainWindowsHostObject(uint64_t object, uint64_t& result) {
     if (object == 0) { result = 0; return true; }
     runtime::ensureRuntimeInitialized();

@@ -505,9 +505,21 @@ uint64_t win32CoreFoundationCreateString(std::string_view text, bool immortal) {
     std::lock_guard lock(state().mutex);
     return state().createString(std::string(text), immortal);
 }
+uint64_t win32CoreFoundationCreateArray(std::span<const uint64_t> values) {
+    std::lock_guard lock(state().mutex);
+    return state().createArray(std::vector<uint64_t>(values.begin(), values.end()));
+}
+uint64_t win32CoreFoundationCreateBoolean(bool value) {
+    std::lock_guard lock(state().mutex);
+    return state().createBoolean(value);
+}
 uint64_t win32CoreFoundationCreateURL(std::string_view path, bool immortal) {
     std::lock_guard lock(state().mutex);
     return state().createURL(std::string(path), immortal);
+}
+uint64_t win32CoreFoundationCreateOpaque() {
+    std::lock_guard lock(state().mutex);
+    return state().createOpaque();
 }
 bool win32CoreFoundationStringValue(
     const exec::AArch64GuestServiceCallFrame& frame,

@@ -265,6 +265,27 @@ core::Status bindWin32LibObjCProviderCall(
             return core::Status::ok();
         }, guestAddress);
     }
+    if (symbol == "objc_getProperty") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            uint64_t result = 0;
+            if (!objc::getWindowsHostProperty(
+                    frame.generalPurpose[0], frame.generalPurpose[1],
+                    static_cast<ptrdiff_t>(frame.generalPurpose[2]),
+                    frame.generalPurpose[3] != 0, result))
+                return unsupportedObject("objc_getProperty");
+            frame.generalPurpose[0] = result;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "objc_setProperty_atomic_copy") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            if (!objc::setWindowsHostPropertyAtomicCopy(
+                    frame.generalPurpose[0], frame.generalPurpose[1],
+                    frame.generalPurpose[2], static_cast<ptrdiff_t>(frame.generalPurpose[3])))
+                return unsupportedObject("objc_setProperty_atomic_copy");
+            return core::Status::ok();
+        }, guestAddress);
+    }
 
     if (symbol == "objc_retain" ||
         symbol == "objc_retainAutoreleasedReturnValue") {

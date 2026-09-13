@@ -35,6 +35,9 @@ void objc_release(Object object);
 Object objc_autorelease(Object object);
 Object objc_retainAutorelease(Object object);
 Object objc_autoreleaseReturnValue(Object object);
+Object objc_getProperty(Object object, Selector selector, ptrdiff_t offset, bool atomic);
+void objc_setProperty_atomic_copy(Object object, Selector selector,
+                                  Object value, ptrdiff_t offset);
 void* objc_autoreleasePoolPush(void);
 void objc_autoreleasePoolPop(void* pool);
 void objc_enumerationMutation(Object object);
@@ -43,6 +46,7 @@ int objc_create_block_classes_as_subclasses_of(Class superclass);
 Class object_getClass(Object object);
 Class class_getSuperclass(Class cls);
 Class class_setSuperclass(Class cls, Class superclass);
+size_t class_getInstanceSize(Class cls);
 const char* class_getName(Class cls);
 int class_addMethod(Class cls, Selector name, Imp imp, const char* types);
 Imp class_replaceMethod(Class cls, Selector name, Imp imp, const char* types);

@@ -20,8 +20,15 @@
 #include "Win32SecurityProvider.h"
 #include "Win32CGLProvider.h"
 #include "Win32OpenGLProvider.h"
+#include "Win32TextInputSourcesProvider.h"
+#include "Win32ImageIOProvider.h"
+#include "Win32CoreTextProvider.h"
+#include "Win32QuartzCoreProvider.h"
+#include "Win32MetalProvider.h"
 #include "Win32UniformTypeIdentifiersProvider.h"
 #include "Win32IOKitProvider.h"
+#include "Win32PrintCoreProvider.h"
+#include "Win32CUPSProvider.h"
 #include "Win32LibObjCProvider.h"
 #include "Win32LibSystemProvider.h"
 #endif
@@ -274,6 +281,72 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                         }
                         if (handled) return providerAddress;
                     }
+                    if ((dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32TextInputSourcesInstallName(dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = context.translatedBridge != nullptr
+                            ? detail::bindWin32TextInputSourcesProviderSymbol(
+                                  imported.name, *context.translatedBridge,
+                                  providerAddress, handled)
+                            : detail::resolveWin32TextInputSourcesProviderSymbol(
+                                  imported.name, providerAddress, handled);
+                        if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
+                        if (handled) return providerAddress;
+                    }
+                    if ((dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32ImageIOInstallName(dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = context.translatedBridge != nullptr
+                            ? detail::bindWin32ImageIOProviderSymbol(
+                                  imported.name, *context.translatedBridge,
+                                  providerAddress, handled)
+                            : detail::resolveWin32ImageIOProviderSymbol(
+                                  imported.name, providerAddress, handled);
+                        if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
+                        if (handled) return providerAddress;
+                    }
+                    if ((dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32CoreTextInstallName(dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = context.translatedBridge != nullptr
+                            ? detail::bindWin32CoreTextProviderSymbol(
+                                  imported.name, *context.translatedBridge,
+                                  providerAddress, handled)
+                            : detail::resolveWin32CoreTextProviderSymbol(
+                                  imported.name, providerAddress, handled);
+                        if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
+                        if (handled) return providerAddress;
+                    }
+                    if ((dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32QuartzCoreInstallName(dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = detail::resolveWin32QuartzCoreProviderSymbol(
+                            imported.name, providerAddress, handled);
+                        if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
+                        if (handled) return providerAddress;
+                    }
+                    if ((dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32MetalInstallName(dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = context.translatedBridge != nullptr
+                            ? detail::bindWin32MetalProviderSymbol(
+                                  imported.name, *context.translatedBridge,
+                                  providerAddress, handled)
+                            : detail::resolveWin32MetalProviderSymbol(
+                                  imported.name, providerAddress, handled);
+                        if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
+                        if (handled) return providerAddress;
+                    }
                     if (context.translatedBridge != nullptr &&
                         (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
                          dependency.disposition == DependencyDisposition::HostForward) &&
@@ -329,6 +402,28 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                         uint64_t providerAddress = 0;
                         bool handled = false;
                         const auto providerStatus = detail::bindWin32IOKitProviderSymbol(
+                            imported.name, *context.translatedBridge, providerAddress, handled);
+                        if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
+                        if (handled) return providerAddress;
+                    }
+                    if (context.translatedBridge != nullptr &&
+                        (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32PrintCoreInstallName(dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = detail::bindWin32PrintCoreProviderSymbol(
+                            imported.name, *context.translatedBridge, providerAddress, handled);
+                        if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
+                        if (handled) return providerAddress;
+                    }
+                    if (context.translatedBridge != nullptr &&
+                        (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32CUPSInstallName(dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = detail::bindWin32CUPSProviderSymbol(
                             imported.name, *context.translatedBridge, providerAddress, handled);
                         if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
                         if (handled) return providerAddress;

@@ -34,6 +34,7 @@ enum class HostClassKind : uint8_t {
     Button,
     Event,
     Alert,
+    Workspace,
     OpenGLPixelFormat,
     OpenGLContext,
     Generic,
@@ -61,10 +62,12 @@ struct Win32AppKitState {
     void* buttonClass = nullptr;
     void* eventClass = nullptr;
     void* alertClass = nullptr;
+    void* workspaceClass = nullptr;
     void* openGLPixelFormatClass = nullptr;
     void* openGLContextClass = nullptr;
     std::unordered_map<std::string, void*> genericClasses;
     uint64_t applicationObject = 0;
+    uint64_t workspaceObject = 0;
     int64_t nextWindowNumber = 1;
     std::mutex mutex;
     std::unordered_map<uint64_t, std::unique_ptr<HostObject>> objects;
@@ -103,6 +106,9 @@ std::optional<HostClassKind> classKindForToken(uint64_t token) {
     }
     if (matches(value.alertClass)) {
         return HostClassKind::Alert;
+    }
+    if (matches(value.workspaceClass)) {
+        return HostClassKind::Workspace;
     }
     if (matches(value.openGLPixelFormatClass)) {
         return HostClassKind::OpenGLPixelFormat;
@@ -260,13 +266,16 @@ core::Status initializeWin32AppKitRuntime(
     if (!status) return status;
     status = ensureClass("NSAlert", "NSObject", value.alertClass);
     if (!status) return status;
+    status = ensureClass("NSWorkspace", "NSObject", value.workspaceClass);
+    if (!status) return status;
     status = ensureClass("NSOpenGLPixelFormat", "NSObject", value.openGLPixelFormatClass);
     if (!status) return status;
     status = ensureClass("NSOpenGLContext", "NSObject", value.openGLContextClass);
     if (!status) return status;
     for (const char* className : {"NSBitmapImageRep", "NSColor", "NSColorSpace",
                                   "NSFontManager", "NSGraphicsContext", "NSImage",
-                                  "NSImageSymbolConfiguration"}) {
+                                  "NSImageSymbolConfiguration", "NSPageLayout",
+                                  "NSPrintInfo", "NSPrintPanel"}) {
         void* genericClass = nullptr;
         status = ensureClass(className, "NSObject", genericClass);
         if (!status) return status;
@@ -276,6 +285,10 @@ core::Status initializeWin32AppKitRuntime(
     void* application = objc::createWindowsHostObject(value.applicationClass);
     value.applicationObject = reinterpret_cast<uint64_t>(application);
     status = registerObject(value.applicationObject, HostClassKind::Application);
+    if (!status) return status;
+    void* workspace = objc::createWindowsHostObject(value.workspaceClass);
+    value.workspaceObject = reinterpret_cast<uint64_t>(workspace);
+    status = registerObject(value.workspaceObject, HostClassKind::Workspace);
     if (!status) return status;
     symbols.emplace("_OBJC_CLASS_$_NSApplication",
                     reinterpret_cast<uint64_t>(value.applicationClass));
@@ -291,6 +304,8 @@ core::Status initializeWin32AppKitRuntime(
                     reinterpret_cast<uint64_t>(value.eventClass));
     symbols.emplace("_OBJC_CLASS_$_NSAlert",
                     reinterpret_cast<uint64_t>(value.alertClass));
+    symbols.emplace("_OBJC_CLASS_$_NSWorkspace",
+                    reinterpret_cast<uint64_t>(value.workspaceClass));
     symbols.emplace("_OBJC_CLASS_$_NSOpenGLPixelFormat",
                     reinterpret_cast<uint64_t>(value.openGLPixelFormatClass));
     symbols.emplace("_OBJC_CLASS_$_NSOpenGLContext",
@@ -322,6 +337,10 @@ bool allocateWin32AppKitObject(uint64_t classToken, uint64_t& objectToken) {
         objectToken = value.applicationObject;
         return objectToken != 0;
     }
+    if (*kind == HostClassKind::Workspace) {
+        objectToken = value.workspaceObject;
+        return objectToken != 0;
+    }
     void* object = objc::createWindowsHostObject(
         reinterpret_cast<void*>(classToken));
     objectToken = reinterpret_cast<uint64_t>(object);
@@ -339,6 +358,11 @@ core::Status dispatchWin32AppKitMessage(
     if (const auto kind = classKindForToken(receiver); kind.has_value()) {
         if (*kind == HostClassKind::Application && selector == "sharedApplication") {
             frame.generalPurpose[0] = state().applicationObject;
+            handled = true;
+            return core::Status::ok();
+        }
+        if (*kind == HostClassKind::Workspace && selector == "sharedWorkspace") {
+            frame.generalPurpose[0] = state().workspaceObject;
             handled = true;
             return core::Status::ok();
         }
@@ -559,6 +583,36 @@ core::Status dispatchWin32AppKitMessage(
         if (selector == "setFullScreen") return core::Status::ok();
         if (selector == "isCurrentContext") {
             frame.generalPurpose[0] = currentOpenGLContext == receiver;
+            return core::Status::ok();
+        }
+        handled = false;
+        return core::Status::ok();
+    }
+    if (object->kind == HostClassKind::Workspace) {
+        if (selector == "openURL:" || selector == "openFile:" ||
+            selector == "openFile:withApplication:" ||
+            selector == "selectFile:inFileViewerRootedAtPath:" ||
+            selector == "isFilePackageAtPath:") {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        if (selector == "iconForFile:" || selector == "iconForContentType:") {
+            const auto found = state().genericClasses.find("NSImage");
+            if (found == state().genericClasses.end()) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            void* image = objc::createWindowsHostObject(found->second);
+            const uint64_t token = reinterpret_cast<uint64_t>(image);
+            auto status = registerObject(token, HostClassKind::Generic);
+            if (!status) return status;
+            frame.generalPurpose[0] = token;
+            return core::Status::ok();
+        }
+        if (selector == "fileLabels" || selector == "fileLabelColors" ||
+            selector == "notificationCenter" || selector == "runningApplications" ||
+            selector == "frontmostApplication" || selector == "menuBarOwningApplication") {
+            frame.generalPurpose[0] = 0;
             return core::Status::ok();
         }
         handled = false;

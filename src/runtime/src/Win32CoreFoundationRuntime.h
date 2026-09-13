@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -28,7 +29,10 @@ core::Status win32CoreFoundationSetApplicationContext(
     std::string_view bundlePath, std::string_view executablePath,
     std::string_view bundleIdentifier);
 uint64_t win32CoreFoundationCreateString(std::string_view text, bool immortal = true);
+uint64_t win32CoreFoundationCreateArray(std::span<const uint64_t> values);
+uint64_t win32CoreFoundationCreateBoolean(bool value);
 uint64_t win32CoreFoundationCreateURL(std::string_view path, bool immortal = true);
+uint64_t win32CoreFoundationCreateOpaque();
 bool win32CoreFoundationStringValue(
     const exec::AArch64GuestServiceCallFrame& frame,
     uint64_t address, std::string& out);

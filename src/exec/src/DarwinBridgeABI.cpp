@@ -68,10 +68,48 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
     if (symbol == "NSTemporaryDirectory") return cABI(Value::GPR, {});
+    if (symbol == "NSRectFillUsingOperation") {
+        // NSRect is a homogeneous aggregate of four CGFloat/double values on arm64
+        // and is therefore carried in v0-v3; the compositing operation uses x0.
+        return cABI(Value::Void, {Value::Aggregate, Value::GPR});
+    }
+
+    if (symbolIsAny(symbol, {"TISCopyCurrentKeyboardInputSource",
+                             "TISCopyInputMethodKeyboardLayoutOverride"})) {
+        return cABI(Value::GPR, {});
+    }
+    if (symbol == "TISGetInputSourceProperty") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "KBGetLayoutType") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "LMGetKbdType") return cABI(Value::GPR, {});
+    if (symbol == "UCKeyTranslate") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR,
+                     Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+
+    if (symbol == "CGImageDestinationCreateWithData") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "CGImageDestinationAddImage") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "CGImageDestinationFinalize") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "CGImageSourceCreateWithData") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "CGImageSourceCreateImageAtIndex") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
 
     if (symbol == "CFAbsoluteTimeGetCurrent") {
         return cABI(Value::FPR64, {});
     }
+
+    if (symbol == "MTLCreateSystemDefaultDevice") return cABI(Value::GPR, {});
 
     if (symbol == "CGMainDisplayID") return cABI(Value::GPR, {});
     if (symbol == "CGDisplayPixelsWide" || symbol == "CGDisplayPixelsHigh")
@@ -280,6 +318,9 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
                              "dispatch_group_wait"})) {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
+    if (symbol == "dispatch_get_main_queue") {
+        return cABI(Value::GPR, {});
+    }
     if (symbol == "dispatch_queue_create") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
@@ -321,6 +362,12 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::Void, {Value::GPR});
     }
 
+    if (symbol == "objc_getProperty") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "objc_setProperty_atomic_copy") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
     if (symbolIsAny(symbol, {"objc_retain", "objc_autorelease", "objc_retainBlock",
                              "objc_retainAutorelease", "objc_autoreleaseReturnValue",
                              "objc_retainAutoreleaseReturnValue",

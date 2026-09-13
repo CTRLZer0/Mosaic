@@ -144,6 +144,10 @@ struct Win32LibSystemProviderState {
     DarwinTimezoneData timezoneData;
     int32_t mbCurMax = 4;
     uint32_t machTaskSelf = 0x0103U;
+    // Stable opaque identity shared by __dispatch_main_q and
+    // dispatch_get_main_queue(). Guest code treats dispatch_queue_t as opaque.
+    alignas(16) std::array<uint64_t, 8> dispatchMainQueue{
+        0x4d4f534149435f51ULL, 1ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL};
     std::array<char, kReturnArenaSize> returnArena{};
     size_t returnOffset = 0;
     std::array<char, kLoaderErrorSize> loaderError{};
@@ -606,6 +610,9 @@ Win32LibSystemProviderData win32LibSystemProviderData(
     data.mbCurMaxSize = sizeof(state->mbCurMax);
     data.machTaskSelfAddress = reinterpret_cast<uint64_t>(&state->machTaskSelf);
     data.machTaskSelfSize = sizeof(state->machTaskSelf);
+    data.dispatchMainQueueAddress =
+        reinterpret_cast<uint64_t>(state->dispatchMainQueue.data());
+    data.dispatchMainQueueSize = sizeof(state->dispatchMainQueue);
     return data;
 }
 
@@ -677,6 +684,17 @@ core::Status bindWin32LibSystemProviderSymbol(
     if (symbol == "mach_task_self_") {
         guestAddress = reinterpret_cast<uint64_t>(&state->machTaskSelf);
         return core::Status::ok();
+    }
+    if (symbol == "_dispatch_main_q") {
+        guestAddress = reinterpret_cast<uint64_t>(state->dispatchMainQueue.data());
+        return core::Status::ok();
+    }
+    if (symbol == "dispatch_get_main_queue") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge, [state](auto& frame) {
+            frame.generalPurpose[0] =
+                reinterpret_cast<uint64_t>(state->dispatchMainQueue.data());
+            return core::Status::ok();
+        }, guestAddress);
     }
     if (symbol == "timezone") {
         guestAddress = reinterpret_cast<uint64_t>(&state->timezoneData.timezoneSecondsWest);
