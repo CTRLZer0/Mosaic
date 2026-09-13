@@ -63,3 +63,5 @@ locales/.translation-cache/
 *.log
 /.runtime-darwin
 *.json
+/.commandcode
+/.xcode-win
