@@ -166,6 +166,11 @@ add_executable(mosaic_application_bundle_layout_test application_bundle_layout_t
 target_link_libraries(mosaic_application_bundle_layout_test PRIVATE mosaic::process)
 add_test(NAME application_bundle_layout_contracts COMMAND mosaic_application_bundle_layout_test)
 
+add_executable(mosaic_guest_artifact_test guest_artifact_test.cpp)
+target_link_libraries(mosaic_guest_artifact_test PRIVATE mosaic::process)
+add_test(NAME guest_artifact_contracts COMMAND mosaic_guest_artifact_test)
+set_tests_properties(guest_artifact_contracts PROPERTIES LABELS "process;runtime;unit")
+
 add_executable(mosaic_architecture_test architecture_test.cpp)
 target_link_libraries(mosaic_architecture_test PRIVATE
     mosaic::compatibility mosaic::exec mosaic::runtime)
