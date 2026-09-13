@@ -226,10 +226,7 @@ NS_ASSUME_NONNULL_BEGIN
     BOOL supported = MOSAICArchitectureIsSupported(self.architecture);
     NSString* statusText = MOSAICL(@"library.detail.aot_image_missing");
     UIColor* statusColor = UIColor.systemOrangeColor;
-    if (aotReady) {
-        statusText = MOSAICL(@"library.detail.ready_aot");
-        statusColor = UIColor.systemGreenColor;
-    } else if (!supported) {
+    if (!supported) {
         statusText = [self.architecture isEqualToString:@"x86-64"]
             ? MOSAICL(@"library.detail.intel_requires_apple_silicon")
             : (self.architecture.length == 0
@@ -245,7 +242,7 @@ NS_ASSUME_NONNULL_BEGIN
         statusText = @"Pronta (nativa)";
         statusColor = UIColor.systemGreenColor;
     } else if (launchPrepared) {
-        statusText = @"Pronta (AOT)";
+        statusText = MOSAICL(@"library.detail.ready_aot");
         statusColor = UIColor.systemGreenColor;
     }
     self.statusValueLabel = [self addInfoRowWithTitle:MOSAICL(@"common.status")

@@ -604,28 +604,14 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             return nil;
         }
 
-        NSURL* infoPlistURL = [stagedBundle URLByAppendingPathComponent:@"Contents/Info.plist"];
-        NSDictionary* info = [NSDictionary dictionaryWithContentsOfURL:infoPlistURL];
-        NSString* executableName = info[@"CFBundleExecutable"];
-        if (!info || !executableName) {
-            if (error != nullptr) {
-                *error = [NSError errorWithDomain:@"dev.mosaic.library" code:2 userInfo:@{
-                    NSLocalizedDescriptionKey :
-                        MOSAICL(@"library.core.not_a_valid_macos_bundle_missing_contents_info_p")
-                }];
-            }
-            return nil;
-        }
-        NSString* executableRelative =
-            [@"Contents/MacOS/" stringByAppendingString:executableName];
-        NSString* executableAbsolute =
-            [stagedBundle.path stringByAppendingPathComponent:executableRelative];
-        if (![NSFileManager.defaultManager fileExistsAtPath:executableAbsolute]) {
-            if (error != nullptr) {
-                *error = [NSError errorWithDomain:@"dev.mosaic.library" code:3 userInfo:@{
-                    NSLocalizedDescriptionKey : MOSAICL(@"legacy.library.errors.missing_executable")
-                }];
-            }
+        NSDictionary* info = nil;
+        NSString* executableRelative = nil;
+        MOSAICGuestKind guestKind = MOSAICGuestKindMacOS;
+        if (!MOSAICInspectAppleBundle(stagedBundle,
+                                      &info,
+                                      &executableRelative,
+                                      &guestKind,
+                                      error)) {
             return nil;
         }
 

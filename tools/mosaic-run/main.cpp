@@ -119,7 +119,7 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath,
 #endif
 
 void printUsage(std::ostream& stream) {
-    stream << "Usage: mosaic-run [--host-appkit] [--initialization-trace] "
+    stream << "Usage: mosaic-run [--host-appkit] [--imported-guest] [--initialization-trace] "
               "[--darwin-runtime-root DIR] [--prepare|--execute|--initialization-probe] "
               "[--aot FILE] <application.app> [arguments...]\n"
               "\n"
@@ -141,6 +141,7 @@ int main(int argc, char** argv) {
     bool initializationProbe = false;
     bool hostAppKit = false;
     bool initializationTrace = false;
+    bool importedGuest = false;
     std::string aotImagePath;
     std::string darwinRuntimeRoot;
     int bundleIndex = 1;
@@ -165,6 +166,10 @@ int main(int argc, char** argv) {
         }
         if (option == "--host-appkit" && !hostAppKit) {
             hostAppKit = true;
+            continue;
+        }
+        if (option == "--imported-guest" && !importedGuest) {
+            importedGuest = true;
             continue;
         }
         if (option == "--initialization-trace" && !initializationTrace) {
@@ -249,7 +254,9 @@ int main(int argc, char** argv) {
             arguments.emplace_back(argv[index]);
         }
         status = aotImagePath.empty()
-            ? runtime->executeMain(std::string(bundlePath), arguments, execution)
+            ? (importedGuest
+                ? runtime->executeImportedGuest(std::string(bundlePath), arguments, execution)
+                : runtime->executeMain(std::string(bundlePath), arguments, execution))
             : runtime->executeAOTImage(std::string(bundlePath), aotImagePath,
                                       arguments, execution);
     } else if (prepare) {
@@ -271,7 +278,8 @@ int main(int argc, char** argv) {
               << "Segments:    " << plan.mainImage.segments.size() << '\n'
               << "Guest images:" << ' ' << plan.guestImages.size() << '\n'
               << "Mapped size: " << plan.mappedImageSize << " bytes\n"
-              << "Signature:   " << (plan.codeSignatureValid ? "valid" : "invalid")
+              << "Signature:   " << (plan.codeSignatureValid ? "valid"
+                    : (plan.codeSignatureAccepted ? "unverified (accepted imported guest)" : "invalid"))
               << (plan.adHocSignature ? " (ad-hoc)" : "") << '\n'
               << "CDHash:      " << plan.cdHash << '\n'
               << "Dependencies:\n";

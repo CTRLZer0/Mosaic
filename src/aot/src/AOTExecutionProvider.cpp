@@ -65,7 +65,7 @@ bool AOTExecutionProvider::enableForProcess(mosaic::platform::ProcessId targetPI
     if (!loaded_) {
         return false;
     }
-    return targetPID == 0 || targetPID == getpid();
+    return targetPID == 0 || targetPID == mosaic::platform::currentProcessId();
 }
 
 exec::JITCapabilities AOTExecutionProvider::capabilities() {

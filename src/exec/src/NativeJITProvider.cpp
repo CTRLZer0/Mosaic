@@ -3,8 +3,8 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: native executable-memory capability on macOS, the simulator, and
- *         same-ISA Windows/Linux ARM64 hosts.
+ * Module: native executable-memory capability on macOS, Mac Catalyst, the
+ *         simulator, and same-ISA Windows/Linux ARM64 hosts.
  * Changelog:
  * - 2026-09-08: enable Native JIT on Windows/Linux aarch64 without forking
  *               the provider class.
@@ -24,7 +24,7 @@ namespace mosaic::exec {
 
 bool NativeJITProvider::isAvailable() {
 #if defined(__APPLE__)
-#if TARGET_OS_OSX || TARGET_OS_SIMULATOR
+#if TARGET_OS_OSX || TARGET_OS_SIMULATOR || TARGET_OS_MACCATALYST
     return true;
 #else
     return false;

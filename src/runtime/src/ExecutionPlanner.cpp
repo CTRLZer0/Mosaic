@@ -5,13 +5,17 @@
  *
  * Module: selection policy for the supported execution backend.
  * Changelog:
- * - 2026-09-08: desktop Windows/Linux hosts select Native JIT; iOS/macOS stay
- *               on the AOT-only product policy in the same planner.
+ * - 2026-09-11: macOS joins desktop provider selection; iOS keeps the AOT-only policy.
+ * - 2026-09-08: desktop Windows/Linux hosts select Native JIT.
  * - 2026-08-28: make prepared/file-backed AOT the only product execution path.
  */
 #include <mosaic/runtime/ExecutionPlanner.h>
 
 #include <algorithm>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 namespace mosaic::runtime {
 
@@ -25,7 +29,7 @@ const exec::ProviderSnapshot* find(const std::vector<exec::ProviderSnapshot>& ca
     return found == candidates.end() ? nullptr : &*found;
 }
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) && TARGET_OS_IOS && !TARGET_OS_MACCATALYST
 ExecutionPlan planAOTOnly(compatibility::CompatibilityState compatibilityState,
                           compatibility::ExecutionPreference preference,
                           const std::vector<exec::ProviderSnapshot>& candidates) {
@@ -118,7 +122,7 @@ ExecutionPlan ExecutionPlanner::plan(
     compatibility::CompatibilityState compatibilityState,
     compatibility::ExecutionPreference preference,
     const std::vector<exec::ProviderSnapshot>& candidates) const {
-#if defined(__APPLE__)
+#if defined(__APPLE__) && TARGET_OS_IOS && !TARGET_OS_MACCATALYST
     return planAOTOnly(compatibilityState, preference, candidates);
 #else
     return planNativeDesktop(compatibilityState, preference, candidates);

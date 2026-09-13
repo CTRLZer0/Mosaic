@@ -450,12 +450,12 @@ bool LaunchPlan::isReady() const {
         return dependency.disposition == DependencyDisposition::Unresolved;
     };
     return mainImage.type == loader::ImageType::Executable &&
-           mainImage.entryPointOffset.has_value() && codeSignatureValid &&
+           mainImage.entryPointOffset.has_value() && codeSignatureAccepted &&
            mappedImageSize != 0 && entryPointAddress.has_value() &&
            std::none_of(dependencies.begin(), dependencies.end(), hasUnresolved) &&
            std::all_of(guestImages.begin(), guestImages.end(), [&](const auto& guest) {
                return guest.image.type == loader::ImageType::DynamicLibrary &&
-                      guest.codeSignatureValid && guest.mappedImageSize != 0 &&
+                      guest.codeSignatureAccepted && guest.mappedImageSize != 0 &&
                       std::none_of(guest.dependencies.begin(), guest.dependencies.end(),
                                    hasUnresolved);
            });
@@ -804,6 +804,12 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     return executeMainImpl(bundlePath, arguments, nullptr, true, out);
 }
 
+core::Status ApplicationRuntime::executeImportedGuest(
+    const std::string& bundlePath, const std::vector<std::string>& arguments,
+    ExecutionResult& out) const {
+    return executeMainImpl(bundlePath, arguments, nullptr, true, out, true);
+}
+
 core::Status ApplicationRuntime::probeInitialization(
     const std::string& bundlePath, ExecutionResult& out) const {
     return executeMainImpl(bundlePath, {}, nullptr, false, out);
@@ -832,13 +838,15 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                                                  const std::vector<std::string>& arguments,
                                                  const std::string* aotImagePath,
                                                  bool invokeMain,
-                                                 ExecutionResult& out) const {
+                                                 ExecutionResult& out,
+                                                 bool allowImportedGuestSignatures) const {
     emitInitializationTrace("process-start", "@main");
     LaunchPlan plan;
 #if defined(__APPLE__)
-    const bool allowUnverifiedSignatures = !invokeMain;
+    const bool allowUnverifiedSignatures = !invokeMain || allowImportedGuestSignatures;
 #else
     const bool allowUnverifiedSignatures = true;
+    (void)allowImportedGuestSignatures;
 #endif
     auto status = preflightImpl(bundlePath, plan, allowUnverifiedSignatures);
     if (!status) {
@@ -950,6 +958,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     if (!status) {
         return status;
     }
+    emitInitializationTrace("protect-enter", "@closure");
     for (size_t index = 0; index < prepared.guestImages.size(); ++index) {
         status = guestMemories[index]->installAndProtect(prepared.guestImages[index].image);
         if (!status) {
@@ -964,6 +973,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     if (!status) {
         return status;
     }
+    emitInitializationTrace("protect-complete", "@closure");
     if (executionCapabilities.scriptedRegions) {
         exec::detachScriptedRegions();
     }
@@ -979,6 +989,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     // guest main and worker threads need one runner-scoped virtual namespace.
     xpc::ScopedGuestIPCBridge guestIPC(xpc::defaultGuestIPCBridge());
 
+    emitInitializationTrace("unwind-register-enter", "@closure");
     size_t unwindImageCount = 0;
     for (const auto& guest : prepared.guestImages) {
         bool registered = false;
@@ -994,16 +1005,31 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         return status;
     }
     unwindImageCount += mainUnwindRegistered ? 1 : 0;
+    emitInitializationTrace("unwind-register-complete", "@closure", {}, {}, unwindImageCount);
+    emitInitializationTrace("objc-register-enter", "@closure");
     for (auto& guest : prepared.guestImages) {
+        if (detail::initializationTraceEnabled()) {
+            std::fprintf(stderr, "[MosaicImage] path=%s base=0x%llx size=0x%zx\n",
+                         guest.plan.path.c_str(),
+                         static_cast<unsigned long long>(guest.image.loadAddress()),
+                         guest.image.bytes().size());
+        }
+        emitInitializationTrace("objc-register-image-enter", guest.plan.path);
         status = objc::registerImage(guest.image, guest.objectiveC);
         if (!status) {
             return status;
         }
+        emitInitializationTrace("objc-register-image-complete", guest.plan.path, {}, {},
+                                guest.objectiveC.classesRegistered);
     }
+    emitInitializationTrace("objc-register-image-enter", "@main");
     status = objc::registerImage(prepared.image, prepared.objectiveC);
     if (!status) {
         return status;
     }
+    emitInitializationTrace("objc-register-image-complete", "@main", {}, {},
+                            prepared.objectiveC.classesRegistered);
+    emitInitializationTrace("objc-register-complete", "@closure");
     std::vector<std::string> ownedArguments;
     ownedArguments.reserve(arguments.size() + 1);
     ownedArguments.push_back(prepared.plan.application.executablePath);
@@ -1043,6 +1069,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         mainEnvironmentPointers.push_back(const_cast<char*>(entry));
     }
 
+    emitInitializationTrace("foundation-context-enter", "@main");
 #if defined(_WIN32)
     status = detail::win32CoreFoundationSetApplicationContext(
         prepared.plan.application.bundlePath,
@@ -1061,6 +1088,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     if (!status) {
         return status;
     }
+    emitInitializationTrace("foundation-context-complete", "@main");
     if (!prepared.image.entryPointAddress().has_value()) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "prepared image has no callable entry point");
@@ -1397,6 +1425,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
 #endif
     auto* translatedMemoryPointer = translatedExecutor != nullptr ? &translatedMemory : nullptr;
 
+    emitInitializationTrace("initializers-enter", "@closure");
     for (const auto& guest : prepared.guestImages) {
         size_t guestInitializerCount = 0;
         status = runInitializers(
@@ -1419,6 +1448,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         mainInitializerCount);
     if (!status) return status;
     initializerCount += mainInitializerCount;
+    emitInitializationTrace("initializers-complete", "@closure", {}, {}, initializerCount);
     size_t mainTerminatorCount = 0;
     status = registerTerminators(
         prepared.image, translatedExecutor != nullptr ? &translatedTerminators : nullptr,

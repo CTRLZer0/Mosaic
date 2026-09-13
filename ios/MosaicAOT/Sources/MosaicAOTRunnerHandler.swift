@@ -360,7 +360,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             // the extension also has a private container invisible to the host.
             // Purge it before every accepted generation so cached guest images,
             // files and marker state can never cross application leases.
-            try resetPrivateGenerationRoot(generation: generation)
+            try resetPrivateGenerationState(generation: generation, nativeMobileGuest: appleMobileGuest)
             try prepareOutput(at: outputURL)
             try writeProgress(
                 phase: "staging",
@@ -675,13 +675,12 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 setenv("QT_DEBUG_PLUGINS", "1", 1)
                 setenv("QT_LOGGING_RULES", "qt.qpa.*=true", 1)
 
-                    let openglShimPath = runnerBundleURL
-                        .appendingPathComponent("Frameworks/MC.framework/MC").path
-                    setenv("MOSAIC_OPENGL_SHIM_PATH", openglShimPath, 1)
-                    let runnerFrameworksPath = runnerBundleURL
-                        .appendingPathComponent("Frameworks", isDirectory: true).path
-                    setenv("MOSAIC_RUNNER_FRAMEWORKS_PATH", runnerFrameworksPath, 1)
-                }
+                let openglShimPath = runnerBundleURL
+                    .appendingPathComponent("Frameworks/MC.framework/MC").path
+                setenv("MOSAIC_OPENGL_SHIM_PATH", openglShimPath, 1)
+                let runnerFrameworksPath = runnerBundleURL
+                    .appendingPathComponent("Frameworks", isDirectory: true).path
+                setenv("MOSAIC_RUNNER_FRAMEWORKS_PATH", runnerFrameworksPath, 1)
 
                 let previousWorkingDirectory = FileManager.default.currentDirectoryPath
                 let guestWorkingDirectory = getenv("MOSAIC_GUEST_HOME_NATIVE").map { String(cString: $0) }

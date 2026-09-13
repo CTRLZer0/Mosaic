@@ -202,8 +202,10 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
             return;
         }
 
-        BOOL needsAOT = [plan[@"requiresPreparation"] boolValue] ||
-            ![MOSAICLibraryManager.sharedManager isAOTReady:entry];
+        const BOOL nativeMobileRuntime = [plan[@"nativeMobileRuntime"] boolValue];
+        BOOL needsAOT = !nativeMobileRuntime &&
+            ([plan[@"requiresPreparation"] boolValue] ||
+             ![MOSAICLibraryManager.sharedManager isAOTReady:entry]);
         if (needsAOT) {
             NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
             BOOL automatic = [defaults objectForKey:@"MOSAICAutomaticAOT"]

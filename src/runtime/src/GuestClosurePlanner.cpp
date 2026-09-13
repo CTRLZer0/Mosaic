@@ -217,8 +217,10 @@ core::Status GuestClosurePlanner::inspectGuestImage(
             status.code == core::StatusCode::IntegrityFailure;
         if (!allowUnverifiedSignatures_ || !probeSafeFailure) return status;
         emitInitializationTrace("signature-probe-bypass", path);
+        guest.codeSignatureAccepted = true;
     } else {
         guest.codeSignatureValid = signature.codeSlotsValid;
+        guest.codeSignatureAccepted = signature.codeSlotsValid;
     }
     loader::MappedImage mapping;
     status = loader_.materializeImage(path, 0, mapping, protectedImageMaterializer_);

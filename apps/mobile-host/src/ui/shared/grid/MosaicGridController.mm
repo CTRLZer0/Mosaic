@@ -1274,7 +1274,10 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         return;
     }
 
-    if ([plan[@"requiresPreparation"] boolValue] || ![MOSAICLibraryManager.sharedManager isAOTReady:entry]) {
+    const BOOL nativeMobileRuntime = [plan[@"nativeMobileRuntime"] boolValue];
+    if (!nativeMobileRuntime &&
+        ([plan[@"requiresPreparation"] boolValue] ||
+         ![MOSAICLibraryManager.sharedManager isAOTReady:entry])) {
         NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
         BOOL automaticAOT = [defaults objectForKey:@"MOSAICAutomaticAOT"]
             ? [defaults boolForKey:@"MOSAICAutomaticAOT"] : YES;

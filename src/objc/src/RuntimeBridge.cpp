@@ -314,8 +314,12 @@ core::Status invokeLoadMethods(const std::vector<ClassDescriptor>& classes,
                 continue;
             }
             if (descriptor.loadImplementation != 0) {
+                core::logMessage(core::LogLevel::Info, "objc",
+                                 "invoking guest +load: " + descriptor.name);
                 reinterpret_cast<LoadMethod>(descriptor.loadImplementation)(
                     reinterpret_cast<id>(descriptor.address), loadSelector);
+                core::logMessage(core::LogLevel::Info, "objc",
+                                 "completed guest +load: " + descriptor.name);
                 ++info.loadMethodsInvoked;
             }
             invokedClasses.at(descriptor.address) = true;
@@ -337,8 +341,12 @@ core::Status invokeLoadMethods(const std::vector<ClassDescriptor>& classes,
         if (loadMethod == category.classMethods.end()) {
             continue;
         }
+        core::logMessage(core::LogLevel::Info, "objc",
+                         "invoking guest category +load: " + category.name);
         reinterpret_cast<LoadMethod>(loadMethod->implementation)(
             reinterpret_cast<id>(category.targetClass), loadSelector);
+        core::logMessage(core::LogLevel::Info, "objc",
+                         "completed guest category +load: " + category.name);
         ++info.loadMethodsInvoked;
     }
     return core::Status::ok();

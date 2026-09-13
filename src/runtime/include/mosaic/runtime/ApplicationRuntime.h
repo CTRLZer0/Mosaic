@@ -52,6 +52,7 @@ struct GuestImagePlan {
     std::vector<DependencyPlan> dependencies;
     uint64_t mappedImageSize = 0;
     bool codeSignatureValid = false;
+    bool codeSignatureAccepted = false;
 };
 
 struct LaunchPlan {
@@ -63,6 +64,7 @@ struct LaunchPlan {
     uint64_t mappedImageSize = 0;
     std::optional<uint64_t> entryPointAddress;
     bool codeSignatureValid = false;
+    bool codeSignatureAccepted = false;
     bool adHocSignature = false;
 
     bool isReady() const;
@@ -127,6 +129,11 @@ public:
     core::Status executeMain(const std::string& bundlePath,
                              const std::vector<std::string>& arguments,
                              ExecutionResult& out) const;
+    /// Execute an explicitly user-imported guest while still reporting a
+    /// stale or absent guest CodeDirectory as unverified rather than valid.
+    core::Status executeImportedGuest(const std::string& bundlePath,
+                                      const std::vector<std::string>& arguments,
+                                      ExecutionResult& out) const;
     /// Execute the compatibility-relevant initialization path and stop before
     /// LC_MAIN. Intended for corpus learning without running application logic.
     core::Status probeInitialization(const std::string& bundlePath,
@@ -224,7 +231,8 @@ private:
                                  const std::vector<std::string>& arguments,
                                  const std::string* aotImagePath,
                                  bool invokeMain,
-                                 ExecutionResult& out) const;
+                                 ExecutionResult& out,
+                                 bool allowImportedGuestSignatures = false) const;
     core::Status initializeDynamicGuestState(
         const PreparedApplication& prepared,
         const exec::JITCapabilities& capabilities,

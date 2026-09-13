@@ -7,9 +7,9 @@
 
 #include <memory>
 
-#include <mosaic/legacy32/AOT32ExternalRuntime.h>
-#include <mosaic/legacy32/AOT32MemoryArena.h>
-#include <mosaic/legacy32/Dyld32PlatformImports.h>
+#include <AOT32ExternalRuntime.h>
+#include <AOT32MemoryArena.h>
+#include <Dyld32PlatformImports.h>
 
 std::unique_ptr<mosaic::legacy32::AOT32ExternalRuntime>
 MosaicCreateLegacy32PlatformRuntime(
