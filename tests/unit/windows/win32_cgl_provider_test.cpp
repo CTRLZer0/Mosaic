@@ -1,6 +1,6 @@
 // Mosaic — Win32 CGL provider contracts.
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "Win32CGLProvider.h"
+#include "windows/Win32CGLProvider.h"
 
 #include <array>
 #include <cstdint>

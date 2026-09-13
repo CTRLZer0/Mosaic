@@ -1,6 +1,6 @@
 // Mosaic — Win32 libobjc provider adapter contracts.
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "Win32LibObjCProvider.h"
+#include "windows/Win32LibObjCProvider.h"
 
 #include <array>
 #include <cstdlib>

@@ -17,5 +17,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 endif()
 
 if(WIN32)
+    target_sources(mosaic_appkit PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/platform/windows/windowing/Win32WindowPresenter.cpp")
+    target_include_directories(mosaic_appkit PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(mosaic_appkit PRIVATE mosaic::exec mosaic::objc user32)
 endif()

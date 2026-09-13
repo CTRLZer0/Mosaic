@@ -1,8 +1,8 @@
 // Mosaic — Win32 Carbon Text Input Sources provider contracts.
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "Win32TextInputSourcesProvider.h"
-#include "Win32FoundationProvider.h"
-#include "Win32CoreFoundationRuntime.h"
+#include "windows/Win32TextInputSourcesProvider.h"
+#include "windows/Win32FoundationProvider.h"
+#include "windows/Win32CoreFoundationRuntime.h"
 
 #include <array>
 #include <cstdlib>

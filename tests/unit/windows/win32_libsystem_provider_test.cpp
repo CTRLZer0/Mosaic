@@ -1,6 +1,6 @@
 // Mosaic — Win32 libSystem provider adapter contracts.
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "Win32LibSystemProvider.h"
+#include "windows/Win32LibSystemProvider.h"
 
 #include <bit>
 #include <cmath>

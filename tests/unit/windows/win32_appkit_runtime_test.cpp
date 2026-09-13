@@ -7,7 +7,7 @@
 #include <array>
 #include <cstring>
 
-#include "TestSupport.h"
+#include "../TestSupport.h"
 
 namespace {
 void setVectorDouble(mosaic::exec::AArch64GuestServiceCallFrame& frame,

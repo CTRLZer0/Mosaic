@@ -1,7 +1,7 @@
 // Mosaic — Win32 IOKit provider contracts.
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "Win32IOKitProvider.h"
-#include "Win32CoreFoundationRuntime.h"
+#include "windows/Win32IOKitProvider.h"
+#include "windows/Win32CoreFoundationRuntime.h"
 
 #include <array>
 #include <cstdlib>

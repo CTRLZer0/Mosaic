@@ -22,3 +22,8 @@ if(APPLE)
             COMMAND mosaic_shared_surface_transport_test)
     endif()
 endif()
+if(WIN32)
+    target_sources(mosaic_graphics PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/platform/windows/graphics/Win32GraphicsProviders.cpp"
+        "${PROJECT_SOURCE_DIR}/src/platform/windows/graphics/Win32DesktopOpenGLContext.cpp")
+endif()

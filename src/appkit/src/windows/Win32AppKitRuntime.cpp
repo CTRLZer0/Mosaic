@@ -4,7 +4,7 @@
 
 #if defined(_WIN32)
 
-#include "PlatformWindowPresenter.h"
+#include "../PlatformWindowPresenter.h"
 
 #include <cstring>
 #include <memory>

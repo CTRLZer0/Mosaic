@@ -1,18 +1,18 @@
 # Mosaic host platform boundary
 
-`src/platform` is reserved for host-specific facilities used by the otherwise host-agnostic Mosaic runtime.
+`src/platform` contains host-specific facilities used by the otherwise host-agnostic Mosaic runtime.
 
-Current production host:
+Active hosts:
 
-- `ios/` — iOS/iPadOS integration used by the mobile runtime.
+- `ios/` — iOS/iPadOS integration used by the mobile runtime;
+- `windows/` — Win32 host facilities used by the active desktop runtime.
 
-Reserved future hosts:
+Reserved host areas:
 
 - `common/` — host contracts and genuinely host-neutral adapter helpers;
-- `linux/` — future Linux implementations;
-- `windows/` — future Windows implementations.
+- `linux/` — future Linux implementations.
 
-The desktop directories are intentionally scaffold-only. They are not active build targets and do not claim compatibility.
+Windows is no longer scaffold-only. Host facilities that directly depend on Win32 belong under `src/platform/windows`, while guest-facing Darwin semantics remain owned by their runtime/module and may use local `windows/` implementation directories.
 
 ## Ownership rule
 
@@ -26,13 +26,12 @@ Examples:
 - guest keyboard events belong in the input model; collecting UIKit/Wayland/Win32 events belongs here.
 
 Do not place application-specific fixes in `src/platform`.
-
 ## Invariants
 
 1. Guest-facing code must not include UIKit, Wayland/X11 or Win32 headers directly.
 2. Host adapters must report capabilities honestly and fail explicitly when unsupported.
 3. Adding a new host must not change guest-visible behavior for existing hosts.
 4. Abstractions should be extracted from real Mosaic requirements, not designed speculatively.
-5. iOS remains the reference implementation until the mobile compatibility target is mature.
+5. iOS remains the reference implementation while Windows validates the same host-neutral contracts on desktop.
 
-See `docs/MULTIPLATFORM_HOST_ROADMAP.md` for the dormant Linux/Windows plan and activation criteria.
+See `docs/MULTIPLATFORM_HOST_ROADMAP.md` for the broader multiplatform architecture and remaining host milestones.

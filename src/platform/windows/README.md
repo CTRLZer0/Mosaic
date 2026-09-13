@@ -1,26 +1,22 @@
-# Windows host scaffold
+# Windows host implementation
 
-Status: **dormant**.
+Status: **active**.
 
-Windows is planned only after the Linux host validates that Mosaic's guest runtime can remain truly host-agnostic.
+Windows is an active Mosaic host used to validate the same host-neutral runtime architecture as iOS/iPadOS. This directory owns facilities whose implementation genuinely depends on Win32/NT; it must not become a second home for Darwin guest semantics.
 
-The Windows backend should implement the same host contracts proven by iOS and Linux rather than introducing Win32/NT conditionals throughout guest-facing modules.
+Current host facilities include:
 
-Expected areas of work include:
+- `graphics/` — Win32/WGL/OpenGL backend discovery and native context creation;
+- `windowing/` — HWND-backed presentation used by the AppKit host presenter.
 
-- NT virtual-memory and executable-memory handling;
-- Win32/NT process and thread integration;
-- SEH/exception translation for Darwin-style guest behavior;
-- file-descriptor/handle and path translation;
-- socket and local IPC integration;
-- Win32 window creation and compositor/presentation surfaces;
-- keyboard, pointer, clipboard and display integration;
-- D3D12/Vulkan/OpenGL presentation choices;
-- audio integration such as WASAPI;
-- packaging and application registration.
+Guest-facing Darwin framework semantics remain in their owning modules. For example, Windows implementations of Security/CoreText/ImageIO/libSystem compatibility live in `src/runtime/src/windows/`, while AppKit guest behavior lives in `src/appkit/src/windows/`.
 
-The first Windows milestone should mirror the proven Linux CLI fixtures before any GUI work starts.
+## Boundary rules
 
-Do not add active Windows dependencies or compatibility claims while this directory remains scaffold-only.
+- Win32/NT APIs should be confined to Windows host adapters wherever practical.
+- Guest-visible behavior must be expressed through Mosaic contracts rather than leaking HWND, HANDLE, WGL, SEH or NT details into guest-facing interfaces.
+- Unsupported host capabilities must fail explicitly instead of reporting synthetic success.
+- Windows-specific code must not introduce application-specific FreeCAD/Qt fixes.
+- A new host should be able to reuse the same guest-facing runtime without copying Windows compatibility providers.
 
-See `docs/MULTIPLATFORM_HOST_ROADMAP.md`.
+Future Windows host work includes process/thread integration, exception translation, filesystem backing, IPC, input/clipboard/display, graphics presentation, audio and packaging.

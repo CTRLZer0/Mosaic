@@ -1,7 +1,7 @@
 // Mosaic ? Win32 Security provider contracts.
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "Win32CoreFoundationRuntime.h"
-#include "Win32SecurityProvider.h"
+#include "windows/Win32CoreFoundationRuntime.h"
+#include "windows/Win32SecurityProvider.h"
 
 #include <array>
 #include <cstdint>

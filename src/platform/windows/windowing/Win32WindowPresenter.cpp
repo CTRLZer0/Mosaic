@@ -1,6 +1,6 @@
 // Mosaic — Win32 presentation backend for AppKit compatibility.
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "PlatformWindowPresenter.h"
+#include "../../../appkit/src/PlatformWindowPresenter.h"
 
 #if defined(_WIN32)
 

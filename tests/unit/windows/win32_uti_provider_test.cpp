@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "Win32FoundationRuntime.h"
-#include "Win32UniformTypeIdentifiersProvider.h"
+#include "windows/Win32FoundationRuntime.h"
+#include "windows/Win32UniformTypeIdentifiersProvider.h"
 
 #include <array>
 #include <cstdlib>

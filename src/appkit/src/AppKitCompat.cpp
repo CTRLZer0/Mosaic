@@ -16,7 +16,7 @@
 
 #include "PlatformWindowPresenter.h"
 #if defined(_WIN32)
-#include "Win32AppKitRuntime.h"
+#include "windows/Win32AppKitRuntime.h"
 #endif
 
 #if defined(_WIN32)

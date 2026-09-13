@@ -1,8 +1,8 @@
 // Mosaic — Win32 Foundation provider contracts.
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "Win32FoundationProvider.h"
-#include "Win32CoreFoundationRuntime.h"
-#include "Win32FoundationRuntime.h"
+#include "windows/Win32FoundationProvider.h"
+#include "windows/Win32CoreFoundationRuntime.h"
+#include "windows/Win32FoundationRuntime.h"
 
 #include <array>
 #include <chrono>

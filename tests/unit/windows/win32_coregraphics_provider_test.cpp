@@ -1,6 +1,6 @@
 // Mosaic — Win32 CoreGraphics provider contracts.
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "Win32CoreGraphicsProvider.h"
+#include "windows/Win32CoreGraphicsProvider.h"
 
 #include <cstdlib>
 #include <iostream>

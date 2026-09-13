@@ -342,18 +342,18 @@ add_executable(mosaic_apple_archive_probe apple_archive_probe.cpp)
 target_link_libraries(mosaic_apple_archive_probe PRIVATE mosaic::packaging)
 mosaic_enable_warnings(mosaic_apple_archive_probe)
 
-add_executable(mosaic_windows_path_codec_test windows_path_codec_test.cpp)
+add_executable(mosaic_windows_path_codec_test windows/windows_path_codec_test.cpp)
 target_link_libraries(mosaic_windows_path_codec_test PRIVATE mosaic::vfs)
 mosaic_enable_warnings(mosaic_windows_path_codec_test)
 add_test(NAME windows_path_codec_contracts COMMAND mosaic_windows_path_codec_test)
 
 if(WIN32)
-    add_executable(mosaic_win32_appkit_runtime_test win32_appkit_runtime_test.cpp)
+    add_executable(mosaic_win32_appkit_runtime_test windows/win32_appkit_runtime_test.cpp)
     target_link_libraries(mosaic_win32_appkit_runtime_test PRIVATE mosaic::appkit mosaic::exec mosaic::objc)
     mosaic_enable_warnings(mosaic_win32_appkit_runtime_test)
     add_test(NAME win32_appkit_runtime_contracts COMMAND mosaic_win32_appkit_runtime_test)
 
-    add_executable(mosaic_win32_foundation_provider_test win32_foundation_provider_test.cpp)
+    add_executable(mosaic_win32_foundation_provider_test windows/win32_foundation_provider_test.cpp)
     target_link_libraries(mosaic_win32_foundation_provider_test PRIVATE mosaic::runtime mosaic::objc)
     target_include_directories(mosaic_win32_foundation_provider_test PRIVATE
         "${CMAKE_SOURCE_DIR}/src/runtime/src")
@@ -362,7 +362,7 @@ if(WIN32)
     set_tests_properties(win32_foundation_provider_contracts PROPERTIES
         LABELS "runtime;foundation;compatibility;provider;unit;host")
 
-    add_executable(mosaic_win32_coregraphics_provider_test win32_coregraphics_provider_test.cpp)
+    add_executable(mosaic_win32_coregraphics_provider_test windows/win32_coregraphics_provider_test.cpp)
     target_link_libraries(mosaic_win32_coregraphics_provider_test PRIVATE mosaic::runtime mosaic::exec)
     target_include_directories(mosaic_win32_coregraphics_provider_test PRIVATE
         "${CMAKE_SOURCE_DIR}/src/runtime/src")
@@ -371,7 +371,7 @@ if(WIN32)
     set_tests_properties(win32_coregraphics_provider_contracts PROPERTIES
         LABELS "runtime;coregraphics;compatibility;provider;unit;host")
 
-    add_executable(mosaic_win32_opengl_provider_test win32_opengl_provider_test.cpp)
+    add_executable(mosaic_win32_opengl_provider_test windows/win32_opengl_provider_test.cpp)
     target_link_libraries(mosaic_win32_opengl_provider_test PRIVATE mosaic::runtime mosaic::exec)
     target_include_directories(mosaic_win32_opengl_provider_test PRIVATE
         "${CMAKE_SOURCE_DIR}/src/runtime/src")
@@ -380,7 +380,7 @@ if(WIN32)
     set_tests_properties(win32_opengl_provider_contracts PROPERTIES
         LABELS "runtime;opengl;m8;compatibility;provider;unit;host")
 
-    add_executable(mosaic_win32_cgl_provider_test win32_cgl_provider_test.cpp)
+    add_executable(mosaic_win32_cgl_provider_test windows/win32_cgl_provider_test.cpp)
     target_link_libraries(mosaic_win32_cgl_provider_test PRIVATE mosaic::runtime mosaic::exec)
     target_include_directories(mosaic_win32_cgl_provider_test PRIVATE
         "${CMAKE_SOURCE_DIR}/src/runtime/src")
@@ -389,7 +389,7 @@ if(WIN32)
     set_tests_properties(win32_cgl_provider_contracts PROPERTIES
         LABELS "runtime;opengl;cgl;m8;compatibility;provider;unit;host")
 
-    add_executable(mosaic_win32_coreservices_provider_test win32_coreservices_provider_test.cpp)
+    add_executable(mosaic_win32_coreservices_provider_test windows/win32_coreservices_provider_test.cpp)
     target_link_libraries(mosaic_win32_coreservices_provider_test PRIVATE mosaic::runtime mosaic::exec)
     target_include_directories(mosaic_win32_coreservices_provider_test PRIVATE
         "${CMAKE_SOURCE_DIR}/src/runtime/src")
@@ -398,7 +398,7 @@ if(WIN32)
     set_tests_properties(win32_coreservices_provider_contracts PROPERTIES
         LABELS "runtime;coreservices;compatibility;provider;unit;host")
 
-    add_executable(mosaic_win32_security_provider_test win32_security_provider_test.cpp)
+    add_executable(mosaic_win32_security_provider_test windows/win32_security_provider_test.cpp)
     target_link_libraries(mosaic_win32_security_provider_test PRIVATE mosaic::runtime mosaic::exec)
     target_include_directories(mosaic_win32_security_provider_test PRIVATE
         "${CMAKE_SOURCE_DIR}/src/runtime/src")
@@ -408,7 +408,7 @@ if(WIN32)
         LABELS "runtime;security;compatibility;provider;unit;host")
 
     add_executable(mosaic_win32_text_input_sources_provider_test
-        win32_text_input_sources_provider_test.cpp)
+        windows/win32_text_input_sources_provider_test.cpp)
     target_link_libraries(mosaic_win32_text_input_sources_provider_test PRIVATE
         mosaic::runtime mosaic::exec)
     target_include_directories(mosaic_win32_text_input_sources_provider_test PRIVATE
@@ -419,7 +419,7 @@ if(WIN32)
     set_tests_properties(win32_text_input_sources_provider_contracts PROPERTIES
         LABELS "runtime;carbon;input;compatibility;provider;unit;host")
 
-    add_executable(mosaic_win32_uti_provider_test win32_uti_provider_test.cpp)
+    add_executable(mosaic_win32_uti_provider_test windows/win32_uti_provider_test.cpp)
     target_link_libraries(mosaic_win32_uti_provider_test PRIVATE mosaic::runtime mosaic::exec mosaic::objc)
     target_include_directories(mosaic_win32_uti_provider_test PRIVATE
         "${CMAKE_SOURCE_DIR}/src/runtime/src")
@@ -428,7 +428,7 @@ if(WIN32)
     set_tests_properties(win32_uti_provider_contracts PROPERTIES
         LABELS "runtime;uti;compatibility;provider;unit;host")
 
-    add_executable(mosaic_win32_iokit_provider_test win32_iokit_provider_test.cpp)
+    add_executable(mosaic_win32_iokit_provider_test windows/win32_iokit_provider_test.cpp)
     target_link_libraries(mosaic_win32_iokit_provider_test PRIVATE mosaic::runtime mosaic::exec)
     target_include_directories(mosaic_win32_iokit_provider_test PRIVATE
         "${CMAKE_SOURCE_DIR}/src/runtime/src")
@@ -437,7 +437,7 @@ if(WIN32)
     set_tests_properties(win32_iokit_provider_contracts PROPERTIES
         LABELS "runtime;iokit;compatibility;provider;unit;host")
 
-    add_executable(mosaic_win32_libobjc_provider_test win32_libobjc_provider_test.cpp)
+    add_executable(mosaic_win32_libobjc_provider_test windows/win32_libobjc_provider_test.cpp)
     target_link_libraries(mosaic_win32_libobjc_provider_test PRIVATE
         mosaic::runtime mosaic::appkit mosaic::exec mosaic::objc)
     target_include_directories(mosaic_win32_libobjc_provider_test PRIVATE
@@ -445,7 +445,7 @@ if(WIN32)
     mosaic_enable_warnings(mosaic_win32_libobjc_provider_test)
     add_test(NAME win32_libobjc_provider_contracts COMMAND mosaic_win32_libobjc_provider_test)
 
-    add_executable(mosaic_win32_libsystem_provider_test win32_libsystem_provider_test.cpp)
+    add_executable(mosaic_win32_libsystem_provider_test windows/win32_libsystem_provider_test.cpp)
     target_link_libraries(mosaic_win32_libsystem_provider_test PRIVATE mosaic::runtime mosaic::exec)
     target_include_directories(mosaic_win32_libsystem_provider_test PRIVATE
         "${CMAKE_SOURCE_DIR}/src/runtime/src")

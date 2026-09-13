@@ -1,6 +1,6 @@
 // Mosaic — Win32 M8/OpenGL provider contracts.
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "Win32OpenGLProvider.h"
+#include "windows/Win32OpenGLProvider.h"
 
 #include <array>
 #include <cstdlib>
