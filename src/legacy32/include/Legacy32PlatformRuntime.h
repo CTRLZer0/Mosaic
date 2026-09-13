@@ -53,6 +53,9 @@ private:
                                  ObjC32ProxyKind& kind);
     core::Status resolveSelectorName(uint32_t guestValue, std::string& name);
     core::Status guestStringValue(uint32_t guestValue, std::string& value);
+    core::Status formatGuestVariadic(std::string_view format, Arm32State& state,
+                                     uint32_t firstWord, bool allowObjectiveCObjects,
+                                     std::string& output);
     core::Status invokeNSStringFormat(Arm32State& state);
     core::Status proxyForHost(uintptr_t hostValue, ObjC32ProxyKind kind,
                               uint32_t& guestValue);

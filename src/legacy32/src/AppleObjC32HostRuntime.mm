@@ -5,6 +5,8 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 
+#include "AppleUIKit32Compat.h"
+
 #include <cstring>
 #include <string>
 
@@ -73,13 +75,11 @@ core::Status describeType(const char* type, ObjC32HostType& out) {
 class AppleObjC32HostRuntime final : public ObjC32HostRuntime {
 public:
     uintptr_t resolveClass(std::string_view className) override {
-        const std::string name(className);
-        return reinterpret_cast<uintptr_t>(objc_getClass(name.c_str()));
+        return reinterpret_cast<uintptr_t>(detail::resolveAppleUIKit32CompatClass(className));
     }
 
     uintptr_t resolveMetaClass(std::string_view className) override {
-        const std::string name(className);
-        return reinterpret_cast<uintptr_t>(objc_getMetaClass(name.c_str()));
+        return reinterpret_cast<uintptr_t>(detail::resolveAppleUIKit32CompatMetaClass(className));
     }
 
     uintptr_t resolveSelector(std::string_view selectorName) override {

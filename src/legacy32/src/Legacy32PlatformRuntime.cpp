@@ -5,6 +5,8 @@
 #include <ObjC32MetadataScanner.h>
 #include <ObjCTypeEncoding.h>
 
+#include <mosaic/core/Log.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -413,7 +415,7 @@ core::Status Legacy32PlatformRuntime::invoke(uint32_t guestAddress, Arm32State& 
     } else if (symbol == "NSStringFromClass" || symbol == "NSClassFromString" ||
                symbol == "NSStringFromSelector" || symbol == "NSSelectorFromString" ||
                symbol == "NSSetUncaughtExceptionHandler" ||
-               symbol == "NSTemporaryDirectory") {
+               symbol == "NSTemporaryDirectory" || symbol == "NSLog") {
         status = invokeFoundation(symbol, state);
     } else if (symbol == "UIApplicationMain") {
         status = invokeUIKit(symbol, state);
@@ -537,86 +539,204 @@ core::Status Legacy32PlatformRuntime::guestStringValue(uint32_t guestValue,
     return core::Status::ok();
 }
 
+core::Status Legacy32PlatformRuntime::formatGuestVariadic(
+    std::string_view format, Arm32State& state, uint32_t firstWord,
+    bool allowObjectiveCObjects, std::string& output) {
+    uint32_t word = firstWord;
+    auto readWord = [&](uint32_t index, uint32_t& out) -> core::Status {
+        if (index < 4) {
+            out = state.registerValue(index);
+            return core::Status::ok();
+        }
+        return readGuestU32(memory_, state.sp + (index - 4U) * 4U, out);
+    };
+    auto next32 = [&](uint32_t& out) -> core::Status {
+        auto status = readWord(word, out);
+        ++word;
+        return status;
+    };
+    auto next64 = [&](uint64_t& out) -> core::Status {
+        if ((word & 1U) != 0U) ++word;
+        uint32_t low = 0, high = 0;
+        auto status = readWord(word, low);
+        if (!status) return status;
+        status = readWord(word + 1U, high);
+        if (!status) return status;
+        word += 2U;
+        out = static_cast<uint64_t>(low) | (static_cast<uint64_t>(high) << 32U);
+        return core::Status::ok();
+    };
+
+    output.clear();
+    output.reserve(format.size() + 64U);
+    for (size_t index = 0; index < format.size();) {
+        if (format[index] != '%') {
+            output.push_back(format[index++]);
+            continue;
+        }
+        ++index;
+        if (index < format.size() && format[index] == '%') {
+            output.push_back('%');
+            ++index;
+            continue;
+        }
+
+        std::string flags;
+        while (index < format.size() &&
+               std::string_view("-+ #0").find(format[index]) != std::string_view::npos) {
+            flags.push_back(format[index++]);
+        }
+        std::string width;
+        if (index < format.size() && format[index] == '*') {
+            uint32_t raw = 0;
+            auto status = next32(raw);
+            if (!status) return status;
+            width = std::to_string(static_cast<int32_t>(raw));
+            ++index;
+        } else {
+            while (index < format.size() && std::isdigit(static_cast<unsigned char>(format[index])))
+                width.push_back(format[index++]);
+        }
+        std::string precision;
+        if (index < format.size() && format[index] == '.') {
+            precision.push_back(format[index++]);
+            if (index < format.size() && format[index] == '*') {
+                uint32_t raw = 0;
+                auto status = next32(raw);
+                if (!status) return status;
+                precision += std::to_string(static_cast<int32_t>(raw));
+                ++index;
+            } else {
+                while (index < format.size() && std::isdigit(static_cast<unsigned char>(format[index])))
+                    precision.push_back(format[index++]);
+            }
+        }
+        std::string length;
+        if (index < format.size() &&
+            (format[index] == 'h' || format[index] == 'l' || format[index] == 'z' ||
+             format[index] == 't' || format[index] == 'j')) {
+            length.push_back(format[index++]);
+            if (index < format.size() &&
+                ((length[0] == 'h' && format[index] == 'h') ||
+                 (length[0] == 'l' && format[index] == 'l'))) {
+                length.push_back(format[index++]);
+            }
+        }
+        if (index >= format.size()) return invalid("Legacy32 format ends inside conversion");
+        const char conversion = format[index++];
+
+        if (conversion == '@') {
+            if (!allowObjectiveCObjects)
+                return unsupported("Legacy32 C printf-style format does not support %@");
+            uint32_t object = 0;
+            auto status = next32(object);
+            if (!status) return status;
+            std::string text;
+            status = guestStringValue(object, text);
+            if (!status) return status;
+            output += text;
+            continue;
+        }
+        if (conversion == 's') {
+            uint32_t pointer = 0;
+            auto status = next32(pointer);
+            if (!status) return status;
+            if (pointer == 0) {
+                output += "(null)";
+                continue;
+            }
+            std::string text;
+            status = memory_.readCString(pointer, kMaximumCString, text);
+            if (!status) return status;
+            output += text;
+            continue;
+        }
+        if (conversion == 'm') {
+            output += "errno";
+            continue;
+        }
+
+        char buffer[256]{};
+        std::string hostFormat = "%" + flags + width + precision;
+        int written = 0;
+        if (std::string_view("di").find(conversion) != std::string_view::npos) {
+            if (length == "ll" || length == "j") {
+                uint64_t raw = 0;
+                auto status = next64(raw);
+                if (!status) return status;
+                hostFormat += "lld";
+                written = std::snprintf(buffer, sizeof(buffer), hostFormat.c_str(),
+                                        static_cast<long long>(raw));
+            } else {
+                uint32_t raw = 0;
+                auto status = next32(raw);
+                if (!status) return status;
+                hostFormat += "lld";
+                written = std::snprintf(buffer, sizeof(buffer), hostFormat.c_str(),
+                                        static_cast<long long>(static_cast<int32_t>(raw)));
+            }
+        } else if (std::string_view("uoxX").find(conversion) != std::string_view::npos) {
+            if (length == "ll" || length == "j") {
+                uint64_t raw = 0;
+                auto status = next64(raw);
+                if (!status) return status;
+                hostFormat += "ll";
+                hostFormat.push_back(conversion);
+                written = std::snprintf(buffer, sizeof(buffer), hostFormat.c_str(),
+                                        static_cast<unsigned long long>(raw));
+            } else {
+                uint32_t raw = 0;
+                auto status = next32(raw);
+                if (!status) return status;
+                hostFormat += "ll";
+                hostFormat.push_back(conversion);
+                written = std::snprintf(buffer, sizeof(buffer), hostFormat.c_str(),
+                                        static_cast<unsigned long long>(raw));
+            }
+        } else if (std::string_view("fFeEgGaA").find(conversion) != std::string_view::npos) {
+            uint64_t raw = 0;
+            auto status = next64(raw);
+            if (!status) return status;
+            double value = 0;
+            std::memcpy(&value, &raw, sizeof(value));
+            hostFormat.push_back(conversion);
+            written = std::snprintf(buffer, sizeof(buffer), hostFormat.c_str(), value);
+        } else if (conversion == 'c') {
+            uint32_t raw = 0;
+            auto status = next32(raw);
+            if (!status) return status;
+            hostFormat.push_back('c');
+            written = std::snprintf(buffer, sizeof(buffer), hostFormat.c_str(), static_cast<int>(raw));
+        } else if (conversion == 'p') {
+            uint32_t raw = 0;
+            auto status = next32(raw);
+            if (!status) return status;
+            char pointerBuffer[32]{};
+            std::snprintf(pointerBuffer, sizeof(pointerBuffer), "0x%08x", raw);
+            output += pointerBuffer;
+            continue;
+        } else {
+            return unsupported(std::string("Legacy32 format conversion is unsupported: ") + conversion);
+        }
+        if (written < 0) return invalid("Legacy32 format conversion failed");
+        if (static_cast<size_t>(written) >= sizeof(buffer))
+            return invalid("Legacy32 formatted field exceeds safety limit");
+        output.append(buffer, static_cast<size_t>(written));
+    }
+    return core::Status::ok();
+}
+
 core::Status Legacy32PlatformRuntime::invokeNSStringFormat(Arm32State& state) {
     std::string format;
     auto status = guestStringValue(state.r[2], format);
     if (!status) return status;
-
-    // AAPCS32 argument word cursor. self/_cmd/format consume r0-r2, so the
-    // first variadic word is r3 and subsequent words spill to the guest stack.
-    uint32_t word = 3;
-    auto readWord = [&](uint32_t index, uint32_t& out) -> core::Status {
-        if (index < 4) { out = state.registerValue(index); return core::Status::ok(); }
-        return readGuestU32(memory_, state.sp + (index - 4U) * 4U, out);
-    };
-    auto next32 = [&](uint32_t& out) -> core::Status { auto st=readWord(word,out); ++word; return st; };
-    auto next64 = [&](uint64_t& out) -> core::Status {
-        if ((word & 1U) != 0U) ++word;
-        uint32_t lo=0,hi=0; auto st=readWord(word,lo); if(!st)return st;
-        st=readWord(word+1U,hi); if(!st)return st; word+=2U;
-        out=static_cast<uint64_t>(lo)|(static_cast<uint64_t>(hi)<<32U); return core::Status::ok();
-    };
-
     std::string output;
-    output.reserve(format.size()+64);
-    for (size_t i=0;i<format.size();) {
-        if (format[i] != '%') { output.push_back(format[i++]); continue; }
-        const size_t begin=i++;
-        if (i<format.size() && format[i]=='%') { output.push_back('%'); ++i; continue; }
-        std::string flags;
-        while(i<format.size() && std::string_view("-+ #0").find(format[i])!=std::string_view::npos)
-            flags.push_back(format[i++]);
-        std::string width;
-        if(i<format.size() && format[i]=='*') {
-            uint32_t w=0; status=next32(w); if(!status)return status; width=std::to_string(static_cast<int32_t>(w)); ++i;
-        } else while(i<format.size() && std::isdigit(static_cast<unsigned char>(format[i]))) width.push_back(format[i++]);
-        std::string precision;
-        if(i<format.size() && format[i]=='.') {
-            precision.push_back(format[i++]);
-            if(i<format.size() && format[i]=='*') { uint32_t pr=0;status=next32(pr);if(!status)return status;precision+=std::to_string(static_cast<int32_t>(pr));++i; }
-            else while(i<format.size() && std::isdigit(static_cast<unsigned char>(format[i]))) precision.push_back(format[i++]);
-        }
-        std::string length;
-        if(i<format.size() && (format[i]=='h'||format[i]=='l'||format[i]=='z'||format[i]=='t'||format[i]=='j')) {
-            length.push_back(format[i++]);
-            if(i<format.size() && ((length[0]=='h'&&format[i]=='h')||(length[0]=='l'&&format[i]=='l'))) length.push_back(format[i++]);
-        }
-        if(i>=format.size()) return invalid("Legacy32 NSString format ends inside conversion");
-        const char conv=format[i++];
-        if(conv=='@') {
-            uint32_t obj=0;status=next32(obj);if(!status)return status;
-            std::string text;status=guestStringValue(obj,text);if(!status)return status;output+=text;continue;
-        }
-        if(conv=='s') {
-            uint32_t ptr=0;status=next32(ptr);if(!status)return status;
-            std::string text;status=memory_.readCString(ptr,kMaximumCString,text);if(!status)return status;output+=text;continue;
-        }
-        char buffer[256]{};
-        std::string hostFmt="%"+flags+width+precision;
-        int n=0;
-        if(std::string_view("di").find(conv)!=std::string_view::npos) {
-            if(length=="ll"||length=="j") { uint64_t raw=0;status=next64(raw);if(!status)return status;hostFmt+="lld";n=std::snprintf(buffer,sizeof(buffer),hostFmt.c_str(),static_cast<long long>(raw)); }
-            else { uint32_t raw=0;status=next32(raw);if(!status)return status;hostFmt+="lld";n=std::snprintf(buffer,sizeof(buffer),hostFmt.c_str(),static_cast<long long>(static_cast<int32_t>(raw))); }
-        } else if(std::string_view("uoxX").find(conv)!=std::string_view::npos) {
-            if(length=="ll"||length=="j") { uint64_t raw=0;status=next64(raw);if(!status)return status;hostFmt+="ll";hostFmt.push_back(conv);n=std::snprintf(buffer,sizeof(buffer),hostFmt.c_str(),static_cast<unsigned long long>(raw)); }
-            else { uint32_t raw=0;status=next32(raw);if(!status)return status;hostFmt+="ll";hostFmt.push_back(conv);n=std::snprintf(buffer,sizeof(buffer),hostFmt.c_str(),static_cast<unsigned long long>(raw)); }
-        } else if(std::string_view("fFeEgGaA").find(conv)!=std::string_view::npos) {
-            uint64_t raw=0;status=next64(raw);if(!status)return status;double value=0;std::memcpy(&value,&raw,sizeof(value));hostFmt.push_back(conv);n=std::snprintf(buffer,sizeof(buffer),hostFmt.c_str(),value);
-        } else if(conv=='c') {
-            uint32_t raw=0;status=next32(raw);if(!status)return status;hostFmt.push_back('c');n=std::snprintf(buffer,sizeof(buffer),hostFmt.c_str(),static_cast<int>(raw));
-        } else if(conv=='p') {
-            uint32_t raw=0;status=next32(raw);if(!status)return status;char pbuf[32];std::snprintf(pbuf,sizeof(pbuf),"0x%08x",raw);output+=pbuf;continue;
-        } else {
-            return unsupported(std::string("Legacy32 NSString format conversion is unsupported: ")+conv);
-        }
-        if(n<0) return invalid("Legacy32 NSString format conversion failed");
-        if(static_cast<size_t>(n)>=sizeof(buffer)) return invalid("Legacy32 NSString formatted field exceeds safety limit");
-        output.append(buffer,static_cast<size_t>(n));
-        (void)begin;
-    }
-
-    uintptr_t hostString=0; status=objcRuntime_->createString(output,hostString); if(!status)return status;
-    return proxyForHost(hostString,ObjC32ProxyKind::Object,state.r[0]);
+    status = formatGuestVariadic(format, state, 3U, true, output);
+    if (!status) return status;
+    uintptr_t hostString = 0;
+    status = objcRuntime_->createString(output, hostString);
+    if (!status) return status;
+    return proxyForHost(hostString, ObjC32ProxyKind::Object, state.r[0]);
 }
 
 core::Status Legacy32PlatformRuntime::invokeObjectiveC(std::string_view symbol,
@@ -746,6 +866,17 @@ core::Status Legacy32PlatformRuntime::invokeFoundation(std::string_view symbol,
         auto status = objcRuntime_->createString("/tmp", hostString);
         if (!status) return status;
         return proxyForHost(hostString, ObjC32ProxyKind::Object, state.r[0]);
+    }
+
+    if (symbol == "NSLog") {
+        std::string format;
+        auto status = guestStringValue(state.r[0], format);
+        if (!status) return status;
+        std::string message;
+        status = formatGuestVariadic(format, state, 1U, true, message);
+        if (!status) return status;
+        core::logMessage(core::LogLevel::Info, "legacy32-foundation", message);
+        return core::Status::ok();
     }
 
     if (symbol == "NSStringFromClass") {
@@ -1159,6 +1290,23 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn,
 core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol,
                                                       Arm32State& state) {
     if (stdio_ != nullptr && stdio_->handles(symbol)) return stdio_->invoke(symbol, state);
+    if (symbol == "syslog") {
+        std::string format;
+        auto status = memory_.readCString(state.r[1], kMaximumCString, format);
+        if (!status) return status;
+        std::string message;
+        status = formatGuestVariadic(format, state, 2U, false, message);
+        if (!status) return status;
+        const uint32_t priority = state.r[0] & 7U;
+        const core::LogLevel level = priority <= 3U ? core::LogLevel::Error
+            : priority == 4U ? core::LogLevel::Warning
+            : priority == 7U ? core::LogLevel::Debug
+                             : core::LogLevel::Info;
+        while (!message.empty() && (message.back() == '\n' || message.back() == '\r'))
+            message.pop_back();
+        core::logMessage(level, "legacy32-syslog", message);
+        return core::Status::ok();
+    }
     if (symbol == "Unwind_SjLj_Register") {
         if (state.r[0] == 0) return invalid("Legacy32 SjLj register received a null frame");
         auto status = memory_.validate(state.r[0], sizeof(uint32_t), MemoryAccess::Read);
