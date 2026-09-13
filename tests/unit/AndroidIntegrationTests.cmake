@@ -16,6 +16,7 @@ endfunction()
 foreach(contract IN ITEMS
     apk_package
     manifest
+    binary_xml
     dex
     dex_metadata
     dex_invoke
