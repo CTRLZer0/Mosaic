@@ -16,6 +16,7 @@ NS_ASSUME_NONNULL_BEGIN
 typedef NS_ENUM(NSInteger, MOSAICGuestKind) {
     MOSAICGuestKindMacOS = 0,
     MOSAICGuestKindUIKit = 1,
+    MOSAICGuestKindAndroid = 2,
 };
 
 typedef NS_OPTIONS(NSUInteger, MOSAICMobileDeviceFamily) {
@@ -24,7 +25,7 @@ typedef NS_OPTIONS(NSUInteger, MOSAICMobileDeviceFamily) {
     MOSAICMobileDeviceFamilyIPad = 1u << 1,
 };
 
-/// A single imported Apple application bundle.
+/// A single imported application package, independent of guest operating system.
 @interface MOSAICLibraryEntry : NSObject
 
 @property(nonatomic, copy) NSString* entryID;
@@ -47,6 +48,7 @@ typedef NS_OPTIONS(NSUInteger, MOSAICMobileDeviceFamily) {
 @property(nonatomic, assign) NSInteger orderIndex;
 
 @property(nonatomic, readonly, getter=isNativeMobileApplication) BOOL nativeMobileApplication;
+@property(nonatomic, readonly, getter=isAndroidApplication) BOOL androidApplication;
 @property(nonatomic, readonly) NSString* platformLabel;
 
 - (NSTimeInterval)averageExecutionTime;
@@ -91,8 +93,8 @@ typedef void (^MOSAICLibraryImportProgressHandler)(NSUInteger completedItems,
 - (BOOL)isAOTReady:(MOSAICLibraryEntry*)entry;
 - (MOSAICCompatibilityState)compatibilityStateForEntry:(MOSAICLibraryEntry*)entry;
 
-/// Imports any mix of Apple .app bundles, ZIP/IPA archives and macOS disk
-/// images. Every imported application is normalized into the same library and
+/// Imports Apple bundles/archives, macOS containers and Android APK packages.
+/// Every imported application is normalized into the same library and
 /// lifecycle model; platform-specific execution is selected later by launch.
 - (NSArray<MOSAICLibraryEntry*>*)importBundlesAtURLs:(NSArray<NSURL*>*)urls
                                               errors:(NSArray<NSError*>* _Nullable * _Nullable)errors;

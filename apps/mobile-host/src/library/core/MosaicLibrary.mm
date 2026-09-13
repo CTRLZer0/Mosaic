@@ -25,6 +25,10 @@
 #include <string>
 
 #include <mosaic/process/ApplicationBundle.h>
+#include <mosaic/process/ApplicationContainer.h>
+#if defined(MOSAIC_WITH_ANDROID_RUNTIME)
+#include <mosaic/android/AndroidLaunch.h>
+#endif
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -155,7 +159,12 @@ static MOSAICMobileDeviceFamily MOSAICDeviceFamiliesFromInfo(NSDictionary* info,
     return self.guestKind == MOSAICGuestKindUIKit;
 }
 
+- (BOOL)isAndroidApplication {
+    return self.guestKind == MOSAICGuestKindAndroid;
+}
+
 - (NSString*)platformLabel {
+    if (self.androidApplication) return @"Android";
     if (!self.nativeMobileApplication) return @"macOS";
     BOOL iphone = (self.mobileDeviceFamilies & MOSAICMobileDeviceFamilyIPhone) != 0;
     BOOL ipad = (self.mobileDeviceFamilies & MOSAICMobileDeviceFamilyIPad) != 0;
@@ -171,7 +180,7 @@ static MOSAICMobileDeviceFamily MOSAICDeviceFamiliesFromInfo(NSDictionary* info,
 @implementation MOSAICLibraryEntry (Icons)
 
 - (nullable NSURL*)ICNSURL {
-    if (self.nativeMobileApplication) return nil;
+    if (self.nativeMobileApplication || self.androidApplication) return nil;
     NSURL* resources = [self.bundleURL URLByAppendingPathComponent:@"Contents/Resources"];
     NSArray<NSURL*>* files = [NSFileManager.defaultManager
         contentsOfDirectoryAtURL:resources
@@ -251,6 +260,7 @@ static MOSAICMobileDeviceFamily MOSAICDeviceFamiliesFromInfo(NSDictionary* info,
 - (MOSAICLibraryEntry*)importXIPAtURL:(NSURL*)url
                               progress:(MOSAICXIPProgressHandler _Nullable)progress
                                  error:(NSError**)error;
+- (MOSAICLibraryEntry*)importAndroidPackageAtURL:(NSURL*)url error:(NSError**)error;
 @end
 
 @implementation MOSAICLibraryManager
@@ -399,7 +409,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     // This legacy readiness API is consumed by launch/detail surfaces that
     // historically only knew the macOS AOT path. A native mobile app requires
     // no AOT artifact, so it is already preparation-ready for those callers.
-    if (entry.nativeMobileApplication) return YES;
+    if (entry.nativeMobileApplication || entry.androidApplication) return YES;
     NSString* aotPath = AOTImagePathForBundle([self bundleURLForEntry:entry].path);
     return [NSFileManager.defaultManager fileExistsAtPath:aotPath];
 }
@@ -411,6 +421,17 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
                                                      isDirectory:&isDirectory];
     if (!exists || !isDirectory || entry.executablePath.length == 0) {
         return MOSAICCompatibilityStateUnsupported;
+    }
+    if (entry.androidApplication) {
+        NSURL* apk = [bundleURL URLByAppendingPathComponent:entry.executablePath isDirectory:NO];
+        if (![NSFileManager.defaultManager isReadableFileAtPath:apk.path]) {
+            return MOSAICCompatibilityStateUnsupported;
+        }
+#if defined(MOSAIC_WITH_ANDROID_RUNTIME)
+        return MOSAICCompatibilityStateExperimental;
+#else
+        return MOSAICCompatibilityStateUnsupported;
+#endif
     }
     if (!MOSAICArchitectureIsSupported(MOSAICDetectArchitecture(bundleURL.path))) {
         return MOSAICCompatibilityStateUnsupported;
@@ -526,12 +547,15 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         if (progress) progress(itemIndex, urls.count, 0.0);
         NSError* error = nil;
         NSString* extension = url.pathExtension.lowercaseString;
+        BOOL isAndroidPackage = [extension isEqualToString:@"apk"];
         BOOL isArchive = [extension isEqualToString:@"zip"] || [extension isEqualToString:@"ipa"];
         BOOL isDiskImage = [extension isEqualToString:@"dmg"];
         BOOL isPackage = [extension isEqualToString:@"pkg"];
         BOOL isXIP = [extension isEqualToString:@"xip"];
         MOSAICLibraryEntry* entry = nil;
-        if (isArchive) {
+        if (isAndroidPackage) {
+            entry = [self importAndroidPackageAtURL:url error:&error];
+        } else if (isArchive) {
             entry = [self importArchiveAtURL:url error:&error];
         } else if (isDiskImage) {
             entry = [self importDiskImageAtURL:url
@@ -569,6 +593,107 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     if (imported.count > 0) [self save];
     if (errors != nullptr) *errors = [failures copy];
     return [imported copy];
+}
+
+- (MOSAICLibraryEntry*)importAndroidPackageAtURL:(NSURL*)url error:(NSError**)error {
+#if !defined(MOSAIC_WITH_ANDROID_RUNTIME)
+    if (error != nullptr) {
+        *error = MOSAICLibraryError(10, @"Android runtime support is not enabled in this build.");
+    }
+    return nil;
+#else
+    BOOL scoped = [url startAccessingSecurityScopedResource];
+    NSURL* temporaryRoot = [NSURL fileURLWithPath:
+        [NSTemporaryDirectory() stringByAppendingPathComponent:
+            [@"MosaicAPK-" stringByAppendingString:NSUUID.UUID.UUIDString]]
+        isDirectory:YES];
+    @try {
+        if (![NSFileManager.defaultManager createDirectoryAtURL:temporaryRoot
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:error]) return nil;
+        NSURL* stagedAPK = [temporaryRoot URLByAppendingPathComponent:@"base.apk"];
+        if (!MOSAICMaterializeProviderItem(url, stagedAPK, error)) return nil;
+
+        mosaic::android::AndroidLaunchDescriptor descriptor;
+        const auto status = mosaic::android::buildAndroidLaunchDescriptor(
+            std::filesystem::path(stagedAPK.path.fileSystemRepresentation), descriptor);
+        if (!status) {
+            if (error != nullptr) {
+                *error = MOSAICLibraryError(11,
+                    [NSString stringWithUTF8String:status.message.c_str()] ?: @"Invalid APK package.");
+            }
+            return nil;
+        }
+        if (!mosaic::process::ApplicationContainer::validAppKey(descriptor.packageName)) {
+            if (error != nullptr) *error = MOSAICLibraryError(11, @"Android package name is invalid.");
+            return nil;
+        }
+
+        NSString* packageName = MOSAICStringFromStd(descriptor.packageName);
+        NSURL* applications = self.applicationsDirectory;
+        NSURL* destination = [applications URLByAppendingPathComponent:packageName isDirectory:YES];
+        NSURL* incoming = [applications URLByAppendingPathComponent:
+            [NSString stringWithFormat:@".%@.%@.install", packageName, NSUUID.UUID.UUIDString]
+                                                    isDirectory:YES];
+        if (![NSFileManager.defaultManager createDirectoryAtURL:incoming
+                                      withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+        NSURL* incomingAPK = [incoming URLByAppendingPathComponent:@"base.apk"];
+        if (![NSFileManager.defaultManager copyItemAtURL:stagedAPK toURL:incomingAPK error:error]) {
+            [NSFileManager.defaultManager removeItemAtURL:incoming error:nil];
+            return nil;
+        }
+
+        MOSAICLibraryEntry* existing = nil;
+        for (MOSAICLibraryEntry* candidate in _apps) {
+            if (candidate.androidApplication &&
+                [candidate.bundleIdentifier isEqualToString:packageName]) {
+                existing = candidate;
+                break;
+            }
+        }
+
+        NSURL* backup = nil;
+        if ([NSFileManager.defaultManager fileExistsAtPath:destination.path]) {
+            backup = [applications URLByAppendingPathComponent:
+                [NSString stringWithFormat:@".%@.%@.backup", packageName, NSUUID.UUID.UUIDString]
+                                                   isDirectory:YES];
+            if (![NSFileManager.defaultManager moveItemAtURL:destination toURL:backup error:error]) {
+                [NSFileManager.defaultManager removeItemAtURL:incoming error:nil];
+                return nil;
+            }
+        }
+        if (![NSFileManager.defaultManager moveItemAtURL:incoming toURL:destination error:error]) {
+            if (backup != nil) [NSFileManager.defaultManager moveItemAtURL:backup toURL:destination error:nil];
+            [NSFileManager.defaultManager removeItemAtURL:incoming error:nil];
+            return nil;
+        }
+        if (backup != nil) [NSFileManager.defaultManager removeItemAtURL:backup error:nil];
+
+        MOSAICLibraryEntry* entry = existing ?: [[MOSAICLibraryEntry alloc] init];
+        if (existing == nil) {
+            entry.entryID = NSUUID.UUID.UUIDString;
+            entry.importedAt = [NSDate date];
+            entry.orderIndex = (NSInteger)_apps.count;
+            [_apps addObject:entry];
+        }
+        entry.name = packageName;
+        entry.bundleIdentifier = packageName;
+        entry.version = descriptor.versionName.empty()
+            ? (descriptor.versionCode > 0
+                ? [NSString stringWithFormat:@"%llu", (unsigned long long)descriptor.versionCode] : nil)
+            : MOSAICStringFromStd(descriptor.versionName);
+        entry.executablePath = @"base.apk";
+        entry.relativePath = packageName;
+        entry.bundleURL = destination;
+        entry.guestKind = MOSAICGuestKindAndroid;
+        entry.mobileDeviceFamilies = MOSAICMobileDeviceFamilyNone;
+        return entry;
+    } @finally {
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        [NSFileManager.defaultManager removeItemAtURL:temporaryRoot error:nil];
+    }
+#endif
 }
 
 - (MOSAICLibraryEntry*)importAppBundleAtURL:(NSURL*)url error:(NSError**)error {
