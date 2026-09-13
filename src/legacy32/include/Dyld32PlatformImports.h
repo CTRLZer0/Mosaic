@@ -43,6 +43,7 @@ public:
     static constexpr uint32_t kAddressStart = 0xf1000000U;
     static constexpr uint32_t kAddressEndExclusive = 0xf8000000U;
     static constexpr uint32_t kAddressStride = 4U;
+    static constexpr uint32_t kDataAddressStride = 32U;
 
     static bool isPlatformPath(std::string_view guestPath);
 

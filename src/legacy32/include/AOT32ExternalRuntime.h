@@ -22,6 +22,10 @@ struct AOT32GuestTransfer {
     uint32_t targetAddress = 0;
 };
 
+struct AOT32ProcessExit {
+    int32_t exitCode = 0;
+};
+
 class AOT32ExternalRuntime {
 public:
     virtual ~AOT32ExternalRuntime() = default;
@@ -38,6 +42,13 @@ public:
     // execution backend can resume it according to its own immutable/DBT policy.
     virtual bool consumeGuestTransfer(AOT32GuestTransfer& transfer) {
         transfer = {};
+        return false;
+    }
+
+    // Noreturn platform calls such as exit/_exit terminate the guest process at
+    // the runtime boundary instead of fabricating a return into guest code.
+    virtual bool consumeProcessExit(AOT32ProcessExit& processExit) {
+        processExit = {};
         return false;
     }
 };

@@ -80,6 +80,10 @@ public:
             out = "Widget";
             return mosaic::core::Status::ok();
         }
+        if (!classObject && strings_.contains(receiver)) {
+            out = "NSString";
+            return mosaic::core::Status::ok();
+        }
         return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
                                            "unknown fake receiver");
     }
@@ -110,11 +114,16 @@ public:
             out.returnType = hostType(BridgeValueKind::CString, sizeof(uintptr_t), "*");
             return mosaic::core::Status::ok();
         }
+        if (selector == "isEqualToString:" && !classMethod) {
+            out.returnType = hostType(BridgeValueKind::Bool, 1, "B");
+            out.arguments.push_back(hostType(BridgeValueKind::Object, sizeof(uintptr_t), "@"));
+            return mosaic::core::Status::ok();
+        }
         return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
                                            "unknown fake method");
     }
 
-    mosaic::core::Status invoke(uintptr_t, const ObjC32HostMethod& method,
+    mosaic::core::Status invoke(uintptr_t receiver, const ObjC32HostMethod& method,
                                 std::span<const ObjC32HostArgument> arguments,
                                 ObjC32HostResult& result) override {
         result = {};
@@ -143,6 +152,17 @@ public:
             const uintptr_t pointer = reinterpret_cast<uintptr_t>(kCString);
             result.bytes.resize(sizeof(pointer));
             std::memcpy(result.bytes.data(), &pointer, sizeof(pointer));
+            return mosaic::core::Status::ok();
+        }
+        if (method.selectorName == "isEqualToString:") {
+            assert(arguments.size() == 1 && arguments[0].bytes.size() == sizeof(uintptr_t));
+            uintptr_t other = 0;
+            std::memcpy(&other, arguments[0].bytes.data(), sizeof(other));
+            const auto lhs = strings_.find(receiver);
+            const auto rhs = strings_.find(other);
+            const uint8_t equal = lhs != strings_.end() && rhs != strings_.end() &&
+                                  lhs->second == rhs->second;
+            result.bytes.assign(1, equal);
             return mosaic::core::Status::ok();
         }
         return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
@@ -180,6 +200,9 @@ int main() {
     writeCString(sparse, 0x1100U, "addNumber:");
     writeCString(sparse, 0x1200U, "frame");
     writeCString(sparse, 0x1300U, "nameCString");
+    writeCString(sparse, 0x1400U, "isEqualToString:");
+    writeCString(sparse, 0x1500U, "dark");
+    writeCString(sparse, 0x1510U, "dark");
 
     AOT32MemoryArena arena;
     assert(arena.populate(sparse));
@@ -197,10 +220,20 @@ int main() {
         "/System/Library/Frameworks/Foundation.framework/Foundation", "_NSStringFromSelector");
     const uint32_t selectorFromString = bind(imports,
         "/System/Library/Frameworks/Foundation.framework/Foundation", "_NSSelectorFromString");
+    const uint32_t constantStringClass = bind(imports,
+        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+        "___CFConstantStringClassReference");
     const uint32_t mallocToken = bind(imports, "/usr/lib/libSystem.B.dylib", "_malloc");
     const uint32_t callocToken = bind(imports, "/usr/lib/libSystem.B.dylib", "_calloc");
     const uint32_t reallocToken = bind(imports, "/usr/lib/libSystem.B.dylib", "_realloc");
     const uint32_t freeToken = bind(imports, "/usr/lib/libSystem.B.dylib", "_free");
+
+    const std::array<uint32_t, 4> firstConstant = {constantStringClass, 0U, 0x1500U, 4U};
+    const std::array<uint32_t, 4> secondConstant = {constantStringClass, 0U, 0x1510U, 4U};
+    assert(arena.write(0x1600U, std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(firstConstant.data()), sizeof(firstConstant))));
+    assert(arena.write(0x1620U, std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(secondConstant.data()), sizeof(secondConstant))));
 
     ObjC32ABICatalog catalog;
     assert(catalog.loadText(
@@ -214,6 +247,13 @@ int main() {
     assert(runtime.ownsTarget(msgSend));
 
     Arm32State state;
+    state.r[0] = 0x1600U;
+    state.r[1] = 0x1400U;
+    state.r[2] = 0x1620U;
+    assert(runtime.invoke(msgSend, state));
+    assert(state.r[0] == 1U);
+
+    state = {};
     state.r[0] = widgetClass;
     state.r[1] = 0x1000U;
     assert(runtime.invoke(msgSend, state));

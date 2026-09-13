@@ -281,6 +281,8 @@ void loadState(const Arm32State& state, Dynarmic::A32::Jit& cpu) {
     registers[14] = state.lr;
     registers[15] = state.pc;
     cpu.SetCpsr(state.cpsr);
+    cpu.ExtRegs() = state.ext;
+    cpu.SetFpscr(state.fpscr);
 }
 
 void saveState(const Dynarmic::A32::Jit& cpu, Arm32State& state) {
@@ -290,6 +292,8 @@ void saveState(const Dynarmic::A32::Jit& cpu, Arm32State& state) {
     state.lr = registers[14];
     state.pc = registers[15];
     state.cpsr = cpu.Cpsr();
+    state.ext = cpu.ExtRegs();
+    state.fpscr = cpu.Fpscr();
 }
 
 uint32_t platformTargetForBoundary(const Arm32State& state,
@@ -387,6 +391,13 @@ core::Status DynarmicA32Backend::run(Arm32State& state,
                 }
                 auto status = config.externalRuntime->invoke(target, state);
                 if (!status) return status;
+                AOT32ProcessExit processExit;
+                if (config.externalRuntime->consumeProcessExit(processExit)) {
+                    result.exited = true;
+                    result.exitCode = processExit.exitCode;
+                    result.finalPC = state.pc;
+                    return core::Status::ok();
+                }
                 AOT32GuestTransfer transfer;
                 if (config.externalRuntime->consumeGuestTransfer(transfer)) {
                     if (transfer.targetAddress == 0) {

@@ -26,10 +26,18 @@ std::string_view canonicalSymbol(std::string_view symbol) {
 
 bool isPlatformDataSymbol(std::string_view symbol) {
     symbol = canonicalSymbol(symbol);
-    // Data imports need real guest backing. Keep this as the platform ABI
-    // catalog, not an app allowlist; additional framework constants are added
-    // here as their ABI is modeled.
-    return symbol == "stack_chk_guard";
+    // Data imports need real guest backing. Public Cocoa constants are addresses
+    // of variables, not callable symbols, so code commonly dereferences the
+    // bound address once before using the value.
+    if (symbol == "stack_chk_guard" || symbol == "CGRectZero" ||
+        symbol == "CGSizeZero" || symbol == "UIEdgeInsetsZero" ||
+        symbol == "UIBackgroundTaskInvalid" || symbol == "UITableViewAutomaticDimension" ||
+        symbol == "UIImagePickerControllerOriginalImage" ||
+        symbol == "UITextAttributeFont" || symbol == "UITextAttributeTextColor" ||
+        symbol == "UITextAttributeTextShadowColor" || symbol == "UITextAttributeTextShadowOffset") {
+        return true;
+    }
+    return symbol.ends_with("Notification") || symbol.ends_with("Key");
 }
 
 }  // namespace
@@ -82,12 +90,12 @@ core::Status Dyld32PlatformImportRegistry::resolve(
     uint32_t address = 0;
     if (kind == Dyld32PlatformImportKind::Data) {
         if (nextDataAddress_ >= kDataAddressEndExclusive ||
-            kDataAddressEndExclusive - nextDataAddress_ < kAddressStride) {
+            kDataAddressEndExclusive - nextDataAddress_ < kDataAddressStride) {
             return core::Status::error(core::StatusCode::Unsupported,
                                        "Legacy32 platform data range is exhausted");
         }
         address = nextDataAddress_;
-        nextDataAddress_ += kAddressStride;
+        nextDataAddress_ += kDataAddressStride;
     } else {
         if (nextTokenAddress_ >= kAddressEndExclusive ||
             kAddressEndExclusive - nextTokenAddress_ < kAddressStride) {

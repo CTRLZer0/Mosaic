@@ -57,6 +57,12 @@ endif()
 
 add_test(NAME unit_smoke COMMAND mosaic_smoke_test)
 
+add_executable(mosaic_uikit_presenter_test uikit_presenter_test.cpp)
+target_link_libraries(mosaic_uikit_presenter_test PRIVATE mosaic::appkit)
+target_compile_options(mosaic_uikit_presenter_test PRIVATE -UNDEBUG)
+add_test(NAME uikit_presenter_contracts COMMAND mosaic_uikit_presenter_test)
+set_tests_properties(uikit_presenter_contracts PROPERTIES LABELS "uikit;presentation;unit")
+
 add_executable(mosaic_framework_router_test framework_router_test.cpp)
 target_link_libraries(mosaic_framework_router_test PRIVATE mosaic::routing)
 add_test(NAME framework_router_contracts COMMAND mosaic_framework_router_test)

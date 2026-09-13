@@ -125,6 +125,10 @@ if(MOSAIC_ENABLE_LEGACY32_DBT)
     add_executable(mosaic_legacy32_dynarmic_a32_test legacy32_dynarmic_a32_test.cpp)
     target_link_libraries(mosaic_legacy32_dynarmic_a32_test PRIVATE mosaic::legacy32)
     add_test(NAME legacy32_dynarmic_a32_contracts COMMAND mosaic_legacy32_dynarmic_a32_test)
+
+    add_executable(mosaic_legacy32_application_runner_test legacy32_application_runner_test.cpp)
+    target_link_libraries(mosaic_legacy32_application_runner_test PRIVATE mosaic::legacy32)
+    add_test(NAME legacy32_application_runner_contracts COMMAND mosaic_legacy32_application_runner_test)
 endif()
 
 # These contracts intentionally exercise state-changing operations through
@@ -162,7 +166,9 @@ set(_mosaic_legacy32_contract_targets
     mosaic_legacy32_compiler_forms_test
     mosaic_legacy32_platform_runtime_test)
 if(MOSAIC_ENABLE_LEGACY32_DBT)
-    list(APPEND _mosaic_legacy32_contract_targets mosaic_legacy32_dynarmic_a32_test)
+    list(APPEND _mosaic_legacy32_contract_targets
+        mosaic_legacy32_dynarmic_a32_test
+        mosaic_legacy32_application_runner_test)
 endif()
 foreach(_target IN LISTS _mosaic_legacy32_contract_targets)
     if(MSVC)

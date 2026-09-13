@@ -19,6 +19,11 @@ struct Arm32State {
     uint32_t lr = 0;
     uint32_t pc = 0;
     uint32_t cpsr = 0;
+    // Dynarmic exposes the architectural S0-S63 bank as 64 32-bit words.
+    // Keeping it in the runtime state is required at host-call boundaries for
+    // Apple's ARMv7 VFP calling convention (CGFloat/math arguments and returns).
+    std::array<uint32_t, 64> ext{};
+    uint32_t fpscr = 0;
 
     uint32_t& registerValue(size_t index) {
         if (index < r.size()) return r[index];
@@ -45,6 +50,6 @@ struct Arm32State {
     uint32_t argument(size_t index) const { return index < 4 ? r[index] : 0; }
 };
 
-static_assert(sizeof(Arm32State) == 17 * sizeof(uint32_t));
+static_assert(sizeof(Arm32State) == 82 * sizeof(uint32_t));
 
 }  // namespace mosaic::legacy32

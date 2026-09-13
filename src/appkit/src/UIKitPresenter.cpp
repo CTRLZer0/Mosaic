@@ -1,0 +1,283 @@
+// Mosaic — single backend-neutral UIKit presentation authority.
+// SPDX-License-Identifier: AGPL-3.0-only
+#include <mosaic/appkit/UIKitPresenter.h>
+
+#include "PlatformWindowPresenter.h"
+
+#include <algorithm>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
+namespace mosaic::appkit::detail {
+namespace {
+
+struct UIKitObjectState {
+    MosaicUIKitObjectKind kind = MOSAIC_UIKIT_OBJECT_INVALID;
+    WindowRect frame{};
+    void* hostObject = nullptr;
+    MosaicUIKitHandle superview = 0;
+    bool visible = false;
+};
+
+class UIKitPresenter final {
+public:
+    static UIKitPresenter& shared() {
+        static UIKitPresenter presenter;
+        return presenter;
+    }
+
+    void reset() {
+        std::scoped_lock lock(mutex_);
+        objects_.clear();
+        nextHandle_ = 1;
+        presentedWindowCount_ = 0;
+    }
+
+    MosaicUIKitHandle createWindow(const MosaicUIKitRect& rect) {
+        std::scoped_lock lock(mutex_);
+        void* host = platformWindowPresenter().createWindow(toPlatformRect(rect));
+        return insert(MOSAIC_UIKIT_OBJECT_WINDOW, rect, host);
+    }
+
+    MosaicUIKitHandle createView(const MosaicUIKitRect& rect) {
+        std::scoped_lock lock(mutex_);
+        void* host = platformWindowPresenter().createView(toPlatformRect(rect));
+        return insert(MOSAIC_UIKIT_OBJECT_VIEW, rect, host);
+    }
+
+    MosaicUIKitHandle createLabel(const MosaicUIKitRect& rect, const char* text) {
+        std::scoped_lock lock(mutex_);
+        void* host = platformWindowPresenter().createLabel(nullptr);
+        const MosaicUIKitHandle handle = insert(MOSAIC_UIKIT_OBJECT_LABEL, rect, host);
+        platformWindowPresenter().setViewFrame(host, toPlatformRect(rect));
+        platformWindowPresenter().setLabelTextUTF8(host, safeText(text));
+        return handle;
+    }
+
+    MosaicUIKitHandle windowContentView(MosaicUIKitHandle window) {
+        std::scoped_lock lock(mutex_);
+        auto* state = find(window);
+        if (state == nullptr || state->kind != MOSAIC_UIKIT_OBJECT_WINDOW) return 0;
+        if (state->contentView != 0) return state->contentView;
+        void* host = platformWindowPresenter().windowContentView(state->hostObject);
+        const MosaicUIKitHandle content =
+            insert(MOSAIC_UIKIT_OBJECT_VIEW, fromPlatformRect(state->frame), host);
+        find(window)->contentView = content;
+        return content;
+    }
+
+    void setFrame(MosaicUIKitHandle object, const MosaicUIKitRect& rect) {
+        std::scoped_lock lock(mutex_);
+        auto* state = find(object);
+        if (state == nullptr) return;
+        state->frame = toPlatformRect(rect);
+        if (state->kind == MOSAIC_UIKIT_OBJECT_WINDOW) {
+            platformWindowPresenter().setWindowFrame(state->hostObject, state->frame);
+        } else {
+            platformWindowPresenter().setViewFrame(state->hostObject, state->frame);
+        }
+    }
+
+    MosaicUIKitRect frame(MosaicUIKitHandle object) {
+        std::scoped_lock lock(mutex_);
+        const auto* state = find(object);
+        return state != nullptr ? fromPlatformRect(state->frame) : MosaicUIKitRect{};
+    }
+
+    void addSubview(MosaicUIKitHandle parent, MosaicUIKitHandle child) {
+        std::scoped_lock lock(mutex_);
+        auto* parentState = find(parent);
+        auto* childState = find(child);
+        if (parentState == nullptr || childState == nullptr || parent == child) return;
+        platformWindowPresenter().addSubview(parentState->hostObject, childState->hostObject);
+        childState->superview = parent;
+    }
+
+    void setLabelText(MosaicUIKitHandle label, const char* text) {
+        std::scoped_lock lock(mutex_);
+        auto* state = find(label);
+        if (state == nullptr || state->kind != MOSAIC_UIKIT_OBJECT_LABEL) return;
+        platformWindowPresenter().setLabelTextUTF8(state->hostObject, safeText(text));
+    }
+
+    void setTitle(MosaicUIKitHandle window, const char* title) {
+        std::scoped_lock lock(mutex_);
+        auto* state = find(window);
+        if (state == nullptr || state->kind != MOSAIC_UIKIT_OBJECT_WINDOW) return;
+        platformWindowPresenter().setTitleUTF8(state->hostObject, safeText(title));
+    }
+
+    void present(MosaicUIKitHandle window) {
+        std::scoped_lock lock(mutex_);
+        auto* state = find(window);
+        if (state == nullptr || state->kind != MOSAIC_UIKIT_OBJECT_WINDOW) return;
+        platformWindowPresenter().present(state->hostObject);
+        if (!state->visible) ++presentedWindowCount_;
+        state->visible = true;
+    }
+
+    void hide(MosaicUIKitHandle window) {
+        std::scoped_lock lock(mutex_);
+        auto* state = find(window);
+        if (state == nullptr || state->kind != MOSAIC_UIKIT_OBJECT_WINDOW) return;
+        platformWindowPresenter().hide(state->hostObject);
+        state->visible = false;
+    }
+
+    MosaicUIKitObjectKind kind(MosaicUIKitHandle object) {
+        std::scoped_lock lock(mutex_);
+        const auto* state = find(object);
+        return state != nullptr ? state->kind : MOSAIC_UIKIT_OBJECT_INVALID;
+    }
+
+    MosaicUIKitHandle superview(MosaicUIKitHandle object) {
+        std::scoped_lock lock(mutex_);
+        const auto* state = find(object);
+        return state != nullptr ? state->superview : 0;
+    }
+
+    bool visible(MosaicUIKitHandle object) {
+        std::scoped_lock lock(mutex_);
+        const auto* state = find(object);
+        return state != nullptr && state->visible;
+    }
+
+    size_t objectCount() {
+        std::scoped_lock lock(mutex_);
+        return objects_.size();
+    }
+
+    size_t presentedWindowCount() {
+        std::scoped_lock lock(mutex_);
+        return presentedWindowCount_;
+    }
+
+    void* hostObject(MosaicUIKitHandle object) {
+        std::scoped_lock lock(mutex_);
+        const auto* state = find(object);
+        return state != nullptr ? state->hostObject : nullptr;
+    }
+
+private:
+    struct StoredState : UIKitObjectState {
+        MosaicUIKitHandle contentView = 0;
+    };
+
+    static WindowRect toPlatformRect(const MosaicUIKitRect& rect) {
+        return {rect.x, rect.y, rect.width, rect.height};
+    }
+
+    static MosaicUIKitRect fromPlatformRect(const WindowRect& rect) {
+        return {rect.x, rect.y, rect.width, rect.height};
+    }
+
+    static std::string_view safeText(const char* text) {
+        return text != nullptr ? std::string_view(text) : std::string_view{};
+    }
+
+    MosaicUIKitHandle insert(MosaicUIKitObjectKind kind, const MosaicUIKitRect& rect, void* host) {
+        MosaicUIKitHandle handle = nextHandle_++;
+        if (handle == 0) handle = nextHandle_++;
+        StoredState state;
+        state.kind = kind;
+        state.frame = toPlatformRect(rect);
+        state.hostObject = host;
+        objects_.emplace(handle, state);
+        return handle;
+    }
+
+    StoredState* find(MosaicUIKitHandle handle) {
+        auto it = objects_.find(handle);
+        return it != objects_.end() ? &it->second : nullptr;
+    }
+
+    const StoredState* find(MosaicUIKitHandle handle) const {
+        auto it = objects_.find(handle);
+        return it != objects_.end() ? &it->second : nullptr;
+    }
+
+    std::mutex mutex_;
+    std::unordered_map<MosaicUIKitHandle, StoredState> objects_;
+    MosaicUIKitHandle nextHandle_ = 1;
+    size_t presentedWindowCount_ = 0;
+};
+
+}  // namespace
+}  // namespace mosaic::appkit::detail
+
+extern "C" {
+
+void MosaicUIKitPresenterReset(void) {
+    mosaic::appkit::detail::UIKitPresenter::shared().reset();
+}
+
+MosaicUIKitHandle MosaicUIKitPresenterCreateWindow(MosaicUIKitRect contentRect) {
+    return mosaic::appkit::detail::UIKitPresenter::shared().createWindow(contentRect);
+}
+
+MosaicUIKitHandle MosaicUIKitPresenterCreateView(MosaicUIKitRect frame) {
+    return mosaic::appkit::detail::UIKitPresenter::shared().createView(frame);
+}
+
+MosaicUIKitHandle MosaicUIKitPresenterCreateLabel(MosaicUIKitRect frame, const char* utf8Text) {
+    return mosaic::appkit::detail::UIKitPresenter::shared().createLabel(frame, utf8Text);
+}
+
+MosaicUIKitHandle MosaicUIKitPresenterWindowContentView(MosaicUIKitHandle window) {
+    return mosaic::appkit::detail::UIKitPresenter::shared().windowContentView(window);
+}
+
+void MosaicUIKitPresenterSetFrame(MosaicUIKitHandle object, MosaicUIKitRect frame) {
+    mosaic::appkit::detail::UIKitPresenter::shared().setFrame(object, frame);
+}
+
+MosaicUIKitRect MosaicUIKitPresenterFrame(MosaicUIKitHandle object) {
+    return mosaic::appkit::detail::UIKitPresenter::shared().frame(object);
+}
+
+void MosaicUIKitPresenterAddSubview(MosaicUIKitHandle parent, MosaicUIKitHandle child) {
+    mosaic::appkit::detail::UIKitPresenter::shared().addSubview(parent, child);
+}
+
+void MosaicUIKitPresenterSetLabelText(MosaicUIKitHandle label, const char* utf8Text) {
+    mosaic::appkit::detail::UIKitPresenter::shared().setLabelText(label, utf8Text);
+}
+
+void MosaicUIKitPresenterSetTitle(MosaicUIKitHandle window, const char* utf8Title) {
+    mosaic::appkit::detail::UIKitPresenter::shared().setTitle(window, utf8Title);
+}
+
+void MosaicUIKitPresenterPresent(MosaicUIKitHandle window) {
+    mosaic::appkit::detail::UIKitPresenter::shared().present(window);
+}
+
+void MosaicUIKitPresenterHide(MosaicUIKitHandle window) {
+    mosaic::appkit::detail::UIKitPresenter::shared().hide(window);
+}
+
+MosaicUIKitObjectKind MosaicUIKitPresenterObjectKind(MosaicUIKitHandle object) {
+    return mosaic::appkit::detail::UIKitPresenter::shared().kind(object);
+}
+
+MosaicUIKitHandle MosaicUIKitPresenterSuperview(MosaicUIKitHandle object) {
+    return mosaic::appkit::detail::UIKitPresenter::shared().superview(object);
+}
+
+int MosaicUIKitPresenterIsVisible(MosaicUIKitHandle window) {
+    return mosaic::appkit::detail::UIKitPresenter::shared().visible(window) ? 1 : 0;
+}
+
+size_t MosaicUIKitPresenterObjectCount(void) {
+    return mosaic::appkit::detail::UIKitPresenter::shared().objectCount();
+}
+
+size_t MosaicUIKitPresenterPresentedWindowCount(void) {
+    return mosaic::appkit::detail::UIKitPresenter::shared().presentedWindowCount();
+}
+
+void* MosaicUIKitPresenterHostObject(MosaicUIKitHandle object) {
+    return mosaic::appkit::detail::UIKitPresenter::shared().hostObject(object);
+}
+
+}  // extern "C"

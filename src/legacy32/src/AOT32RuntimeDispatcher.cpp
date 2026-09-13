@@ -100,6 +100,14 @@ core::Status dispatchExternal(const AOT32Artifact& artifact,
     auto status = externalRuntime.invoke(exit.targetAddress, state);
     if (!status) return status;
 
+    AOT32ProcessExit processExit;
+    if (externalRuntime.consumeProcessExit(processExit)) {
+        decision.disposition = AOT32DispatchDisposition::Stop;
+        decision.nextBlock = nullptr;
+        decision.exitCode = processExit.exitCode;
+        return core::Status::ok();
+    }
+
     AOT32GuestTransfer transfer;
     if (externalRuntime.consumeGuestTransfer(transfer)) {
         if (transfer.targetAddress == 0U) {
