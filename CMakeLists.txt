@@ -190,6 +190,10 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
     add_subdirectory(src/mosaicjit)
 endif()
 if(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
+    # The external module also discovers zlib internally, but its imported target
+    # is directory-scoped. Mosaic-owned integration tests are declared later in
+    # the parent scope, so publish the dependency here as well.
+    find_package(ZLIB REQUIRED)
     get_filename_component(_mosaic_android_source
         "${MOSAIC_ANDROID_SOURCE_DIR}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
     if(NOT EXISTS "${_mosaic_android_source}/CMakeLists.txt")
