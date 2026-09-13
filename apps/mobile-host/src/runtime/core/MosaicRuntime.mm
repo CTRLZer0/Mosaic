@@ -429,7 +429,7 @@ public:
     bool isPrepared() const override { return prepared_; }
     bool isAvailable() override { return available_; }
     bool prepare() override { return available_ && prepared_; }
-    bool enableForProcess(pid_t) override { return available_ && prepared_; }
+    bool enableForProcess(mosaic::platform::ProcessId) override { return available_ && prepared_; }
     mosaic::exec::JITCapabilities capabilities() override {
         mosaic::exec::JITCapabilities capabilities;
         capabilities.jitEnabled = jit_;

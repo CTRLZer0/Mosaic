@@ -19,6 +19,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(CMAKE_Swift_LANGUAGE_VERSION 6)
 endif()
 
+# Mac Catalyst is reported by CMake as a Darwin/Apple build rather than as
+# CMAKE_SYSTEM_NAME=iOS. Detect the actual target personality from
+# TargetConditionals so shared runtime modules can select UIKit/iOSSupport
+# without conflating Catalyst with iPhone/iPad device builds.
+if(APPLE)
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles(
+        "#include <TargetConditionals.h>\n#if !TARGET_OS_MACCATALYST\n#error not Mac Catalyst\n#endif\nint main() { return 0; }"
+        MOSAIC_TARGET_MACCATALYST)
+else()
+    set(MOSAIC_TARGET_MACCATALYST OFF)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -40,6 +53,14 @@ else()
 endif()
 option(MOSAIC_ENABLE_ARM64_DBT
     "Execute AArch64 guests through Dynarmic on x86-64 desktop hosts" ${_mosaic_arm64_dbt_default})
+set(_MOSAIC_LEGACY32_DEFAULT OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(_MOSAIC_LEGACY32_DEFAULT ON)
+endif()
+option(MOSAIC_BUILD_LEGACY32
+    "Build the ARMv7 legacy iOS compatibility runtime"
+    ${_MOSAIC_LEGACY32_DEFAULT})
+unset(_MOSAIC_LEGACY32_DEFAULT)
 set(MOSAIC_DYNARMIC_SOURCE_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dynarmic" CACHE PATH
     "Pinned Dynarmic source checkout for AArch64 guest execution")

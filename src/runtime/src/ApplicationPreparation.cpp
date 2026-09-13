@@ -5,11 +5,21 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <dirent.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+#endif
 
 #include "ApplicationRuntimeTrace.h"
 #include "ThreadLocalVariables.h"
@@ -42,6 +52,91 @@ using detail::initializationTraceEnabled;
 [[noreturn]] void legacyDyldStubBinderSentinel() {
     std::abort();
 }
+
+bool guestTerminationTraceEnabled() {
+    const char* value = std::getenv("MOSAIC_TRACE_GUEST_TERMINATION");
+    return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
+}
+
+[[noreturn]] void tracedGuestExit(int status) {
+    void* returnAddress = __builtin_return_address(0);
+    std::fprintf(stderr,
+                 "[MosaicTermination] api=exit status=%d return=%p\n",
+                 status, returnAddress);
+    std::fflush(stderr);
+    std::exit(status);
+}
+
+#if defined(__APPLE__)
+char* tracedGuestGetenv(const char* name) {
+    char* value = std::getenv(name);
+    std::fprintf(stderr, "[MosaicGuestProbe] getenv name=%s value=%s\n",
+                 name != nullptr ? name : "<null>", value != nullptr ? value : "<null>");
+    std::fflush(stderr);
+    return value;
+}
+
+int tracedGuestUname(struct utsname* value) {
+    const int result = ::uname(value);
+    std::fprintf(stderr,
+                 "[MosaicGuestProbe] uname rc=%d sys=%s release=%s version=%s machine=%s\n",
+                 result,
+                 result == 0 ? value->sysname : "?",
+                 result == 0 ? value->release : "?",
+                 result == 0 ? value->version : "?",
+                 result == 0 ? value->machine : "?");
+    std::fflush(stderr);
+    return result;
+}
+
+ssize_t tracedGuestReadlink(const char* path, char* buffer, size_t size) {
+    const ssize_t result = ::readlink(path, buffer, size);
+    std::string target;
+    if (result > 0 && buffer != nullptr) target.assign(buffer, static_cast<size_t>(result));
+    std::fprintf(stderr, "[MosaicGuestProbe] readlink path=%s rc=%zd target=%s\n",
+                 path != nullptr ? path : "<null>", result,
+                 target.empty() ? "<none>" : target.c_str());
+    std::fflush(stderr);
+    return result;
+}
+
+void* tracedGuestDlsym(void* handle, const char* name) {
+    void* result = ::dlsym(handle, name);
+    std::fprintf(stderr, "[MosaicGuestProbe] dlsym name=%s result=%p\n",
+                 name != nullptr ? name : "<null>", result);
+    std::fflush(stderr);
+    return result;
+}
+
+FILE* tracedGuestFopen(const char* path, const char* mode) {
+    FILE* result = std::fopen(path, mode);
+    std::fprintf(stderr, "[MosaicGuestProbe] fopen path=%s mode=%s result=%p\n",
+                 path != nullptr ? path : "<null>", mode != nullptr ? mode : "<null>", result);
+    std::fflush(stderr);
+    return result;
+}
+
+DIR* tracedGuestOpendir(const char* path) {
+    DIR* result = ::opendir(path);
+    std::fprintf(stderr, "[MosaicGuestProbe] opendir path=%s result=%p\n",
+                 path != nullptr ? path : "<null>", result);
+    std::fflush(stderr);
+    return result;
+}
+
+CFBundleRef tracedGuestCFBundleGetMainBundle() {
+    CFBundleRef bundle = CFBundleGetMainBundle();
+    CFStringRef identifier = bundle != nullptr ? CFBundleGetIdentifier(bundle) : nullptr;
+    char text[512] = {};
+    if (identifier != nullptr) {
+        CFStringGetCString(identifier, text, sizeof(text), kCFStringEncodingUTF8);
+    }
+    std::fprintf(stderr, "[MosaicGuestProbe] CFBundleGetMainBundle bundle=%p id=%s\n",
+                 bundle, text[0] != '\0' ? text : "<none>");
+    std::fflush(stderr);
+    return bundle;
+}
+#endif
 
 bool legacyGprHandlerSupports(const exec::TranslatedBridgeABI& abi) {
     if (abi.callingConvention == exec::TranslatedBridgeCallingConvention::Unspecified) {
@@ -200,6 +295,26 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                         return std::nullopt;
                     }
                 } else {
+#if defined(__APPLE__)
+                    if (guestTerminationTraceEnabled()) {
+                        if (imported.name == "_exit")
+                            return reinterpret_cast<uint64_t>(&tracedGuestExit);
+                        if (imported.name == "_getenv")
+                            return reinterpret_cast<uint64_t>(&tracedGuestGetenv);
+                        if (imported.name == "_uname")
+                            return reinterpret_cast<uint64_t>(&tracedGuestUname);
+                        if (imported.name == "_readlink")
+                            return reinterpret_cast<uint64_t>(&tracedGuestReadlink);
+                        if (imported.name == "_dlsym")
+                            return reinterpret_cast<uint64_t>(&tracedGuestDlsym);
+                        if (imported.name == "_fopen")
+                            return reinterpret_cast<uint64_t>(&tracedGuestFopen);
+                        if (imported.name == "_opendir")
+                            return reinterpret_cast<uint64_t>(&tracedGuestOpendir);
+                        if (imported.name == "_CFBundleGetMainBundle")
+                            return reinterpret_cast<uint64_t>(&tracedGuestCFBundleGetMainBundle);
+                    }
+#endif
                     if (imported.name == "dyld_stub_binder" ||
                         imported.name == "_dyld_stub_binder") {
                         return reinterpret_cast<uint64_t>(&legacyDyldStubBinderSentinel);
@@ -667,6 +782,7 @@ core::Status ApplicationRuntime::prepareAtAddresses(
             if (linkContext.bridgeFailure.has_value()) return *linkContext.bridgeFailure;
             return status;
         }
+        emitInitializationTrace("tls-prepare-enter", guest.plan.path);
         bool threadLocalsPrepared = false;
         status = detail::prepareThreadLocalVariables(
             guest.image, prepared.retainedRuntimeObjects, threadLocalsPrepared);
@@ -674,10 +790,15 @@ core::Status ApplicationRuntime::prepareAtAddresses(
             return status;
         }
         prepared.threadLocalImageCount += threadLocalsPrepared ? 1 : 0;
+        emitInitializationTrace("tls-prepare-complete", guest.plan.path, {}, {},
+                                threadLocalsPrepared ? 1 : 0);
+        emitInitializationTrace("objc-prepare-enter", guest.plan.path);
         status = objc::prepareImage(guest.image, guest.objectiveC);
         if (!status) {
             return status;
         }
+        emitInitializationTrace("objc-prepare-complete", guest.plan.path, {}, {},
+                                guest.objectiveC.selectorsRegistered);
     }
     const auto mainResolver = makeSymbolResolver(prepared.plan.dependencies, linkContext);
     status = applyImageFixups(prepared.plan.application.executablePath, prepared.image,
@@ -686,6 +807,7 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         if (linkContext.bridgeFailure.has_value()) return *linkContext.bridgeFailure;
         return status;
     }
+    emitInitializationTrace("tls-prepare-enter", "@main");
     bool mainThreadLocalsPrepared = false;
     status = detail::prepareThreadLocalVariables(
         prepared.image, prepared.retainedRuntimeObjects, mainThreadLocalsPrepared);
@@ -693,18 +815,25 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         return status;
     }
     prepared.threadLocalImageCount += mainThreadLocalsPrepared ? 1 : 0;
+    emitInitializationTrace("tls-prepare-complete", "@main", {}, {},
+                            mainThreadLocalsPrepared ? 1 : 0);
+    emitInitializationTrace("objc-prepare-enter", "@main");
     status = objc::prepareImage(prepared.image, prepared.objectiveC);
     if (!status) {
         return status;
     }
+    emitInitializationTrace("objc-prepare-complete", "@main", {}, {},
+                            prepared.objectiveC.selectorsRegistered);
     for (auto& [installName, library] : linkContext.libraries) {
         (void)installName;
         prepared.retainedRuntimeObjects.push_back(std::move(library));
     }
     if (!prepared.isReadyForExecution()) {
+        emitInitializationTrace("preparation-blocked", "@main");
         return core::Status::error(core::StatusCode::Unsupported,
                                    "application preparation did not reach executable state");
     }
+    emitInitializationTrace("preparation-ready", "@main");
     out = std::move(prepared);
     return core::Status::ok();
 }

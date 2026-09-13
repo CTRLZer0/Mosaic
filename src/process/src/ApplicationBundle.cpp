@@ -209,6 +209,7 @@ core::Status ApplicationBundle::inspect(const std::string& bundlePath, Applicati
     if (parsed.displayName.empty()) {
         parsed.displayName = bundle.stem().string();
     }
+    parsed.layout = layout;
 
     if (parsed.bundleIdentifier.empty()) {
         return invalid("Info.plist is missing CFBundleIdentifier");

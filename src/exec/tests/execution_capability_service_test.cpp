@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include <mosaic/exec/ExecutionCapabilityService.h>
+#include <mosaic/platform/Process.h>
 
 #include <cstdlib>
 #include <iostream>
@@ -40,16 +41,16 @@ int main() {
     ProviderRegistry registry;
     ExecutionCapabilityService service(registry);
     auto observed = service.observeCurrentProcess();
-    require(observed.processID == getpid(), "identity is the observing process");
+    require(observed.processID == mosaic::platform::currentProcessId(), "identity is the observing process");
     require(observed.jitState == ObservedJITState::Unavailable, "empty registry");
     auto provider = std::make_shared<ReportedProvider>();
     registry.registerProvider(provider);
     require(service.observeCurrentProcess().jitState == ObservedJITState::Unverified,
             "unscoped JIT must not be treated as local JIT");
-    provider->pid = getpid() == 1 ? 2 : 1;
+    provider->pid = mosaic::platform::currentProcessId() == 1 ? 2 : 1;
     require(service.observeCurrentProcess().jitState == ObservedJITState::Unavailable,
             "another process cannot lend its capability");
-    provider->pid = getpid();
+    provider->pid = mosaic::platform::currentProcessId();
     require(service.observeCurrentProcess().jitState == ObservedJITState::Ready,
             "enabled prepared provider reports local JIT");
     provider->prepared = false;
@@ -70,7 +71,7 @@ int main() {
     require(service.observeCurrentProcess().jitState == ObservedJITState::Ready,
             "unverified report does not mask a ready provider");
     provider->pid = 0;
-    unscoped->pid = getpid();
+    unscoped->pid = mosaic::platform::currentProcessId();
     require(service.observeCurrentProcess().jitState == ObservedJITState::Ready,
             "local evidence wins regardless of registration order");
     std::cout << "Execution capability contracts passed\n";

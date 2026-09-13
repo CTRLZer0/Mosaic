@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <fstream>
 #include <limits>
+#include <span>
 #include <vector>
 
 namespace mosaic::loader {

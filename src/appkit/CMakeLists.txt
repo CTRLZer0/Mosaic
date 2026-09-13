@@ -6,11 +6,24 @@ if(APPLE)
     target_link_libraries(mosaic_appkit PUBLIC "${MOSAIC_APPKIT_FOUNDATION_FRAMEWORK}")
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR MOSAIC_TARGET_MACCATALYST)
     set_source_files_properties(src/UIKitWindowPresenter.mm PROPERTIES
         COMPILE_OPTIONS "-fobjc-arc")
-    find_library(MOSAIC_APPKIT_UIKIT_FRAMEWORK UIKit REQUIRED)
-    find_library(MOSAIC_APPKIT_COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
+
+    if(MOSAIC_TARGET_MACCATALYST)
+        set(_mosaic_iossupport_frameworks
+            "${CMAKE_OSX_SYSROOT}/System/iOSSupport/System/Library/Frameworks")
+        find_library(MOSAIC_APPKIT_UIKIT_FRAMEWORK UIKit
+            PATHS "${_mosaic_iossupport_frameworks}" NO_DEFAULT_PATH REQUIRED)
+        # CoreGraphics is shared with macOS for Catalyst; keep the normal SDK
+        # lookup rather than forcing an iOSSupport-only path.
+        find_library(MOSAIC_APPKIT_COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
+        unset(_mosaic_iossupport_frameworks)
+    else()
+        find_library(MOSAIC_APPKIT_UIKIT_FRAMEWORK UIKit REQUIRED)
+        find_library(MOSAIC_APPKIT_COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
+    endif()
+
     target_link_libraries(mosaic_appkit PUBLIC
         "${MOSAIC_APPKIT_UIKIT_FRAMEWORK}"
         "${MOSAIC_APPKIT_COREGRAPHICS_FRAMEWORK}")

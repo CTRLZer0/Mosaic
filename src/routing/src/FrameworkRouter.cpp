@@ -21,6 +21,25 @@ namespace {
 
 constexpr size_t kMaximumDynamicHostRoutes = 4096;
 
+
+#if defined(__APPLE__)
+std::optional<std::string> canonicalizedAppleSwiftRuntimeInstallName(
+    std::string_view installName) {
+    constexpr std::string_view kRPathPrefix = "@rpath/";
+    constexpr std::string_view kSwiftPrefix = "libswift";
+    constexpr std::string_view kDylibSuffix = ".dylib";
+    if (!installName.starts_with(kRPathPrefix)) return std::nullopt;
+    const auto basename = installName.substr(kRPathPrefix.size());
+    if (!basename.starts_with(kSwiftPrefix) || !basename.ends_with(kDylibSuffix) ||
+        basename.find('/') != std::string_view::npos) {
+        return std::nullopt;
+    }
+    std::string canonical("/usr/lib/swift/");
+    canonical.append(basename);
+    return canonical;
+}
+#endif
+
 std::optional<std::string> canonicalizedVersionedInstallName(std::string_view installName) {
     constexpr std::string_view kFrameworkSuffix = ".framework";
     constexpr std::string_view kVersionsComponent = "/Versions/";
@@ -105,6 +124,17 @@ ResolvedRoute FrameworkRouter::resolveExplicit(std::string_view installName) con
 
 ResolvedRoute FrameworkRouter::resolve(std::string_view installName) const {
     if (const auto explicitRoute = resolveExplicit(installName)) return explicitRoute;
+
+#if defined(__APPLE__)
+    // Swift frameworks built for iOS frequently encode the Swift runtime as
+    // @rpath/libswift*.dylib while carrying /usr/lib/swift in LC_RPATH. A
+    // manual Mach-O loader does not get dyld's implicit Swift-runtime rpath
+    // expansion, so canonicalize these provider identities explicitly.
+    if (const auto swiftRuntime = canonicalizedAppleSwiftRuntimeInstallName(installName);
+        swiftRuntime.has_value()) {
+        return ResolvedRoute(dynamicHostRoute(*swiftRuntime));
+    }
+#endif
 
     // Canonicalize versioned framework paths before generic host probing so
     // macOS '/Versions/A/' names reach the equivalent platform install name.

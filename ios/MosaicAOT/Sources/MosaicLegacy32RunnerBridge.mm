@@ -23,15 +23,15 @@
 #include <mach-o/loader.h>
 #include <limits.h>
 
-#include <mosaic/legacy32/AOT32Executor.h>
-#include <mosaic/legacy32/AOT32MemoryArena.h>
-#include <mosaic/legacy32/Legacy32PlatformRuntime.h>
-#include <mosaic/legacy32/AppleObjC32HostRuntime.h>
-#include <mosaic/legacy32/Darwin32Commpage.h>
-#include <mosaic/legacy32/Darwin32ProcessBootstrap.h>
-#include <mosaic/legacy32/Darwin32Syscall.h>
-#include <mosaic/legacy32/Dyld32ImageSetLoader.h>
-#include <mosaic/legacy32/ImageLoader.h>
+#include <AOT32Executor.h>
+#include <AOT32MemoryArena.h>
+#include <Legacy32PlatformRuntime.h>
+#include <AppleObjC32HostRuntime.h>
+#include <Darwin32Commpage.h>
+#include <Darwin32ProcessBootstrap.h>
+#include <Darwin32Syscall.h>
+#include <Dyld32ImageSetLoader.h>
+#include <ImageLoader.h>
 #include <mosaic/vfs/VirtualFileSystem.h>
 
 namespace {

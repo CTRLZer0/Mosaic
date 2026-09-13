@@ -57,6 +57,7 @@ std::shared_ptr<ExecutionProvider> ProviderRegistry::provider(ProviderKind kind)
 const char* providerKindName(ProviderKind kind) {
     switch (kind) {
         case ProviderKind::Native: return "Native";
+        case ProviderKind::Arm64DBT: return "ARM64 DBT";
         case ProviderKind::AOT: return "AOT";
         case ProviderKind::DebugJIT: return "Debug JIT";
         case ProviderKind::JailbreakJIT: return "Jailbreak JIT";

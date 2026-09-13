@@ -32,7 +32,8 @@ NSString* const MOSAICGuestKindUIKit = @"uikit";
 namespace {
 
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
-static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
+static NSString* const kMacDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
+static NSString* const kMobileRuntimeDirectory = @".MosaicRuntime";
 // Version 22 preserves guest @executable_path semantics after MH_EXECUTE ->
 // MH_DYLIB conversion by rewriting converted-image anchors to @loader_path.
 static NSString* const kDylibCacheVersion = @"22";
@@ -538,9 +539,8 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
         return nil;
     }
     NSString* readyVersion = [NSString stringWithContentsOfURL:marker encoding:NSUTF8StringEncoding error:nil];
-    NSString* executableName = GuestExecutablePath(bundlePath).lastPathComponent;
-    NSString* executableRelative = [@"Contents/MacOS"
-        stringByAppendingPathComponent:executableName ?: @"MosaicGuest"];
+    NSString* executableRelative = layout.executableRelativePath;
+    NSString* frameworksRelative = nativeUIKit ? @"Frameworks" : @"Contents/Frameworks";
     NSURL* bundlesRoot = [cacheRoot URLByDeletingLastPathComponent];
     if ([readyVersion isEqualToString:expectedReadyVersion] &&
         [fileManager fileExistsAtPath:[cachedBundle.path stringByAppendingPathComponent:executableRelative]]) {

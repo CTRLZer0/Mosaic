@@ -51,11 +51,13 @@ core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, La
             return status;
         }
         emitInitializationTrace("signature-probe-bypass", plan.application.executablePath);
+        plan.codeSignatureAccepted = true;
 #if !defined(__APPLE__)
         plan.codeSignatureValid = true;
 #endif
     } else {
         plan.codeSignatureValid = signature.codeSlotsValid;
+        plan.codeSignatureAccepted = signature.codeSlotsValid;
         if (!signature.codeDirectories.empty()) {
             const auto& directory = signature.codeDirectories.front();
             plan.cdHash = directory.cdHash;

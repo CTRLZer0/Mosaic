@@ -160,7 +160,7 @@ public:
                                        "Objective-C receiver is null");
         }
         Class cls = classObject
-            ? reinterpret_cast<Class>(receiver)
+            ? (__bridge Class)reinterpret_cast<void*>(receiver)
             : object_getClass((__bridge id)reinterpret_cast<void*>(receiver));
         const char* name = cls == Nil ? nullptr : class_getName(cls);
         if (name == nullptr || name[0] == '\0') {

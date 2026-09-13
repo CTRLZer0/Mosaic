@@ -31,6 +31,14 @@
 namespace {
 static NSString* const kLegacyRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
 
+static BOOL IsNativeMobileGuest(NSString* bundlePath) {
+    if (bundlePath.length == 0) return NO;
+    mosaic::process::ApplicationInfo application;
+    const auto status = mosaic::process::ApplicationBundle().inspect(
+        std::string(bundlePath.fileSystemRepresentation), application);
+    return status && application.isNativeMobileApplication();
+}
+
 bool ValidateSwiftUIBootstrap(NSString* bundlePath,
                               NSString** failureReason,
                               NSString** routeSummary) {
@@ -115,11 +123,44 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(NSString* bundlePath,
     }
     if (swiftUIRoute.length > 0 && outputHandler != nil) outputHandler(swiftUIRoute);
 
-    NSString* architecture = MOSAICDetectArchitecture(bundlePath);
-    if (MOSAICArchitectureIsSupported(architecture)) {
-        if (outputHandler != nil) outputHandler(@"Preparazione AOT automatica…");
-        NSError* aotError = nil;
-        if (!MOSAICBuildAOTImage(bundlePath, &aotError) && outputHandler != nil) {
+    const BOOL nativeMobileGuest = IsNativeMobileGuest(bundlePath);
+    NSString* legacyArchitecture = nil;
+    const BOOL legacy32Guest = nativeMobileGuest &&
+        MOSAICBundleUsesLegacyARM32(bundlePath, &legacyArchitecture, nil);
+    NSString* architecture = legacy32Guest
+        ? legacyArchitecture
+        : MOSAICDetectArchitecture(bundlePath);
+
+    if (nativeMobileGuest && !legacy32Guest && !MOSAICArchitectureIsSupported(architecture)) {
+        result.ran = NO;
+        result.title = @"Architettura iOS/iPadOS non supportata";
+        result.message = architecture.length > 0
+            ? [NSString stringWithFormat:
+                @"Il bundle usa %@; il percorso nativo richiede ARM64/ARM64e.", architecture]
+            : @"Non è stato possibile determinare un'architettura ARM64 eseguibile per il bundle.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        return result;
+    }
+
+    if (nativeMobileGuest) {
+        NSString* minimumVersion = nil;
+        if (!MOSAICSystemMeetsBundleMinimumVersion(bundlePath, &minimumVersion)) {
+            NSOperatingSystemVersion host = NSProcessInfo.processInfo.operatingSystemVersion;
+            result.ran = NO;
+            result.title = @"Versione iOS/iPadOS non compatibile";
+            result.message = [NSString stringWithFormat:
+                @"Questa app richiede iOS/iPadOS %@ o successivo. Il runtime host è %ld.%ld.%ld.",
+                minimumVersion ?: @"più recente",
+                (long)host.majorVersion,
+                (long)host.minorVersion,
+                (long)host.patchVersion];
+            result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+            return result;
+        }
+    }
+
+    if (legacy32Guest) {
+        if (outputHandler != nil) {
             outputHandler([NSString stringWithFormat:
                 @"Guest iOS Legacy %@: selezionato provider ARM32 full-AOT.",
                 legacyArchitecture ?: @"armv7"]);
@@ -127,7 +168,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(NSString* bundlePath,
     } else if (MOSAICArchitectureIsSupported(architecture)) {
         if (nativeMobileGuest) {
             if (outputHandler != nil) {
-                outputHandler(@"Guest iOS/iPadOS ARM64: preflight superato; preparazione nativa nella runner slot…");
+                outputHandler(@"Guest iOS/iPadOS ARM64: preflight superato; preparazione runtime condivisa…");
             }
         } else {
             if (outputHandler != nil) outputHandler(@"Preparazione AOT automatica…");
@@ -159,6 +200,15 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(NSString* bundlePath,
             (unsigned long long)lease.generation,
             lease.extensionIdentifier]);
     }
+
+    NSMutableDictionary<NSString*, id>* trustedOptions =
+        launchOptions != nil ? [launchOptions mutableCopy] : [NSMutableDictionary dictionary];
+    // Security identity is derived from the Library, never accepted from caller-supplied
+    // launch options. ARM32 and ARM64 share the same capability-root policy.
+    [trustedOptions removeObjectForKey:@"sandboxEntryID"];
+    MOSAICLibraryEntry* libraryEntry =
+        [MOSAICLibraryManager.sharedManager entryForBundlePath:bundlePath];
+    if (libraryEntry.entryID.length > 0) trustedOptions[@"sandboxEntryID"] = libraryEntry.entryID;
 
     if (legacy32Guest) {
         MOSAICLegacy32PreparedArtifact* legacyArtifact = MOSAICPrepareLegacy32Artifact(
@@ -195,6 +245,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(NSString* bundlePath,
             preparedBundle,
             lease,
             validatedArguments,
+            trustedOptions,
             startedAt,
             outputHandler,
             terminationHandler);
@@ -227,15 +278,6 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(NSString* bundlePath,
         MOSAICRecycleRunnerLease(lease, outputHandler);
         return result;
     }
-
-    NSMutableDictionary<NSString*, id>* trustedOptions =
-        launchOptions != nil ? [launchOptions mutableCopy] : [NSMutableDictionary dictionary];
-    // Security identity is derived from the Library, never accepted from a caller-supplied
-    // launch option. This prevents a non-library/internal launch from selecting another
-    // application's AppData capability root.
-    [trustedOptions removeObjectForKey:@"sandboxEntryID"];
-    MOSAICLibraryEntry* libraryEntry = [MOSAICLibraryManager.sharedManager entryForBundlePath:bundlePath];
-    if (libraryEntry.entryID.length > 0) trustedOptions[@"sandboxEntryID"] = libraryEntry.entryID;
 
     return MOSAICLaunchPreparedGuestInRunner(
         preparedBundle,
