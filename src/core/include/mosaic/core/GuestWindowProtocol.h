@@ -75,11 +75,16 @@ inline bool validateGuestWindowSurfaceUpdate(const GuestWindowSurfaceUpdate& upd
         update.height > static_cast<int64_t>(kGuestWindowMaximumExtent) ||
         update.zOrder < 0) return false;
 
-    const bool metadataOnly = update.surfaceID == 0;
-    if (metadataOnly) return update.surfaceWidth == 0 && update.surfaceHeight == 0;
-    return update.surfaceWidth > 0 && update.surfaceHeight > 0 &&
-           update.surfaceWidth <= kGuestWindowMaximumExtent &&
-           update.surfaceHeight <= kGuestWindowMaximumExtent;
+    const bool dimensionsAbsent = update.surfaceWidth == 0 && update.surfaceHeight == 0;
+    const bool dimensionsPresent = update.surfaceWidth > 0 && update.surfaceHeight > 0 &&
+        update.surfaceWidth <= kGuestWindowMaximumExtent &&
+        update.surfaceHeight <= kGuestWindowMaximumExtent;
+
+    // surfaceID == 0 is runtime-neutral: it can mean metadata-only (no backing
+    // surface yet) or a SurfaceSlot-backed frame whose buffer dimensions are
+    // carried in-band while the mapped file path is announced separately.
+    if (update.surfaceID == 0) return dimensionsAbsent || dimensionsPresent;
+    return dimensionsPresent;
 }
 
 namespace guest_window_protocol_detail {

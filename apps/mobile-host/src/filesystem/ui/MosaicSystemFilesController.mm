@@ -17,12 +17,33 @@
 #import "MosaicVirtualFileSystem.h"
 #import "MosaicLocalization.h"
 
+#include <mosaic/vfs/NamespaceView.h>
+
 NS_ASSUME_NONNULL_BEGIN
 
 typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
     MosaicFilesViewModeGrid = 0,
     MosaicFilesViewModeList,
 };
+
+typedef NS_ENUM(NSInteger, MosaicFilesNamespaceViewMode) {
+    MosaicFilesNamespaceViewModeMosaic = 0,
+    MosaicFilesNamespaceViewModeMacOS,
+    MosaicFilesNamespaceViewModeIOS,
+    MosaicFilesNamespaceViewModeAndroid,
+};
+
+static NSString* const kMosaicFilesNamespaceViewDefaultsKey = @"MosaicFilesNamespaceView";
+
+static mosaic::vfs::NamespaceViewKind MosaicNamespaceViewKind(MosaicFilesNamespaceViewMode mode) {
+    switch (mode) {
+        case MosaicFilesNamespaceViewModeMacOS: return mosaic::vfs::NamespaceViewKind::MacOS;
+        case MosaicFilesNamespaceViewModeIOS: return mosaic::vfs::NamespaceViewKind::IOS;
+        case MosaicFilesNamespaceViewModeAndroid: return mosaic::vfs::NamespaceViewKind::Android;
+        case MosaicFilesNamespaceViewModeMosaic: return mosaic::vfs::NamespaceViewKind::Mosaic;
+    }
+    return mosaic::vfs::NamespaceViewKind::Mosaic;
+}
 
 static BOOL MosaicNodeIsXcodeProject(MosaicVFSNode* node) {
     NSString* ext = node.name.pathExtension.lowercaseString;
@@ -108,6 +129,7 @@ static BOOL MosaicNodeIsXcodeProject(MosaicVFSNode* node) {
 @property(nonatomic, strong) UIButton* backButton;
 @property(nonatomic, strong) UIButton* forwardButton;
 @property(nonatomic, strong) UIButton* upButton;
+@property(nonatomic, strong) UIButton* namespaceViewButton;
 @property(nonatomic, strong) UIButton* viewModeButton;
 @property(nonatomic, strong) UIButton* actionButton;
 @property(nonatomic, strong) UISearchController* searchController;
@@ -116,8 +138,11 @@ static BOOL MosaicNodeIsXcodeProject(MosaicVFSNode* node) {
 @property(nonatomic, strong) NSMutableArray<NSString*>* backHistory;
 @property(nonatomic, strong) NSMutableArray<NSString*>* forwardHistory;
 @property(nonatomic, assign) MosaicFilesViewMode viewMode;
+@property(nonatomic, assign) MosaicFilesNamespaceViewMode namespaceViewMode;
 @property(nonatomic, strong, nullable) NSURL* previewURL;
 - (void)openXcodeProjectNode:(MosaicVFSNode*)node;
+- (NSString*)mosaic_displayPathForCanonicalPath:(NSString*)path;
+- (void)updateNamespaceViewMenu;
 @end
 
 @implementation MosaicSystemFilesController
@@ -134,6 +159,12 @@ static BOOL MosaicNodeIsXcodeProject(MosaicVFSNode* node) {
         _backHistory = [NSMutableArray array];
         _forwardHistory = [NSMutableArray array];
         _viewMode = MosaicFilesViewModeGrid;
+        NSInteger storedNamespace = [NSUserDefaults.standardUserDefaults integerForKey:kMosaicFilesNamespaceViewDefaultsKey];
+        if (storedNamespace < MosaicFilesNamespaceViewModeMosaic ||
+            storedNamespace > MosaicFilesNamespaceViewModeAndroid) {
+            storedNamespace = MosaicFilesNamespaceViewModeMosaic;
+        }
+        _namespaceViewMode = (MosaicFilesNamespaceViewMode)storedNamespace;
         _nodes = @[];
         _filteredNodes = @[];
     }
@@ -188,6 +219,9 @@ static BOOL MosaicNodeIsXcodeProject(MosaicVFSNode* node) {
     self.backButton = [self toolbarButton:@"chevron.left" action:@selector(goBack) label:MOSAICL(@"common.back")];
     self.forwardButton = [self toolbarButton:@"chevron.right" action:@selector(goForward) label:MOSAICL(@"settings.window.forward")];
     self.upButton = [self toolbarButton:@"arrow.up" action:@selector(goUp) label:MOSAICL(@"files.browser.parent_folder")];
+    self.namespaceViewButton = [self toolbarButton:@"eye" action:NULL label:MOSAICL(@"files.browser.namespace_view")];
+    self.namespaceViewButton.showsMenuAsPrimaryAction = YES;
+    [self updateNamespaceViewMenu];
     self.viewModeButton = [self toolbarButton:@"list.bullet" action:@selector(toggleViewMode) label:MOSAICL(@"files.browser.change_view")];
     self.actionButton = [self toolbarButton:@"ellipsis.circle" action:NULL label:MOSAICL(@"files.browser.actions")];
     self.actionButton.showsMenuAsPrimaryAction = YES;
@@ -208,7 +242,7 @@ static BOOL MosaicNodeIsXcodeProject(MosaicVFSNode* node) {
     [self.toolbar.contentView addSubview:self.pathLabel];
 
     UIStackView* trailing = [[UIStackView alloc] initWithArrangedSubviews:@[
-        self.viewModeButton, self.actionButton
+        self.namespaceViewButton, self.viewModeButton, self.actionButton
     ]];
     trailing.translatesAutoresizingMaskIntoConstraints = NO;
     trailing.spacing = 4.0;
@@ -293,6 +327,45 @@ static BOOL MosaicNodeIsXcodeProject(MosaicVFSNode* node) {
     ]];
 }
 
+#pragma mark - Namespace view
+
+- (NSString*)mosaic_displayPathForCanonicalPath:(NSString*)path {
+    const auto view = mosaic::vfs::NamespaceView::create(
+        MosaicNamespaceViewKind(self.namespaceViewMode),
+        std::string(self.fileSystem.guestUsername.UTF8String ?: "mosaic"));
+    const auto translated = view.guestPathForCanonical(
+        std::string(path.UTF8String ?: "/"));
+    if (!translated.has_value()) return path ?: @"/";
+    return [NSString stringWithUTF8String:translated->c_str()] ?: (path ?: @"/");
+}
+
+- (void)selectNamespaceViewMode:(MosaicFilesNamespaceViewMode)mode {
+    if (mode < MosaicFilesNamespaceViewModeMosaic || mode > MosaicFilesNamespaceViewModeAndroid) return;
+    self.namespaceViewMode = mode;
+    [NSUserDefaults.standardUserDefaults setInteger:mode forKey:kMosaicFilesNamespaceViewDefaultsKey];
+    [self updateNamespaceViewMenu];
+    [self.sidebar reloadData];
+    [self reloadDirectory];
+}
+
+- (void)updateNamespaceViewMenu {
+    __weak __typeof__(self) weakSelf = self;
+    NSArray<NSString*>* titles = @[ @"Mosaic", @"macOS", @"iOS", @"Android" ];
+    NSMutableArray<UIMenuElement*>* actions = [NSMutableArray arrayWithCapacity:titles.count];
+    for (NSInteger index = 0; index < (NSInteger)titles.count; ++index) {
+        UIAction* action = [UIAction actionWithTitle:titles[(NSUInteger)index]
+                                               image:nil identifier:nil
+                                            handler:^(__kindof UIAction* item) {
+            (void)item;
+            [weakSelf selectNamespaceViewMode:(MosaicFilesNamespaceViewMode)index];
+        }];
+        action.state = self.namespaceViewMode == index ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [actions addObject:action];
+    }
+    self.namespaceViewButton.menu = [UIMenu menuWithTitle:MOSAICL(@"files.browser.namespace_view")
+                                                  children:actions];
+}
+
 #pragma mark - Navigation
 
 - (NSString*)normalizedExistingDirectory:(NSString*)path {
@@ -344,8 +417,9 @@ static BOOL MosaicNodeIsXcodeProject(MosaicVFSNode* node) {
     NSArray<MosaicVFSNode*>* contents =
         [self.fileSystem childrenAtVirtualPath:self.currentVirtualPath error:&error];
     self.nodes = contents ?: @[];
-    self.pathLabel.text = self.currentVirtualPath;
-    self.pathLabel.accessibilityLabel = MOSAICLF(@"files.browser.path_accessibility_format", self.currentVirtualPath);
+    NSString* displayPath = [self mosaic_displayPathForCanonicalPath:self.currentVirtualPath];
+    self.pathLabel.text = displayPath;
+    self.pathLabel.accessibilityLabel = MOSAICLF(@"files.browser.path_accessibility_format", displayPath);
     self.backButton.enabled = self.backHistory.count > 0;
     self.forwardButton.enabled = self.forwardHistory.count > 0;
     self.upButton.enabled = ![self.currentVirtualPath isEqualToString:@"/"];
@@ -373,10 +447,12 @@ static BOOL MosaicNodeIsXcodeProject(MosaicVFSNode* node) {
     static NSString* identifier = @"MosaicFilesSidebar";
     UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:identifier];
     if (cell == nil) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:identifier];
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:identifier];
     }
     MosaicVFSNode* node = self.fileSystem.rootNodes[(NSUInteger)indexPath.row];
     cell.textLabel.text = node.name;
+    cell.detailTextLabel.text = [self mosaic_displayPathForCanonicalPath:node.virtualPath];
+    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     cell.imageView.image = [UIImage systemImageNamed:[self symbolForNode:node]];
     cell.imageView.tintColor = UIColor.systemBlueColor;
     cell.accessoryType = UITableViewCellAccessoryNone;
@@ -745,7 +821,13 @@ static BOOL MosaicNodeIsXcodeProject(MosaicVFSNode* node) {
 }
 
 - (NSString*)detailForNode:(MosaicVFSNode*)node {
-    if (node.isDirectory) return node.isReadOnly ? MOSAICL(@"files.browser.read_only") : MOSAICL(@"files.browser.folder");
+    if (node.isDirectory) {
+        NSSet<NSString*>* roots = [NSSet setWithArray:@[ @"/Applications", @"/Files", @"/AppData", @"/Shared" ]];
+        if ([roots containsObject:node.virtualPath]) {
+            return [self mosaic_displayPathForCanonicalPath:node.virtualPath];
+        }
+        return node.isReadOnly ? MOSAICL(@"files.browser.read_only") : MOSAICL(@"files.browser.folder");
+    }
     return [MOSAICLibraryManager formattedSize:node.size];
 }
 

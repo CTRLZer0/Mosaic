@@ -67,13 +67,18 @@ int main() {
     const auto packageRoot = root / "package";
     const auto systemRoot = root / "system";
     const auto surfaceRoot = root / "shared-surfaces";
+    const auto sharedVfsRoot = root / "shared-vfs";
     std::filesystem::create_directories(packageRoot);
     std::filesystem::create_directories(systemRoot / "bin");
+    std::filesystem::create_directories(sharedVfsRoot / "Files" / "Projects");
+    std::filesystem::create_directories(sharedVfsRoot / "Shared");
+    std::ofstream(packageRoot / "base.apk") << "apk";
 
     auto transport = std::make_shared<process::ProcessTransport>();
     windowserver::WindowServer sharedWindowServer;
     android::MosaicAndroidBackendConfig config;
-    config.storageRoot = (root / "containers").string();
+    config.sharedVfsRoot = sharedVfsRoot.string();
+    config.sharedStorageAccess = android::AndroidSharedStorageAccess::ReadWrite;
     config.packageName = "com.example.mosaic.android";
     config.packageRoot = packageRoot.string();
     config.transport = transport;
@@ -116,6 +121,22 @@ int main() {
                 process::SandboxAccess::Write, resolved)) &&
                 resolved.starts_with(backend.container().layout().documents),
             "Android app-scoped external storage maps onto Mosaic documents storage");
+
+    require(static_cast<bool>(backend.resolvePath(
+                "/storage/emulated/0/Projects/shared.txt",
+                process::SandboxAccess::Write, resolved)) &&
+                resolved == (sharedVfsRoot / "Files" / "Projects" / "shared.txt").string(),
+            "Android shared storage is a namespace view over Mosaic /Files");
+    require(static_cast<bool>(backend.resolvePath(
+                "/sdcard/Projects/shared.txt",
+                process::SandboxAccess::Read, resolved)) &&
+                resolved == (sharedVfsRoot / "Files" / "Projects" / "shared.txt").string(),
+            "legacy Android /sdcard aliases the same Mosaic shared bytes");
+    require(static_cast<bool>(backend.resolvePath(
+                "/data/app/" + package + "/base.apk",
+                process::SandboxAccess::Read, resolved)) &&
+                resolved == (packageRoot / "base.apk").string(),
+            "Android /data/app package view resolves to the Mosaic Applications payload");
 
     require(static_cast<bool>(backend.resolvePath(
                 "/system/bin/app_process64", process::SandboxAccess::Read, resolved)) &&

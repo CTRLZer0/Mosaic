@@ -33,6 +33,11 @@ if(MOSAIC_BUILD_LEGACY32)
         src/runtime/legacy32/MosaicObjC32HostRuntime.mm)
 endif()
 
+if(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
+    list(APPEND MOSAIC_MOBILE_HOST_SOURCES
+        src/runtime/android/MosaicAndroidGuestSession.mm)
+endif()
+
 list(APPEND MOSAIC_MOBILE_HOST_SWIFT_SOURCES
     src/runtime/jit/MosaicStikJITBridge.swift
 )

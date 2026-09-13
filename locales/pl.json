@@ -939,7 +939,8 @@
       "folder": "Folder",
       "path_history": "Historia ścieżek",
       "create_here": "Utwórz w tym folderze",
-      "open_in_xcode": "Otwórz w Xcode"
+      "open_in_xcode": "Otwórz w Xcode",
+      "namespace_view": "Widok systemu plików"
     }
   },
   "library": {
@@ -1080,7 +1081,9 @@
       "the_archive_contains_no_macos_app_bundle": "Archiwum nie zawiera pakietu macOS .app.",
       "the_dmg_contains_no_macos_app_bundle": "DMG nie zawiera pakietu macOS .app.",
       "the_pkg_contains_no_macos_app_bundle": "PKG nie zawiera pakietu macOS .app.",
-      "the_xip_contains_no_macos_app_bundle": "XIP nie zawiera pakietu macOS .app."
+      "the_xip_contains_no_macos_app_bundle": "XIP nie zawiera pakietu macOS .app.",
+      "android_runtime_not_enabled": "Środowisko uruchomieniowe Android nie jest włączone w tej kompilacji.",
+      "invalid_android_package": "Wybrany plik APK nie jest prawidłowym pakietem aplikacji Android."
     },
     "grid": {
       "preparation_requested": "Wymagane przygotowanie",

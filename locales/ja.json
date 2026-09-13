@@ -939,7 +939,8 @@
       "folder": "フォルダ",
       "path_history": "パス履歴",
       "create_here": "このフォルダに作成",
-      "open_in_xcode": "Xcodeで開く"
+      "open_in_xcode": "Xcodeで開く",
+      "namespace_view": "ファイルシステム表示"
     }
   },
   "library": {
@@ -1080,7 +1081,9 @@
       "the_archive_contains_no_macos_app_bundle": "アーカイブには macOS .app バンドルが含まれていません。",
       "the_dmg_contains_no_macos_app_bundle": "DMG には macOS .app バンドルが含まれていません。",
       "the_pkg_contains_no_macos_app_bundle": "PKG には何も含まれていません macOS .app バンドル。",
-      "the_xip_contains_no_macos_app_bundle": "XIP には macOS .app バンドルが含まれていません。"
+      "the_xip_contains_no_macos_app_bundle": "XIP には macOS .app バンドルが含まれていません。",
+      "android_runtime_not_enabled": "このビルドでは Android ランタイムが有効になっていません。",
+      "invalid_android_package": "選択した APK は有効な Android アプリケーションパッケージではありません。"
     },
     "grid": {
       "preparation_requested": "準備要求",

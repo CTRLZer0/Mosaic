@@ -212,6 +212,10 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     "${MOSAIC_MOBILE_HOST_AUTHENTICATIONSERVICES_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK}"
     z)
+if(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
+    target_link_libraries(mosaic_mobile_host PRIVATE mosaic::android mosaic::vfs)
+    target_compile_definitions(mosaic_mobile_host PRIVATE MOSAIC_WITH_ANDROID_RUNTIME=1)
+endif()
 if(MOSAIC_BUILD_LEGACY32)
     target_link_libraries(mosaic_mobile_host PRIVATE mosaic::legacy32)
 endif()

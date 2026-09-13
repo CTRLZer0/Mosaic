@@ -939,7 +939,8 @@
       "folder": "المجلد",
       "path_history": "سجل المسار",
       "create_here": "إنشاء في هذا المجلد",
-      "open_in_xcode": "فتح في Xcode"
+      "open_in_xcode": "فتح في Xcode",
+      "namespace_view": "عرض نظام الملفات"
     }
   },
   "library": {
@@ -1080,7 +1081,9 @@
       "the_archive_contains_no_macos_app_bundle": "لا يحتوي الأرشيف على حزمة تطبيقات macOS.",
       "the_dmg_contains_no_macos_app_bundle": "لا يحتوي DMG على حزمة تطبيقات macOS.",
       "the_pkg_contains_no_macos_app_bundle": "لا تحتوي حزمة PKG على حزمة تطبيقات macOS.",
-      "the_xip_contains_no_macos_app_bundle": "لا يحتوي ملف XIP على حزمة تطبيقات macOS."
+      "the_xip_contains_no_macos_app_bundle": "لا يحتوي ملف XIP على حزمة تطبيقات macOS.",
+      "android_runtime_not_enabled": "وقت تشغيل Android غير مفعّل في هذا الإصدار.",
+      "invalid_android_package": "ملف APK المحدد ليس حزمة تطبيق Android صالحة."
     },
     "grid": {
       "preparation_requested": "مطلوب إعداد",

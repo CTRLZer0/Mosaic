@@ -129,12 +129,14 @@ int main() {
     require(!update.visible && update.alive,
             "stopped Activity publishes hidden metadata without destroying its identity");
 
-    require(static_cast<bool>(activity.start()) && static_cast<bool>(activity.resume()),
-            "stopped Activity can restart and resume using the same WindowServer identity");
+    require(static_cast<bool>(activity.start()),
+            "stopped Activity can restart using the same WindowServer identity");
     (void)takeWindowUpdate(transport);
+    require(static_cast<bool>(activity.resume()),
+            "restarted Activity can resume using the same WindowServer identity");
     (void)takeWindowUpdate(transport);
 
-    const AndroidWindowID retiringID = activity.windowID();
+    const mosaic::android::AndroidWindowID retiringID = activity.windowID();
     require(static_cast<bool>(activity.destroy()) &&
                 activity.state() == android::AndroidActivityWindowState::Destroyed &&
                 activity.windowID() == 0 && backend.windowSnapshot().windows.empty(),
