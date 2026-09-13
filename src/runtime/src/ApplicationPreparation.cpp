@@ -14,6 +14,11 @@
 #include <string_view>
 #include <unordered_map>
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+#pragma intrinsic(_ReturnAddress)
+#endif
+
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <dirent.h>
@@ -32,6 +37,8 @@
 #include "windows/Win32OpenGLProvider.h"
 #include "windows/Win32TextInputSourcesProvider.h"
 #include "windows/Win32ImageIOProvider.h"
+#include "windows/Win32CFNetworkProvider.h"
+#include "windows/Win32SystemConfigurationProvider.h"
 #include "windows/Win32CoreTextProvider.h"
 #include "windows/Win32QuartzCoreProvider.h"
 #include "windows/Win32MetalProvider.h"
@@ -58,8 +65,18 @@ bool guestTerminationTraceEnabled() {
     return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
 }
 
+void* callerReturnAddress() noexcept {
+#if defined(_MSC_VER)
+    return _ReturnAddress();
+#elif defined(__clang__) || defined(__GNUC__)
+    return __builtin_return_address(0);
+#else
+    return nullptr;
+#endif
+}
+
 [[noreturn]] void tracedGuestExit(int status) {
-    void* returnAddress = __builtin_return_address(0);
+    void* returnAddress = callerReturnAddress();
     std::fprintf(stderr,
                  "[MosaicTermination] api=exit status=%d return=%p\n",
                  status, returnAddress);
@@ -421,6 +438,31 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                                   providerAddress, handled)
                             : detail::resolveWin32ImageIOProviderSymbol(
                                   imported.name, providerAddress, handled);
+                        if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
+                        if (handled) return providerAddress;
+                    }
+                    if ((dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32CFNetworkInstallName(dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = context.translatedBridge != nullptr
+                            ? detail::bindWin32CFNetworkProviderSymbol(
+                                  imported.name, *context.translatedBridge,
+                                  providerAddress, handled)
+                            : detail::resolveWin32CFNetworkProviderSymbol(
+                                  imported.name, providerAddress, handled);
+                        if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
+                        if (handled) return providerAddress;
+                    }
+                    if (context.translatedBridge != nullptr &&
+                        (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32SystemConfigurationInstallName(dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = detail::bindWin32SystemConfigurationProviderSymbol(
+                            imported.name, *context.translatedBridge, providerAddress, handled);
                         if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
                         if (handled) return providerAddress;
                     }

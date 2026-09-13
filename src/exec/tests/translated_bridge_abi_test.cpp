@@ -115,11 +115,48 @@ int main() {
             "fprintf remains explicitly variadic");
     require(validTranslatedBridgeABI(fprintfABI), "fprintf ABI validates");
 
+    const auto secItemABI = darwinBridgeABIForSymbol("_SecItemCopyMatching");
+    require(secItemABI.result == TranslatedBridgeValueClass::GPR &&
+                secItemABI.argumentCount == 2 &&
+                secItemABI.arguments[0] == TranslatedBridgeValueClass::GPR &&
+                secItemABI.arguments[1] == TranslatedBridgeValueClass::GPR,
+            "SecItemCopyMatching preserves query/result pointer ABI");
+    require(validTranslatedBridgeABI(secItemABI),
+            "SecItemCopyMatching ABI validates");
+
+    const auto resolverInitABI = darwinBridgeABIForSymbol("_res_9_ninit");
+    require(resolverInitABI.result == TranslatedBridgeValueClass::GPR &&
+                resolverInitABI.argumentCount == 1,
+            "res_9_ninit preserves the resolver-state pointer ABI");
+    require(validTranslatedBridgeABI(resolverInitABI), "resolver init ABI validates");
+    const auto resolverQueryABI = darwinBridgeABIForSymbol("_res_9_nmkquery");
+    require(resolverQueryABI.result == TranslatedBridgeValueClass::GPR &&
+                resolverQueryABI.argumentCount == 10,
+            "res_9_nmkquery preserves all ten Darwin C arguments");
+    require(validTranslatedBridgeABI(resolverQueryABI), "resolver query ABI validates");
+    const auto getnameinfoABI = darwinBridgeABIForSymbol("_getnameinfo");
+    require(getnameinfoABI.result == TranslatedBridgeValueClass::GPR &&
+                getnameinfoABI.argumentCount == 7,
+            "getnameinfo preserves its sockaddr and output-buffer ABI");
+    require(validTranslatedBridgeABI(getnameinfoABI), "getnameinfo ABI validates");
+
     const auto mutationABI = darwinBridgeABIForSymbol("_objc_enumerationMutation");
     require(mutationABI.result == TranslatedBridgeValueClass::Void &&
                 mutationABI.argumentCount == 1,
             "Objective-C enumeration mutation ABI is preserved");
     require(validTranslatedBridgeABI(mutationABI), "enumeration mutation ABI validates");
+
+    const auto proxySettingsABI = darwinBridgeABIForSymbol("_CFNetworkCopySystemProxySettings");
+    require(proxySettingsABI.result == TranslatedBridgeValueClass::GPR &&
+                proxySettingsABI.argumentCount == 0,
+            "CFNetworkCopySystemProxySettings preserves its no-argument ABI");
+    require(validTranslatedBridgeABI(proxySettingsABI),
+            "CFNetworkCopySystemProxySettings ABI validates");
+    const auto pacABI = darwinBridgeABIForSymbol("_CFNetworkExecuteProxyAutoConfigurationURL");
+    require(pacABI.result == TranslatedBridgeValueClass::GPR &&
+                pacABI.argumentCount == 4,
+            "CFNetwork PAC execution preserves its four GPR arguments");
+    require(validTranslatedBridgeABI(pacABI), "CFNetwork PAC ABI validates");
 
     const auto unknown = darwinBridgeABIForSymbol("_mosaic_unknown_symbol");
     require(unknown.callingConvention ==

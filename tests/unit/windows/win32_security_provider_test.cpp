@@ -61,6 +61,34 @@ int main() {
         return static_cast<int32_t>(result.x0);
     };
 
+    const auto securityData = runtime::win32SecurityRuntimeData();
+    require(securityData.address != 0 && securityData.size >= 11 * sizeof(uint64_t),
+            "Security publishes stable Keychain data slots");
+
+    for (const auto symbol : {"_kSecAttrAccount", "_kSecAttrProtocol",
+                              "_kSecClass", "_kSecClassInternetPassword",
+                              "_kSecReturnData", "_kSecValueData"}) {
+        uint64_t address = 0;
+        bool handled = false;
+        auto status = runtime::resolveWin32SecurityProviderSymbol(
+            symbol, address, handled);
+        require(status && handled && address != 0,
+                "Security Keychain data symbol resolves");
+        uint64_t value = 0;
+        std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(value));
+        require(value != 0, "Security Keychain data slot contains a CFStringRef");
+    }
+
+    const uint64_t query = runtime::win32CoreFoundationCreateOpaque();
+    const uint64_t keychainOut = addressOf(scratch, 48);
+    const uint64_t keychainSentinel = 0x1111222233334444ULL;
+    std::memcpy(scratch.data() + 48, &keychainSentinel, sizeof(keychainSentinel));
+    require(invoke("_SecItemCopyMatching", {query, keychainOut}) == -25300,
+            "SecItemCopyMatching reports errSecItemNotFound without a host credential");
+    uint64_t keychainResult = keychainSentinel;
+    std::memcpy(&keychainResult, scratch.data() + 48, sizeof(keychainResult));
+    require(keychainResult == 0, "SecItemCopyMatching clears an unavailable result");
+
     const uint64_t requirementText = runtime::win32CoreFoundationCreateString(
         "entitlement[\"com.apple.security.app-sandbox\"] exists", true);
     const uint64_t requirementOut = addressOf(scratch, 0);

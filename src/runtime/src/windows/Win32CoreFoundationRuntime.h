@@ -9,6 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <mosaic/core/Status.h>
 
@@ -31,6 +32,9 @@ core::Status win32CoreFoundationSetApplicationContext(
 uint64_t win32CoreFoundationCreateString(std::string_view text, bool immortal = true);
 uint64_t win32CoreFoundationCreateArray(std::span<const uint64_t> values);
 uint64_t win32CoreFoundationCreateBoolean(bool value);
+uint64_t win32CoreFoundationCreateNumber(int64_t value);
+uint64_t win32CoreFoundationCreateDictionary(
+    std::span<const std::pair<uint64_t, uint64_t>> entries);
 uint64_t win32CoreFoundationCreateURL(std::string_view path, bool immortal = true);
 uint64_t win32CoreFoundationCreateOpaque();
 bool win32CoreFoundationStringValue(

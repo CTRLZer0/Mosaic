@@ -30,6 +30,8 @@ namespace mosaic::runtime::detail {
 namespace {
 
 constexpr uint64_t kStderrToken = 2;
+std::atomic<uint64_t> gNextPThreadToken{1};
+thread_local uint64_t gCurrentPThreadToken = 0;
 
 std::string_view bareSymbol(std::string_view symbol) {
     if (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);
@@ -95,9 +97,9 @@ struct Win32LibSystemPrimitives::Impl {
         return entry;
     }
     uint64_t threadToken() {
-        static std::atomic<uint64_t> next{1};
-        thread_local const uint64_t token = next.fetch_add(1, std::memory_order_relaxed);
-        return token;
+        if (gCurrentPThreadToken == 0)
+            gCurrentPThreadToken = gNextPThreadToken.fetch_add(1, std::memory_order_relaxed);
+        return gCurrentPThreadToken;
     }
 };
 
@@ -579,6 +581,14 @@ uint64_t Win32LibSystemPrimitives::heapAddress() const noexcept {
 
 size_t Win32LibSystemPrimitives::heapSize() const noexcept {
     return impl_ ? impl_->heap.capacity() : 0;
+}
+
+uint64_t Win32LibSystemPrimitives::currentThreadToken() {
+    return impl_ ? impl_->threadToken() : 0;
+}
+
+void Win32LibSystemPrimitives::adoptCurrentThreadToken(uint64_t token) {
+    if (token != 0) gCurrentPThreadToken = token;
 }
 
 }  // namespace mosaic::runtime::detail

@@ -27,7 +27,9 @@ constexpr size_t kArenaSize = 64U * 1024U;
 constexpr uint64_t kStringTypeId = 0x4d5343460001ULL;
 constexpr uint64_t kArrayTypeId = 0x4d5343460002ULL;
 constexpr uint64_t kBooleanTypeId = 0x4d5343460003ULL;
-enum class ObjectKind { String, Array, Boolean, URL, Bundle, Opaque };
+constexpr uint64_t kDictionaryTypeId = 0x4d5343460004ULL;
+constexpr uint64_t kNumberTypeId = 0x4d5343460005ULL;
+enum class ObjectKind { String, Array, Boolean, Dictionary, Number, URL, Bundle, Opaque };
 
 struct Object {
     ObjectKind kind = ObjectKind::String;
@@ -35,7 +37,9 @@ struct Object {
     bool immortal = false;
     std::string text;
     std::vector<uint64_t> values;
+    std::vector<std::pair<uint64_t, uint64_t>> entries;
     bool booleanValue = false;
+    int64_t numberValue = 0;
 };
 
 std::string_view bareSymbol(std::string_view symbol) {
@@ -95,6 +99,26 @@ struct State {
         object.kind = ObjectKind::Boolean;
         object.immortal = true;
         object.booleanValue = value;
+        objects.emplace(address, std::move(object));
+        return address;
+    }
+
+    uint64_t createNumber(int64_t value) {
+        const uint64_t address = allocate(16, 8);
+        if (address == 0) return 0;
+        Object object;
+        object.kind = ObjectKind::Number;
+        object.numberValue = value;
+        objects.emplace(address, std::move(object));
+        return address;
+    }
+
+    uint64_t createDictionary(std::vector<std::pair<uint64_t, uint64_t>> entries = {}) {
+        const uint64_t address = allocate(16, 8);
+        if (address == 0) return 0;
+        Object object;
+        object.kind = ObjectKind::Dictionary;
+        object.entries = std::move(entries);
         objects.emplace(address, std::move(object));
         return address;
     }
@@ -230,11 +254,23 @@ uint64_t typeIdFor(const exec::AArch64GuestServiceCallFrame& frame,
             if (found->second.kind == ObjectKind::String) return kStringTypeId;
             if (found->second.kind == ObjectKind::Array) return kArrayTypeId;
             if (found->second.kind == ObjectKind::Boolean) return kBooleanTypeId;
+            if (found->second.kind == ObjectKind::Dictionary) return kDictionaryTypeId;
+            if (found->second.kind == ObjectKind::Number) return kNumberTypeId;
             return 0;
         }
     }
     std::string ignored;
     return readConstantString(frame, address, ignored) ? kStringTypeId : 0;
+}
+
+bool dictionaryKeysEqualLocked(const State& value, uint64_t lhs, uint64_t rhs) {
+    if (lhs == rhs) return true;
+    const auto left = value.objects.find(lhs);
+    const auto right = value.objects.find(rhs);
+    return left != value.objects.end() && right != value.objects.end() &&
+           left->second.kind == ObjectKind::String &&
+           right->second.kind == ObjectKind::String &&
+           left->second.text == right->second.text;
 }
 
 core::Status bindCall(std::string_view symbolName,
@@ -436,6 +472,112 @@ core::Status bindCall(std::string_view symbolName,
                     ? found->second.values[index] : 0;
                 return core::Status::ok();
             }
+            if (symbol == "CFDictionaryGetTypeID") {
+                frame.generalPurpose[0] = kDictionaryTypeId;
+                return core::Status::ok();
+            }
+            if (symbol == "CFDictionaryCreateMutable") {
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = state().createDictionary();
+                return frame.generalPurpose[0] != 0
+                    ? core::Status::ok()
+                    : core::Status::error(core::StatusCode::InternalError,
+                                          "CoreFoundation guest arena is exhausted");
+            }
+            if (symbol == "CFDictionaryAddValue") {
+                const uint64_t dictionary = frame.generalPurpose[0];
+                const uint64_t key = frame.generalPurpose[1];
+                const uint64_t value = frame.generalPurpose[2];
+                std::lock_guard lock(state().mutex);
+                const auto found = state().objects.find(dictionary);
+                if (found == state().objects.end() ||
+                    found->second.kind != ObjectKind::Dictionary) {
+                    return core::Status::error(core::StatusCode::InvalidArgument,
+                                               "CFDictionaryAddValue requires a Mosaic dictionary");
+                }
+                auto& entries = found->second.entries;
+                const auto existing = std::find_if(entries.begin(), entries.end(),
+                    [&](const auto& entry) {
+                        return dictionaryKeysEqualLocked(state(), entry.first, key);
+                    });
+                if (existing == entries.end()) entries.emplace_back(key, value);
+                else existing->second = value;
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "CFDictionaryGetValue") {
+                const uint64_t dictionary = frame.generalPurpose[0];
+                const uint64_t key = frame.generalPurpose[1];
+                std::lock_guard lock(state().mutex);
+                const auto found = state().objects.find(dictionary);
+                if (found == state().objects.end() ||
+                    found->second.kind != ObjectKind::Dictionary) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                const auto existing = std::find_if(found->second.entries.begin(),
+                    found->second.entries.end(), [&](const auto& entry) {
+                        return dictionaryKeysEqualLocked(state(), entry.first, key);
+                    });
+                frame.generalPurpose[0] = existing == found->second.entries.end()
+                    ? 0 : existing->second;
+                return core::Status::ok();
+            }
+            if (symbol == "CFNumberGetValue") {
+                int64_t value = 0;
+                {
+                    std::lock_guard lock(state().mutex);
+                    const auto found = state().objects.find(frame.generalPurpose[0]);
+                    if (found == state().objects.end() ||
+                        found->second.kind != ObjectKind::Number) {
+                        frame.generalPurpose[0] = 0;
+                        return core::Status::ok();
+                    }
+                    value = found->second.numberValue;
+                }
+                const uint64_t destinationAddress = frame.generalPurpose[2];
+                if (destinationAddress == 0) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                const int type = static_cast<int>(frame.generalPurpose[1]);
+                size_t size = 0;
+                if (type == 1 || type == 7) size = 1;
+                else if (type == 2 || type == 8) size = 2;
+                else if (type == 3 || type == 9 || type == 12) size = 4;
+                else if (type == 4 || type == 10 || type == 11 || type == 14 ||
+                         type == 15 || type == 16 || type == 6 || type == 13) size = 8;
+                else if (type == 5) size = 4;
+                if (size == 0) { frame.generalPurpose[0] = 0; return core::Status::ok(); }
+                auto* destination = writableGuestBytes(frame, destinationAddress, size);
+                if (destination == nullptr) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "CFNumberGetValue destination is unmapped");
+                }
+                if (type == 5 || type == 12) {
+                    const float converted = static_cast<float>(value);
+                    std::memcpy(destination, &converted, sizeof(converted));
+                } else if (type == 6 || type == 13 || type == 16) {
+                    const double converted = static_cast<double>(value);
+                    std::memcpy(destination, &converted, sizeof(converted));
+                } else {
+                    std::memcpy(destination, &value, size);
+                }
+                frame.generalPurpose[0] = 1;
+                return core::Status::ok();
+            }
+            if (symbol == "CFStringCompare") {
+                std::string lhs;
+                std::string rhs;
+                if (!stringValue(frame, frame.generalPurpose[0], lhs) ||
+                    !stringValue(frame, frame.generalPurpose[1], rhs)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                const int64_t comparison = lhs < rhs ? -1 : (lhs > rhs ? 1 : 0);
+                frame.generalPurpose[0] = static_cast<uint64_t>(comparison);
+                return core::Status::ok();
+            }
             if (symbol == "CFStringGetCString") {
                 std::string value;
                 if (!stringValue(frame, frame.generalPurpose[0], value)) {
@@ -513,6 +655,16 @@ uint64_t win32CoreFoundationCreateBoolean(bool value) {
     std::lock_guard lock(state().mutex);
     return state().createBoolean(value);
 }
+uint64_t win32CoreFoundationCreateNumber(int64_t value) {
+    std::lock_guard lock(state().mutex);
+    return state().createNumber(value);
+}
+uint64_t win32CoreFoundationCreateDictionary(
+    std::span<const std::pair<uint64_t, uint64_t>> entries) {
+    std::lock_guard lock(state().mutex);
+    return state().createDictionary(
+        std::vector<std::pair<uint64_t, uint64_t>>(entries.begin(), entries.end()));
+}
 uint64_t win32CoreFoundationCreateURL(std::string_view path, bool immortal) {
     std::lock_guard lock(state().mutex);
     return state().createURL(std::string(path), immortal);
@@ -567,6 +719,9 @@ core::Status bindWin32CoreFoundationSymbol(
         symbol == "CFURLGetFileSystemRepresentation" ||
         symbol == "CFArrayCreate" || symbol == "CFArrayGetCount" ||
         symbol == "CFArrayGetValueAtIndex" || symbol == "CFArrayGetTypeID" ||
+        symbol == "CFDictionaryCreateMutable" || symbol == "CFDictionaryAddValue" ||
+        symbol == "CFDictionaryGetTypeID" || symbol == "CFDictionaryGetValue" ||
+        symbol == "CFNumberGetValue" || symbol == "CFStringCompare" ||
         symbol == "CFBooleanGetTypeID" || symbol == "CFBooleanGetValue" ||
         symbol == "CFGetTypeID" || symbol == "CFLocaleCopyPreferredLanguages";
     const bool supportedTail = symbol == "CFPreferencesCopyAppValue" ||

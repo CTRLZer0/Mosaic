@@ -140,6 +140,40 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     if (symbol == "CFArrayCreate") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
     }
+    if (symbol == "CFDictionaryCreateMutable") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "CFDictionaryAddValue") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"CFDictionaryGetValue", "CFStringCompare"})) {
+        return symbol == "CFDictionaryGetValue"
+            ? cABI(Value::GPR, {Value::GPR, Value::GPR})
+            : cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "CFDictionaryGetTypeID") return cABI(Value::GPR, {});
+    if (symbol == "CFNumberGetValue") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "CFNetworkCopySystemProxySettings") return cABI(Value::GPR, {});
+    if (symbol == "CFNetworkExecuteProxyAutoConfigurationURL") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "SCNetworkReachabilityCreateWithAddress") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "SCNetworkReachabilityCreateWithAddressPair") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "SCNetworkReachabilityGetFlags") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "SCNetworkReachabilitySetCallback") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "SCNetworkReachabilitySetDispatchQueue") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
 
     if (symbol == "CFBundleGetMainBundle") return cABI(Value::GPR, {});
     if (symbolIsAny(symbol, {"CFBundleGetIdentifier", "CFBundleCopyBuiltInPlugInsURL",
@@ -229,6 +263,18 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
                              "dispatch_get_main_queue", "dispatch_group_create"})) {
         return cABI(Value::GPR, {});
     }
+    if (symbol == "getaddrinfo") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "freeaddrinfo") return cABI(Value::Void, {Value::GPR});
+    if (symbol == "getnameinfo") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR,
+                                Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "if_nametoindex") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "socket") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
     if (symbolIsAny(symbol, {"close", "arc4random_uniform", "getenv", "unsetenv",
                              "pthread_mutex_lock", "pthread_mutex_unlock",
                              "pthread_getspecific", "pthread_key_delete", "dlclose",
@@ -305,6 +351,17 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     if (symbol == "pthread_create") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
     }
+    if (symbol == "pthread_detach" || symbol == "pthread_attr_init" ||
+        symbol == "pthread_attr_destroy") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "pthread_attr_setdetachstate" ||
+        symbol == "pthread_attr_setstacksize" ||
+        symbol == "pthread_attr_setinheritsched" ||
+        symbol == "pthread_attr_setschedpolicy" ||
+        symbol == "pthread_attr_setschedparam") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
 
     if (symbolIsAny(symbol, {"dispatch_async", "dispatch_sync", "dispatch_once"})) {
         return cABI(Value::Void, {Value::GPR, Value::GPR});
@@ -322,6 +379,28 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::GPR, {});
     }
     if (symbol == "dispatch_queue_create") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "res_9_dn_expand") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR,
+                                Value::GPR, Value::GPR});
+    }
+    if (symbol == "res_9_ninit") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "res_9_nclose") return cABI(Value::Void, {Value::GPR});
+    if (symbol == "res_9_nmkquery") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR,
+                                Value::GPR, Value::GPR, Value::GPR, Value::GPR,
+                                Value::GPR, Value::GPR});
+    }
+    if (symbol == "res_9_nsend") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR,
+                                Value::GPR, Value::GPR});
+    }
+    if (symbol == "res_9_setservers") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
+    }
+
+    if (symbol == "SecItemCopyMatching") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
 

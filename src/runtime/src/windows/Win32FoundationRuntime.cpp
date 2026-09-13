@@ -31,6 +31,7 @@ constexpr size_t kStringArenaSize = 128U * 1024U;
 enum class ObjectKind {
     String,
     Array,
+    UserDefaults,
     Generic,
 };
 
@@ -48,7 +49,11 @@ struct State {
     void* nsObjectClass = nullptr;
     void* nsStringClass = nullptr;
     void* nsArrayClass = nullptr;
+    void* nsUserDefaultsClass = nullptr;
+    uint64_t standardUserDefaults = 0;
     std::unordered_map<uint64_t, ObjectPayload> objects;
+    std::unordered_map<std::string, uint64_t> defaultObjects;
+    std::unordered_map<std::string, uint64_t> defaultScalars;
 };
 
 State& state() {
@@ -64,7 +69,8 @@ std::string_view bareSymbol(std::string_view symbol) {
 core::Status ensureClasses() {
     auto& value = state();
     if (value.nsObjectClass != nullptr && value.nsStringClass != nullptr &&
-        value.nsArrayClass != nullptr) return core::Status::ok();
+        value.nsArrayClass != nullptr && value.nsUserDefaultsClass != nullptr)
+        return core::Status::ok();
 
     auto status = objc::ensureWindowsHostClass(
         "NSObject", {}, value.nsObjectClass);
@@ -72,9 +78,14 @@ core::Status ensureClasses() {
     status = objc::ensureWindowsHostClass(
         "NSString", "NSObject", value.nsStringClass);
     if (!status) return status;
-    return objc::ensureWindowsHostClass(
+    status = objc::ensureWindowsHostClass(
         "NSArray", "NSObject", value.nsArrayClass);
-}uint64_t allocateUtf8Locked(State& value, std::string_view text) {
+    if (!status) return status;
+    return objc::ensureWindowsHostClass(
+        "NSUserDefaults", "NSObject", value.nsUserDefaultsClass);
+}
+
+uint64_t allocateUtf8Locked(State& value, std::string_view text) {
     const size_t size = text.size() + 1U;
     const size_t aligned = (value.stringArenaOffset + 7U) & ~size_t{7U};
     if (aligned > value.stringArena.size() ||
@@ -120,6 +131,8 @@ std::optional<ObjectKind> classKind(uint64_t token) {
         return ObjectKind::String;
     if (token == reinterpret_cast<uint64_t>(state().nsArrayClass))
         return ObjectKind::Array;
+    if (token == reinterpret_cast<uint64_t>(state().nsUserDefaultsClass))
+        return ObjectKind::UserDefaults;
     if (token == reinterpret_cast<uint64_t>(state().nsObjectClass))
         return ObjectKind::Generic;
     return std::nullopt;
@@ -195,6 +208,29 @@ std::string userPath(uint64_t directory, bool expandTilde) {
     return createArray(std::move(strings));
 }
 
+uint64_t standardUserDefaultsObject() {
+    if (!ensureClasses()) return 0;
+    {
+        std::lock_guard lock(state().mutex);
+        if (state().standardUserDefaults != 0) return state().standardUserDefaults;
+    }
+    void* object = objc::createWindowsHostObject(state().nsUserDefaultsClass);
+    if (object == nullptr) return 0;
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    std::lock_guard lock(state().mutex);
+    if (state().standardUserDefaults == 0) {
+        state().standardUserDefaults = token;
+        state().objects.emplace(token, ObjectPayload{ObjectKind::UserDefaults});
+        return token;
+    }
+    return state().standardUserDefaults;
+}
+
+bool defaultsKey(const exec::AArch64GuestServiceCallFrame& frame,
+                 uint64_t token, std::string& key) {
+    return token != 0 && win32FoundationStringValue(frame, token, key);
+}
+
 core::Status dispatchClassMessage(
     exec::AArch64GuestServiceCallFrame& frame,
     ObjectKind kind, std::string_view selector, bool& handled) {
@@ -213,6 +249,14 @@ core::Status dispatchClassMessage(
     }
     if (kind == ObjectKind::Array && selector == "arrayWithObject:") {
         frame.generalPurpose[0] = createArray({frame.generalPurpose[2]});
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::UserDefaults && selector == "standardUserDefaults") {
+        frame.generalPurpose[0] = standardUserDefaultsObject();
+        if (frame.generalPurpose[0] == 0) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "NSUserDefaults singleton allocation failed");
+        }
         return core::Status::ok();
     }
     handled = false;
@@ -272,6 +316,61 @@ core::Status dispatchArrayMessage(
     return core::Status::ok();
 }
 
+core::Status dispatchUserDefaultsMessage(
+    exec::AArch64GuestServiceCallFrame& frame, std::string_view selector, bool& handled) {
+    handled = true;
+    if (selector == "init") {
+        return core::Status::ok();
+    }
+    if (selector == "synchronize") {
+        frame.generalPurpose[0] = 1;
+        return core::Status::ok();
+    }
+
+    std::string key;
+    if (selector == "objectForKey:" || selector == "stringForKey:" ||
+        selector == "boolForKey:" || selector == "integerForKey:" ||
+        selector == "removeObjectForKey:") {
+        if (!defaultsKey(frame, frame.generalPurpose[2], key)) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        std::lock_guard lock(state().mutex);
+        if (selector == "removeObjectForKey:") {
+            state().defaultObjects.erase(key);
+            state().defaultScalars.erase(key);
+            return core::Status::ok();
+        }
+        if (selector == "objectForKey:" || selector == "stringForKey:") {
+            const auto found = state().defaultObjects.find(key);
+            frame.generalPurpose[0] = found == state().defaultObjects.end() ? 0 : found->second;
+        } else {
+            const auto found = state().defaultScalars.find(key);
+            frame.generalPurpose[0] = found == state().defaultScalars.end() ? 0 : found->second;
+        }
+        return core::Status::ok();
+    }
+
+    if (selector == "setObject:forKey:" || selector == "setBool:forKey:" ||
+        selector == "setInteger:forKey:") {
+        if (!defaultsKey(frame, frame.generalPurpose[3], key))
+            return core::Status::ok();
+        std::lock_guard lock(state().mutex);
+        if (selector == "setObject:forKey:") {
+            if (frame.generalPurpose[2] == 0) state().defaultObjects.erase(key);
+            else state().defaultObjects.insert_or_assign(key, frame.generalPurpose[2]);
+            state().defaultScalars.erase(key);
+        } else {
+            state().defaultScalars.insert_or_assign(key, frame.generalPurpose[2]);
+            state().defaultObjects.erase(key);
+        }
+        return core::Status::ok();
+    }
+
+    handled = false;
+    return core::Status::ok();
+}
+
 }  // namespace
 
 uint64_t win32FoundationStringConstant(std::string_view text) {
@@ -318,7 +417,15 @@ bool allocateWin32FoundationObject(uint64_t classToken,
 
     if (*kind == ObjectKind::String) objectToken = createString({});
     else if (*kind == ObjectKind::Array) objectToken = createArray({});
-    else {
+    else if (*kind == ObjectKind::UserDefaults) {
+        void* object = objc::createWindowsHostObject(
+            reinterpret_cast<void*>(classToken));
+        objectToken = reinterpret_cast<uint64_t>(object);
+        if (objectToken != 0) {
+            std::lock_guard lock(state().mutex);
+            state().objects.emplace(objectToken, ObjectPayload{ObjectKind::UserDefaults});
+        }
+    } else {
         void* object = objc::createWindowsHostObject(
             reinterpret_cast<void*>(classToken));
         objectToken = reinterpret_cast<uint64_t>(object);
@@ -352,6 +459,8 @@ core::Status dispatchWin32FoundationMessage(
         return dispatchStringMessage(frame, payload, selector, handled);
     if (payload.kind == ObjectKind::Array)
         return dispatchArrayMessage(frame, payload, selector, handled);
+    if (payload.kind == ObjectKind::UserDefaults)
+        return dispatchUserDefaultsMessage(frame, selector, handled);
     if (selector == "init") {
         frame.generalPurpose[0] = receiver;
         handled = true;

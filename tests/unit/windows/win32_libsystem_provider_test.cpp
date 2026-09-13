@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "windows/Win32LibSystemProvider.h"
 
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include <mosaic/exec/AArch64GuestExecutor.h>
@@ -32,6 +35,8 @@ int main() {
             "Darwin libSystem install name is recognized");
     require(runtime::isWin32LibSystemInstallName("@rpath/MSys.framework/MSys"),
             "MSys facade install name is recognized");
+    require(runtime::isWin32LibSystemInstallName("/usr/lib/libresolv.9.dylib"),
+            "Darwin libresolv install name shares the system provider");
     require(!runtime::isWin32LibSystemInstallName("/usr/lib/libobjc.A.dylib"),
             "non-libSystem provider is rejected");
 
@@ -72,7 +77,62 @@ int main() {
         ++atExitCalls;
         return mosaic::core::Status::ok();
     };
+    std::atomic<bool> pthreadInvoked{false};
+    const auto contractThread = std::this_thread::get_id();
+    loader.invokeGuest = [&](uint64_t function, uint64_t argument, size_t stackSize, uint64_t& result) {
+        require(function == 0x44440000ULL, "pthread forwards the guest start routine");
+        require(stackSize == 0, "pthread default attributes preserve the default guest stack request");
+        require(std::this_thread::get_id() != contractThread, "pthread start routine runs on a host thread");
+        pthreadInvoked.store(true, std::memory_order_release);
+        result = argument ^ 0x55aa55aa55aa55aaULL;
+        return mosaic::core::Status::ok();
+    };
     runtime::configureWin32LibSystemDynamicLoader(state, std::move(loader));
+
+    uint64_t pthreadCreate = 0;
+    mosaic::core::Status status = mosaic::core::Status::ok();
+    handled = false;
+    status = runtime::bindWin32LibSystemProviderSymbol(
+        "_pthread_create", bridge, state, pthreadCreate, handled);
+    require(status && handled && pthreadCreate != 0,
+            "pthread_create binds through the libSystem lifecycle adapter");
+    uint64_t pthreadJoin = 0;
+    handled = false;
+    status = runtime::bindWin32LibSystemProviderSymbol(
+        "_pthread_join", bridge, state, pthreadJoin, handled);
+    require(status && handled && pthreadJoin != 0,
+            "pthread_join binds through the libSystem lifecycle adapter");
+    std::array<uint64_t, 2> pthreadStorage{};
+    std::vector<exec::AArch64GuestMemoryRegion> pthreadMemory{
+        bridge.memoryRegion(),
+        {reinterpret_cast<uint64_t>(pthreadStorage.data()),
+         reinterpret_cast<uint8_t*>(pthreadStorage.data()), sizeof(pthreadStorage),
+         exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write}};
+    exec::AArch64GuestCall pthreadCreateCall;
+    pthreadCreateCall.entryPoint = pthreadCreate;
+    pthreadCreateCall.arguments[0] = reinterpret_cast<uint64_t>(&pthreadStorage[0]);
+    pthreadCreateCall.arguments[1] = 0;
+    pthreadCreateCall.arguments[2] = 0x44440000ULL;
+    pthreadCreateCall.arguments[3] = 0x123456789abcdef0ULL;
+    pthreadCreateCall.argumentCount = 4;
+    pthreadCreateCall.serviceDispatcher = &bridge;
+    exec::AArch64GuestCallResult pthreadCreateResult;
+    auto pthreadStatus = lifetimeExecutor->invoke(
+        pthreadCreateCall, pthreadMemory, pthreadCreateResult);
+    require(pthreadStatus && pthreadCreateResult.x0 == 0 && pthreadStorage[0] != 0,
+            "pthread_create returns a stable opaque Darwin pthread_t");
+    exec::AArch64GuestCall pthreadJoinCall;
+    pthreadJoinCall.entryPoint = pthreadJoin;
+    pthreadJoinCall.arguments[0] = pthreadStorage[0];
+    pthreadJoinCall.arguments[1] = reinterpret_cast<uint64_t>(&pthreadStorage[1]);
+    pthreadJoinCall.argumentCount = 2;
+    pthreadJoinCall.serviceDispatcher = &bridge;
+    exec::AArch64GuestCallResult pthreadJoinResult;
+    pthreadStatus = lifetimeExecutor->invoke(pthreadJoinCall, pthreadMemory, pthreadJoinResult);
+    require(pthreadStatus && pthreadJoinResult.x0 == 0 &&
+                pthreadInvoked.load(std::memory_order_acquire) &&
+                pthreadStorage[1] == (0x123456789abcdef0ULL ^ 0x55aa55aa55aa55aaULL),
+            "pthread_join waits for the guest routine and returns its result");
 
     uint64_t atExitTrampoline = 0;
     handled = false;
@@ -80,7 +140,7 @@ int main() {
         "___cxa_atexit", bridge, state, atExitTrampoline, handled);
     require(atExitBind && handled && atExitTrampoline != 0,
             "__cxa_atexit binds through the libSystem provider");
-    auto status = runtime::bindWin32LibSystemProviderSymbol(
+    status = runtime::bindWin32LibSystemProviderSymbol(
         "_exit", bridge, state, guestAddress, handled);
     require(status && handled && guestAddress != 0,
             "Mach-O _exit binds after Darwin symbol normalization");
@@ -128,7 +188,44 @@ int main() {
     const auto providerData = runtime::win32LibSystemProviderData(state);
     require(providerData.heapAddress != 0 && providerData.heapSize >= 64U * 1024U * 1024U,
             "libSystem exposes a mapped translated guest heap");
+    require(providerData.resolverStateAddress != 0 && providerData.resolverStateSize == 552,
+            "libSystem exposes the Darwin 64-bit resolver state layout");
 
+    handled = false;
+    guestAddress = 0;
+    status = runtime::bindWin32LibSystemProviderSymbol(
+        "__res", bridge, state, guestAddress, handled);
+    require(status && handled && guestAddress == providerData.resolverStateAddress,
+            "Darwin _res data symbol resolves to provider-owned state");
+
+    uint64_t resolverInit = 0;
+    handled = false;
+    status = runtime::bindWin32LibSystemProviderSymbol(
+        "_res_9_ninit", bridge, state, resolverInit, handled);
+    require(status && handled && resolverInit != 0,
+            "res_9_ninit binds through the typed resolver facade");
+    std::vector<exec::AArch64GuestMemoryRegion> resolverMemory{
+        bridge.memoryRegion(),
+        {providerData.resolverStateAddress,
+         reinterpret_cast<uint8_t*>(providerData.resolverStateAddress),
+         providerData.resolverStateSize,
+         exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write}};
+    exec::AArch64GuestCall resolverCall;
+    resolverCall.entryPoint = resolverInit;
+    resolverCall.arguments[0] = providerData.resolverStateAddress;
+    resolverCall.argumentCount = 1;
+    resolverCall.serviceDispatcher = &bridge;
+    exec::AArch64GuestCallResult resolverResult;
+    auto resolverStatus = lifetimeExecutor->invoke(
+        resolverCall, resolverMemory, resolverResult);
+    require(resolverStatus && resolverResult.x0 == 0,
+            "res_9_ninit initializes a writable Darwin resolver state");
+    int32_t resolverDefaults[2]{};
+    std::memcpy(resolverDefaults,
+                reinterpret_cast<const void*>(providerData.resolverStateAddress),
+                sizeof(resolverDefaults));
+    require(resolverDefaults[0] == 5 && resolverDefaults[1] == 4,
+            "Darwin resolver retransmit/retry defaults are initialized");
 
     uint64_t exp2Trampoline = 0;
     handled = false;

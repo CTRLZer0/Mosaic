@@ -147,14 +147,16 @@ int main() {
         }, objcMessageEntry);
     require(status && objcMessageEntry != 0, "Foundation objc_msgSend contract binds");
 
-    auto invokeObjc = [&](uint64_t receiver, std::string_view selector, uint64_t argument = 0) {
+    auto invokeObjc = [&](uint64_t receiver, std::string_view selector,
+                          uint64_t argument = 0, uint64_t argument2 = 0) {
         memory[0] = bridge.memoryRegion();
         mosaic::exec::AArch64GuestCall call;
         call.entryPoint = objcMessageEntry;
         call.arguments[0] = receiver;
         call.arguments[1] = objc::internSelector(selector);
         call.arguments[2] = argument;
-        call.argumentCount = 3;
+        call.arguments[3] = argument2;
+        call.argumentCount = 4;
         call.serviceDispatcher = &bridge;
         mosaic::exec::AArch64GuestCallResult result;
         auto invokeStatus = executor->invoke(call, memory, result);
@@ -163,12 +165,37 @@ int main() {
         return result.x0;
     };
 
+    uint64_t defaultsClass = 0;
+    handled = false;
+    status = runtime::resolveWin32FoundationProviderSymbol(
+        "_OBJC_CLASS_$_NSUserDefaults", defaultsClass, handled);
+    require(status && handled && defaultsClass != 0,
+            "NSUserDefaults class resolves through the Foundation provider");
+    const uint64_t defaults = invokeObjc(defaultsClass, "standardUserDefaults");
+    require(defaults != 0 && defaults == invokeObjc(defaultsClass, "standardUserDefaults"),
+            "standardUserDefaults returns a stable process singleton");
+    const uint64_t defaultsKey = runtime::win32FoundationStringConstant("contract-key");
+    require(defaultsKey != 0, "NSUserDefaults key is represented by NSString");
+    require(invokeObjc(defaults, "integerForKey:", defaultsKey) == 0,
+            "NSUserDefaults missing integer defaults to zero");
+    (void)invokeObjc(defaults, "setInteger:forKey:", 42, defaultsKey);
+    require(invokeObjc(defaults, "integerForKey:", defaultsKey) == 42,
+            "NSUserDefaults preserves integer values for the process");
+
     const uint64_t temporaryDirectory = invoke("_NSTemporaryDirectory", {});
     require(temporaryDirectory != 0, "NSTemporaryDirectory returns an NSString");
     const uint64_t temporaryUtf8 = invokeObjc(temporaryDirectory, "UTF8String");
     require(temporaryUtf8 != 0 &&
             std::string_view(reinterpret_cast<const char*>(temporaryUtf8)) == "/tmp/",
             "NSTemporaryDirectory uses Mosaic's guest /tmp namespace");
+    (void)invokeObjc(defaults, "setObject:forKey:", temporaryDirectory, defaultsKey);
+    require(invokeObjc(defaults, "objectForKey:", defaultsKey) == temporaryDirectory,
+            "NSUserDefaults preserves object values for the process");
+    require(invokeObjc(defaults, "synchronize") == 1,
+            "NSUserDefaults synchronize reports success");
+    (void)invokeObjc(defaults, "removeObjectForKey:", defaultsKey);
+    require(invokeObjc(defaults, "objectForKey:", defaultsKey) == 0,
+            "NSUserDefaults removes object values by key");
 
     const uint64_t searchPaths = invoke("_NSSearchPathForDirectoriesInDomains", {5, 1, 1});
     require(searchPaths != 0, "NSSearchPath returns an NSArray object");

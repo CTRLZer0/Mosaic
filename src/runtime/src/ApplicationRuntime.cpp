@@ -48,7 +48,9 @@
 #include "windows/Win32OpenGLProvider.h"
 #include "windows/Win32TextInputSourcesProvider.h"
 #include "windows/Win32ImageIOProvider.h"
+#include "windows/Win32CFNetworkProvider.h"
 #include "windows/Win32CoreTextProvider.h"
+#include "windows/Win32SecurityProvider.h"
 #include "windows/Win32LibObjCProvider.h"
 #include "windows/Win32UniformTypeIdentifiersProvider.h"
 #include "windows/Win32IOKitProvider.h"
@@ -654,6 +656,20 @@ ApplicationRuntime::ApplicationRuntime(
         if (!method.has_value()) {
             uint64_t isa = 0;
             if (!readGuestU64(frame, receiver, isa)) {
+#if defined(_WIN32)
+                uint64_t hostClass = 0;
+                if (objc::windowsHostObjectClass(receiver, hostClass)) {
+                    std::string className;
+                    const uint64_t nameClass = objc::isWindowsHostClass(
+                        reinterpret_cast<void*>(receiver)) ? receiver : hostClass;
+                    (void)objc::windowsRuntimeClassName(nameClass, className);
+                    return core::Status::error(
+                        core::StatusCode::Unsupported,
+                        "objc_msgSend unhandled Windows host selector " +
+                        std::string(objc::selectorName(selector)) + " for " +
+                        (className.empty() ? std::string("<unknown>") : className));
+                }
+#endif
                 return core::Status::error(
                     core::StatusCode::InvalidFormat,
                     "objc_msgSend receiver is outside readable guest memory");
@@ -1189,11 +1205,23 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 reinterpret_cast<const void*>(imageIOData.address),
                 imageIOData.size, translatedMemory);
         }
+        const auto cfNetworkData = detail::win32CFNetworkRuntimeData();
+        if (cfNetworkData.address != 0 && cfNetworkData.size != 0) {
+            appendReadOnlyHostRegion(
+                reinterpret_cast<const void*>(cfNetworkData.address),
+                cfNetworkData.size, translatedMemory);
+        }
         const auto coreTextData = detail::win32CoreTextRuntimeData();
         if (coreTextData.address != 0 && coreTextData.size != 0) {
             appendReadOnlyHostRegion(
                 reinterpret_cast<const void*>(coreTextData.address),
                 coreTextData.size, translatedMemory);
+        }
+        const auto securityData = detail::win32SecurityRuntimeData();
+        if (securityData.address != 0 && securityData.size != 0) {
+            appendReadOnlyHostRegion(
+                reinterpret_cast<const void*>(securityData.address),
+                securityData.size, translatedMemory);
         }
         const auto utiData = detail::win32UniformTypeIdentifiersRuntimeData();
         if (utiData.address != 0 && utiData.size != 0) {
@@ -1238,6 +1266,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 appendReadOnlyHostRegion(
                     reinterpret_cast<const void*>(data.dispatchMainQueueAddress),
                     data.dispatchMainQueueSize, translatedMemory);
+            }
+            if (data.resolverStateAddress != 0 && data.resolverStateSize != 0) {
+                appendReadWriteHostRegion(
+                    reinterpret_cast<void*>(data.resolverStateAddress),
+                    data.resolverStateSize, translatedMemory);
             }
             if (data.heapAddress != 0 && data.heapSize != 0) {
                 translatedMemory.push_back({
@@ -1398,6 +1431,43 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             }
             translatedTerminators.push_back({function, argument, dso});
             return core::Status::ok();
+        };
+        dynamicLoader.invokeGuest = [&translatedMemory, &translatedBridge](
+            uint64_t function, uint64_t argument, size_t requestedStackSize,
+            uint64_t& result) {
+            if (function == 0 || translatedBridge == nullptr) {
+                return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "pthread guest start routine is unavailable");
+            }
+            auto executor = exec::makeDynarmicAArch64GuestExecutor();
+            if (executor == nullptr) {
+                return core::Status::error(core::StatusCode::Unsupported,
+                                           "pthread has no ARM64 DBT executor");
+            }
+            constexpr size_t kDefaultPThreadStackBytes = 8U * 1024U * 1024U;
+            constexpr size_t kMaximumPThreadStackBytes = 64U * 1024U * 1024U;
+            const size_t stackBytes = requestedStackSize == 0
+                ? kDefaultPThreadStackBytes : requestedStackSize;
+            if (stackBytes > kMaximumPThreadStackBytes) {
+                return core::Status::error(core::StatusCode::Unsupported,
+                                           "pthread guest stack request is too large");
+            }
+            exec::GuestStack stack;
+            auto status = exec::GuestStack::allocate(stackBytes, stack);
+            if (!status) return status;
+            status = stack.alignCursor(16U);
+            if (!status) return status;
+            auto memory = translatedMemory;
+            memory.push_back({
+                reinterpret_cast<uint64_t>(stack.usableBegin()), stack.usableBegin(),
+                static_cast<size_t>(stack.usableEnd() - stack.usableBegin()),
+                exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write});
+            std::array<uint64_t, 8> args{};
+            args[0] = argument;
+            return invokeTranslatedGuest(
+                *executor, function, args, 1,
+                reinterpret_cast<uint64_t>(stack.cursor()), memory, result,
+                translatedBridge.get());
         };
         dynamicLoader.addressInfo = [visitLoadedImage](
             uint64_t address, detail::Win32GuestAddressInfo& out) {

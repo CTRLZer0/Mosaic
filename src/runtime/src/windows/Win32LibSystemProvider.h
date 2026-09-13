@@ -42,6 +42,8 @@ struct Win32LibSystemProviderData {
     size_t machTaskSelfSize = 0;
     uint64_t dispatchMainQueueAddress = 0;
     size_t dispatchMainQueueSize = 0;
+    uint64_t resolverStateAddress = 0;
+    size_t resolverStateSize = 0;
 };
 struct Win32GuestUnwindSections {
     uint64_t machHeader = 0;
@@ -74,6 +76,7 @@ struct Win32GuestDynamicLoader {
     std::function<bool(uint64_t address, Win32GuestUnwindSections& out)> unwindSections;
     std::function<bool(uint64_t address, Win32GuestAddressInfo& out)> addressInfo;
     std::function<core::Status(uint64_t function, uint64_t argument, uint64_t dso)> atExit;
+    std::function<core::Status(uint64_t function, uint64_t argument, size_t stackSize, uint64_t& result)> invokeGuest;
 };
 
 std::shared_ptr<Win32LibSystemProviderState>

@@ -6,10 +6,12 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <string>
@@ -122,12 +124,85 @@ struct DarwinTimezoneData {
     }
 };
 
+struct DarwinSockAddrIn {
+    uint8_t length = 0;
+    uint8_t family = 0;
+    uint16_t port = 0;
+    uint32_t address = 0;
+    std::array<uint8_t, 8> zero{};
+};
+static_assert(sizeof(DarwinSockAddrIn) == 16);
+
+struct DarwinResolverSortEntry {
+    uint32_t address = 0;
+    uint32_t mask = 0;
+};
+
+struct DarwinResolverState {
+    int32_t retrans = 5;
+    int32_t retry = 4;
+    uint64_t options = 0;
+    int32_t nscount = 0;
+    std::array<DarwinSockAddrIn, 3> nsaddrList{};
+    uint16_t id = 0;
+    uint16_t idPadding = 0;
+    std::array<uint64_t, 7> dnsrch{};
+    std::array<char, 256> defdname{};
+    uint64_t pfcode = 0;
+    uint8_t ndotsNsort = 1;
+    std::array<char, 3> unused{};
+    std::array<DarwinResolverSortEntry, 10> sortList{};
+    uint64_t qhook = 0;
+    uint64_t rhook = 0;
+    int32_t resHErrno = 0;
+    int32_t vcSock = -1;
+    uint32_t flags = 0;
+    uint32_t pad = 0;
+    std::array<uint8_t, 32> extension{};
+    uint64_t randomState = 0;
+};
+static_assert(sizeof(DarwinResolverState) == 552);
+static_assert(offsetof(DarwinResolverState, options) == 8);
+static_assert(offsetof(DarwinResolverState, nscount) == 16);
+static_assert(offsetof(DarwinResolverState, nsaddrList) == 20);
+static_assert(offsetof(DarwinResolverState, id) == 68);
+static_assert(offsetof(DarwinResolverState, dnsrch) == 72);
+static_assert(offsetof(DarwinResolverState, defdname) == 128);
+static_assert(offsetof(DarwinResolverState, pfcode) == 384);
+static_assert(offsetof(DarwinResolverState, sortList) == 396);
+static_assert(offsetof(DarwinResolverState, qhook) == 480);
+static_assert(offsetof(DarwinResolverState, rhook) == 488);
+static_assert(offsetof(DarwinResolverState, resHErrno) == 496);
+static_assert(offsetof(DarwinResolverState, vcSock) == 500);
+static_assert(offsetof(DarwinResolverState, flags) == 504);
+static_assert(offsetof(DarwinResolverState, extension) == 512);
+static_assert(offsetof(DarwinResolverState, randomState) == 544);
+
 struct SavedJumpContext {
     std::array<uint64_t, 11> calleeSavedGeneralPurpose{};
     std::array<exec::AArch64GuestVector, 8> calleeSavedVectors{};
     uint64_t linkRegister = 0;
     uint64_t stackPointer = 0;
     std::thread::id thread;
+};
+
+struct Win32PThreadRecord {
+    std::mutex mutex;
+    std::condition_variable completed;
+    std::thread hostThread;
+    uint64_t result = 0;
+    core::Status status = core::Status::ok();
+    bool finished = false;
+    bool detached = false;
+
+    ~Win32PThreadRecord() {
+        if (hostThread.joinable()) hostThread.detach();
+    }
+};
+
+struct Win32PThreadAttr {
+    int detachState = 1;
+    size_t stackSize = 0;
 };
 
 struct Win32LibSystemProviderState {
@@ -148,6 +223,7 @@ struct Win32LibSystemProviderState {
     // dispatch_get_main_queue(). Guest code treats dispatch_queue_t as opaque.
     alignas(16) std::array<uint64_t, 8> dispatchMainQueue{
         0x4d4f534149435f51ULL, 1ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL};
+    DarwinResolverState resolverState{};
     std::array<char, kReturnArenaSize> returnArena{};
     size_t returnOffset = 0;
     std::array<char, kLoaderErrorSize> loaderError{};
@@ -157,6 +233,8 @@ struct Win32LibSystemProviderState {
     std::unordered_map<int, uint64_t> signalHandlers;
     std::unordered_map<uint64_t, SavedJumpContext> jumpContexts;
     std::vector<uint64_t> removeImageCallbacks;
+    std::unordered_map<uint64_t, std::shared_ptr<Win32PThreadRecord>> pthreads;
+    std::unordered_map<uint64_t, Win32PThreadAttr> pthreadAttrs;
     Win32GuestDynamicLoader loader;
 };
 
@@ -613,6 +691,8 @@ Win32LibSystemProviderData win32LibSystemProviderData(
     data.dispatchMainQueueAddress =
         reinterpret_cast<uint64_t>(state->dispatchMainQueue.data());
     data.dispatchMainQueueSize = sizeof(state->dispatchMainQueue);
+    data.resolverStateAddress = reinterpret_cast<uint64_t>(&state->resolverState);
+    data.resolverStateSize = sizeof(state->resolverState);
     return data;
 }
 
@@ -629,7 +709,8 @@ bool isWin32LibSystemInstallName(std::string_view installName) noexcept {
     const auto base = slash == std::string_view::npos
         ? installName : installName.substr(slash + 1);
     return base == "libSystem.B.dylib" || base == "libSystem.dylib" ||
-           base == "MSys";
+           base == "libresolv.9.dylib" || base == "libresolv.dylib" ||
+           base == "libresolv" || base == "MSys";
 }
 core::Status bindWin32LibSystemLazyTrap(
     std::string_view symbolName, exec::AArch64HostCallBridge& bridge,
@@ -654,6 +735,264 @@ core::Status bindCxaAtExit(
             frame.generalPurpose[0], frame.generalPurpose[1], frame.generalPurpose[2]);
         frame.generalPurpose[0] = status ? 0 : 1;
         return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindPThreadCreate(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
+        constexpr int kEINVAL = 22;
+        constexpr int kEAGAIN = 35;
+        const uint64_t threadOut = frame.generalPurpose[0];
+        const uint64_t attr = frame.generalPurpose[1];
+        const uint64_t startRoutine = frame.generalPurpose[2];
+        const uint64_t argument = frame.generalPurpose[3];
+        auto* output = writableGuestBytes(frame, threadOut, sizeof(uint64_t));
+        if (output == nullptr || startRoutine == 0) {
+            frame.generalPurpose[0] = kEINVAL;
+            return core::Status::ok();
+        }
+
+        Win32GuestDynamicLoader loader;
+        Win32PThreadAttr attributes;
+        {
+            std::lock_guard lock(state->mutex);
+            loader = state->loader;
+            if (attr != 0) {
+                const auto found = state->pthreadAttrs.find(attr);
+                if (found != state->pthreadAttrs.end()) attributes = found->second;
+            }
+        }
+        if (!loader.invokeGuest) {
+            frame.generalPurpose[0] = kEAGAIN;
+            return core::Status::ok();
+        }
+
+        auto record = std::make_shared<Win32PThreadRecord>();
+        record->detached = attributes.detachState == 2;
+        const uint64_t token = reinterpret_cast<uint64_t>(record.get());
+        {
+            std::lock_guard lock(state->mutex);
+            state->pthreads[token] = record;
+        }
+        try {
+            record->hostThread = std::thread([state, record, token, loader, attributes,
+                                              startRoutine, argument]() mutable {
+                state->primitives.adoptCurrentThreadToken(token);
+                uint64_t result = 0;
+                const auto status = loader.invokeGuest(startRoutine, argument, attributes.stackSize, result);
+                bool detached = false;
+                {
+                    std::lock_guard lock(record->mutex);
+                    record->result = result;
+                    record->status = status;
+                    record->finished = true;
+                    detached = record->detached;
+                }
+                record->completed.notify_all();
+                if (detached) {
+                    std::lock_guard lock(state->mutex);
+                    const auto found = state->pthreads.find(token);
+                    if (found != state->pthreads.end() && found->second == record)
+                        state->pthreads.erase(found);
+                }
+            });
+            if (record->detached) record->hostThread.detach();
+        } catch (...) {
+            std::lock_guard lock(state->mutex);
+            state->pthreads.erase(token);
+            frame.generalPurpose[0] = kEAGAIN;
+            return core::Status::ok();
+        }
+        std::memcpy(output, &token, sizeof(token));
+        frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindPThreadJoin(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
+        constexpr int kESRCH = 3;
+        constexpr int kEINVAL = 22;
+        const uint64_t token = frame.generalPurpose[0];
+        std::shared_ptr<Win32PThreadRecord> record;
+        {
+            std::lock_guard lock(state->mutex);
+            const auto found = state->pthreads.find(token);
+            if (found == state->pthreads.end()) {
+                frame.generalPurpose[0] = kESRCH;
+                return core::Status::ok();
+            }
+            record = found->second;
+        }
+        if (record->detached || !record->hostThread.joinable()) {
+            frame.generalPurpose[0] = kEINVAL;
+            return core::Status::ok();
+        }
+        record->hostThread.join();
+        if (frame.generalPurpose[1] != 0) {
+            auto* output = writableGuestBytes(frame, frame.generalPurpose[1], sizeof(uint64_t));
+            if (output == nullptr) {
+                frame.generalPurpose[0] = kEINVAL;
+                return core::Status::ok();
+            }
+            std::memcpy(output, &record->result, sizeof(record->result));
+        }
+        {
+            std::lock_guard lock(state->mutex);
+            state->pthreads.erase(token);
+        }
+        frame.generalPurpose[0] = record->status ? 0 : kEINVAL;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindPThreadDetach(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
+        constexpr int kESRCH = 3;
+        constexpr int kEINVAL = 22;
+        std::shared_ptr<Win32PThreadRecord> record;
+        {
+            std::lock_guard lock(state->mutex);
+            const auto found = state->pthreads.find(frame.generalPurpose[0]);
+            if (found == state->pthreads.end()) {
+                frame.generalPurpose[0] = kESRCH;
+                return core::Status::ok();
+            }
+            record = found->second;
+        }
+        bool finished = false;
+        {
+            std::lock_guard lock(record->mutex);
+            if (record->detached) {
+                frame.generalPurpose[0] = kEINVAL;
+                return core::Status::ok();
+            }
+            record->detached = true;
+            finished = record->finished;
+            if (record->hostThread.joinable()) record->hostThread.detach();
+        }
+        if (finished) {
+            std::lock_guard lock(state->mutex);
+            state->pthreads.erase(frame.generalPurpose[0]);
+        }
+        frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindPThreadAttr(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress) {
+    const std::string symbol(bareSymbol(identity));
+    return bindWin32ProviderCall("libSystem", identity, bridge, [state, symbol](auto& frame) {
+        constexpr int kEINVAL = 22;
+        const uint64_t attr = frame.generalPurpose[0];
+        if (attr == 0) { frame.generalPurpose[0] = kEINVAL; return core::Status::ok(); }
+        std::lock_guard lock(state->mutex);
+        if (symbol == "pthread_attr_init") {
+            state->pthreadAttrs[attr] = Win32PThreadAttr{};
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        if (symbol == "pthread_attr_destroy") {
+            frame.generalPurpose[0] = state->pthreadAttrs.erase(attr) ? 0 : kEINVAL;
+            return core::Status::ok();
+        }
+        auto found = state->pthreadAttrs.find(attr);
+        if (found == state->pthreadAttrs.end()) {
+            frame.generalPurpose[0] = kEINVAL;
+            return core::Status::ok();
+        }
+        if (symbol == "pthread_attr_setdetachstate") {
+            const int value = static_cast<int>(frame.generalPurpose[1]);
+            if (value != 1 && value != 2) { frame.generalPurpose[0] = kEINVAL; return core::Status::ok(); }
+            found->second.detachState = value;
+        } else if (symbol == "pthread_attr_setstacksize") {
+            found->second.stackSize = static_cast<size_t>(frame.generalPurpose[1]);
+        }
+        frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindResolverInit(std::string_view identity,
+                                exec::AArch64HostCallBridge& bridge,
+                                uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libresolv", identity, bridge, [](auto& frame) {
+        auto* destination = writableGuestBytes(
+            frame, frame.generalPurpose[0], sizeof(DarwinResolverState));
+        if (destination == nullptr) {
+            return core::Status::error(core::StatusCode::InvalidArgument,
+                                       "res_9_ninit state is outside writable guest memory");
+        }
+        const DarwinResolverState initialized{};
+        std::memcpy(destination, &initialized, sizeof(initialized));
+        frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindResolverClose(std::string_view identity,
+                               exec::AArch64HostCallBridge& bridge,
+                               uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libresolv", identity, bridge, [](auto& frame) {
+        auto* destination = writableGuestBytes(
+            frame, frame.generalPurpose[0], sizeof(DarwinResolverState));
+        if (destination == nullptr) {
+            return core::Status::error(core::StatusCode::InvalidArgument,
+                                       "res_9_nclose state is outside writable guest memory");
+        }
+        auto* state = reinterpret_cast<DarwinResolverState*>(destination);
+        state->vcSock = -1;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindResolverSetServers(std::string_view identity,
+                                    exec::AArch64HostCallBridge& bridge,
+                                    uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libresolv", identity, bridge, [](auto& frame) {
+        auto* destination = writableGuestBytes(
+            frame, frame.generalPurpose[0], sizeof(DarwinResolverState));
+        if (destination == nullptr) {
+            return core::Status::error(core::StatusCode::InvalidArgument,
+                                       "res_9_setservers state is outside writable guest memory");
+        }
+        // The resolver server list uses Darwin's 128-byte res_sockaddr_union.
+        // Keep the state initialized but do not reinterpret it as WinSock storage.
+        auto* state = reinterpret_cast<DarwinResolverState*>(destination);
+        state->nscount = 0;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindResolverUnsupported(std::string_view identity,
+                                     exec::AArch64HostCallBridge& bridge,
+                                     uint64_t& guestAddress) {
+    const std::string symbol(identity);
+    return bindWin32ProviderCall("libresolv", identity, bridge, [symbol](auto&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "Win32 DNS resolver backend is not implemented for " + symbol);
+    }, guestAddress);
+}
+
+core::Status bindNetworkUnsupported(std::string_view identity,
+                                    exec::AArch64HostCallBridge& bridge,
+                                    uint64_t& guestAddress) {
+    const std::string symbol(identity);
+    return bindWin32ProviderCall("libSystem", identity, bridge, [symbol](auto&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "Win32 Darwin socket adapter is not implemented for " + symbol);
     }, guestAddress);
 }
 
@@ -689,12 +1028,37 @@ core::Status bindWin32LibSystemProviderSymbol(
         guestAddress = reinterpret_cast<uint64_t>(state->dispatchMainQueue.data());
         return core::Status::ok();
     }
+    if (symbol == "_res") {
+        guestAddress = reinterpret_cast<uint64_t>(&state->resolverState);
+        return core::Status::ok();
+    }
+    if (symbol == "res_9_ninit") return bindResolverInit(symbolName, bridge, guestAddress);
+    if (symbol == "res_9_nclose") return bindResolverClose(symbolName, bridge, guestAddress);
+    if (symbol == "res_9_setservers") return bindResolverSetServers(symbolName, bridge, guestAddress);
+    if (symbol == "res_9_dn_expand" || symbol == "res_9_nmkquery" ||
+        symbol == "res_9_nsend") {
+        return bindResolverUnsupported(symbolName, bridge, guestAddress);
+    }
+    if (symbol == "getaddrinfo" || symbol == "freeaddrinfo" ||
+        symbol == "getnameinfo" || symbol == "if_nametoindex" ||
+        symbol == "socket") {
+        return bindNetworkUnsupported(symbolName, bridge, guestAddress);
+    }
     if (symbol == "dispatch_get_main_queue") {
         return bindWin32ProviderCall("libSystem", symbolName, bridge, [state](auto& frame) {
             frame.generalPurpose[0] =
                 reinterpret_cast<uint64_t>(state->dispatchMainQueue.data());
             return core::Status::ok();
         }, guestAddress);
+    }
+    if (symbol == "pthread_create") return bindPThreadCreate(symbolName, bridge, state, guestAddress);
+    if (symbol == "pthread_join") return bindPThreadJoin(symbolName, bridge, state, guestAddress);
+    if (symbol == "pthread_detach") return bindPThreadDetach(symbolName, bridge, state, guestAddress);
+    if (symbol == "pthread_attr_init" || symbol == "pthread_attr_destroy" ||
+        symbol == "pthread_attr_setdetachstate" || symbol == "pthread_attr_setstacksize" ||
+        symbol == "pthread_attr_setinheritsched" || symbol == "pthread_attr_setschedpolicy" ||
+        symbol == "pthread_attr_setschedparam") {
+        return bindPThreadAttr(symbolName, bridge, state, guestAddress);
     }
     if (symbol == "timezone") {
         guestAddress = reinterpret_cast<uint64_t>(&state->timezoneData.timezoneSecondsWest);

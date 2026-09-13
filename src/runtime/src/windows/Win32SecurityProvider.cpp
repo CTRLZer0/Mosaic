@@ -5,6 +5,7 @@
 #if defined(_WIN32)
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
@@ -14,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 #include <mosaic/exec/AArch64HostCallBridge.h>
 #include <mosaic/loader/CodeSignature.h>
@@ -27,6 +29,21 @@ namespace mosaic::runtime::detail {
 namespace {
 
 constexpr int32_t kErrSecParam = -50;
+constexpr int32_t kErrSecItemNotFound = -25300;
+
+constexpr std::array<std::pair<std::string_view, std::string_view>, 11> kKeychainConstants{{
+    {"kSecAttrAccount", "acct"},
+    {"kSecAttrProtocol", "ptcl"},
+    {"kSecAttrProtocolFTPProxy", "ftpx"},
+    {"kSecAttrProtocolHTTPProxy", "htpx"},
+    {"kSecAttrProtocolHTTPSProxy", "htsx"},
+    {"kSecAttrServer", "srvr"},
+    {"kSecClass", "class"},
+    {"kSecClassInternetPassword", "inet"},
+    {"kSecReturnAttributes", "r_Attributes"},
+    {"kSecReturnData", "r_Data"},
+    {"kSecValueData", "v_Data"},
+}};
 constexpr int32_t kErrSecCSInvalidObjectRef = -67071;
 constexpr int32_t kErrSecCSObjectRequired = -67069;
 constexpr int32_t kErrSecCSStaticCodeNotFound = -67068;
@@ -41,6 +58,9 @@ constexpr int32_t kErrSecCSBadObjectFormat = -67049;
 struct Requirement { std::string expression; };
 struct StaticCode { std::string path; };
 struct State {
+    std::once_flag constantsOnce;
+    std::array<uint64_t, kKeychainConstants.size()> constantSlots{};
+    bool constantsReady = false;
     std::mutex mutex;
     std::unordered_map<uint64_t, std::unique_ptr<Requirement>> requirements;
     std::unordered_map<uint64_t, std::unique_ptr<StaticCode>> staticCodes;
@@ -50,6 +70,21 @@ State& state() { static State value; return value; }
 std::string_view bareSymbol(std::string_view symbol) {
     if (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);
     return symbol;
+}
+
+core::Status ensureConstants() {
+    auto& value = state();
+    std::call_once(value.constantsOnce, [&] {
+        value.constantsReady = true;
+        for (size_t index = 0; index < kKeychainConstants.size(); ++index) {
+            value.constantSlots[index] = win32CoreFoundationCreateString(
+                kKeychainConstants[index].second, true);
+            value.constantsReady = value.constantsReady && value.constantSlots[index] != 0;
+        }
+    });
+    return value.constantsReady ? core::Status::ok() :
+        core::Status::error(core::StatusCode::ResourceExhausted,
+                            "Security data-symbol allocation failed");
 }
 
 void setStatus(exec::AArch64GuestServiceCallFrame& frame, int32_t status) {
@@ -122,6 +157,28 @@ int32_t checkValidity(const StaticCode& code, const Requirement* requirement) {
         ? 0 : kErrSecCSReqFailed;
 }
 
+core::Status bindItemCopyMatching(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress) {
+    return bindWin32ProviderCall("Security", identity, bridge, [](auto& frame) {
+        if (frame.generalPurpose[0] == 0) {
+            setStatus(frame, kErrSecParam);
+            return core::Status::ok();
+        }
+        if (frame.generalPurpose[1] != 0) {
+            auto* resultOut = writableGuestBytes(
+                frame, frame.generalPurpose[1], sizeof(uint64_t));
+            if (resultOut == nullptr) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "SecItemCopyMatching result is unmapped");
+            }
+            const uint64_t nullResult = 0;
+            std::memcpy(resultOut, &nullResult, sizeof(nullResult));
+        }
+        setStatus(frame, kErrSecItemNotFound);
+        return core::Status::ok();
+    }, guestAddress);
+}
 core::Status bindRequirementCreate(
     std::string_view identity, exec::AArch64HostCallBridge& bridge, uint64_t& guestAddress) {
     return bindWin32ProviderCall("Security", identity, bridge, [](auto& frame) {
@@ -204,11 +261,39 @@ bool isWin32SecurityInstallName(std::string_view installName) noexcept {
     return base == "Security" || base == "MU";
 }
 
+Win32SecurityRuntimeData win32SecurityRuntimeData() noexcept {
+    if (!ensureConstants()) return {};
+    return {reinterpret_cast<uint64_t>(state().constantSlots.data()),
+            state().constantSlots.size() * sizeof(uint64_t)};
+}
+
+core::Status resolveWin32SecurityProviderSymbol(
+    std::string_view symbolName, uint64_t& guestAddress, bool& handled) {
+    guestAddress = 0;
+    handled = true;
+    auto status = ensureConstants();
+    if (!status) return status;
+    const auto symbol = bareSymbol(symbolName);
+    for (size_t index = 0; index < kKeychainConstants.size(); ++index) {
+        if (symbol == kKeychainConstants[index].first) {
+            guestAddress = reinterpret_cast<uint64_t>(&state().constantSlots[index]);
+            return core::Status::ok();
+        }
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
 core::Status bindWin32SecurityProviderSymbol(
     std::string_view symbolName, exec::AArch64HostCallBridge& bridge,
     uint64_t& guestAddress, bool& handled) {
+    auto status = resolveWin32SecurityProviderSymbol(
+        symbolName, guestAddress, handled);
+    if (!status || handled) return status;
     const auto symbol = bareSymbol(symbolName);
     handled = true;
+    if (symbol == "SecItemCopyMatching")
+        return bindItemCopyMatching(symbolName, bridge, guestAddress);
     if (symbol == "SecRequirementCreateWithString")
         return bindRequirementCreate(symbolName, bridge, guestAddress);
     if (symbol == "SecStaticCodeCreateWithPath")
