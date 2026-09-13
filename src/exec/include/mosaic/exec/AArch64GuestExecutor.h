@@ -47,6 +47,8 @@ public:
 struct AArch64GuestServiceCallFrame {
     std::array<uint64_t, 8> generalPurpose{};
     std::array<AArch64GuestVector, 8> vectors{};
+    // AAPCS64 x8 carries the indirect result location for large aggregate returns.
+    uint64_t indirectResult = 0;
     // AAPCS64 callee-saved state. Provider transitions such as setjmp/longjmp
     // need these even though ordinary C calls only marshal x0-x7/v0-v7.
     std::array<uint64_t, 11> calleeSavedGeneralPurpose{}; // x19-x29
@@ -72,6 +74,7 @@ struct AArch64GuestCall {
     uint64_t stackPointer = 0;
     std::array<uint64_t, 8> arguments{};
     size_t argumentCount = 0;
+    uint64_t indirectResultAddress = 0;
     std::array<AArch64GuestVector, 8> vectorArguments{};
     size_t vectorArgumentCount = 0;
     AArch64GuestServiceDispatcher* serviceDispatcher = nullptr;

@@ -251,6 +251,7 @@ public:
                 frame.generalPurpose[index] = jit_->GetRegister(index);
                 frame.vectors[index] = jit_->GetVector(index);
             }
+            frame.indirectResult = jit_->GetRegister(8);
             for (size_t index = 0; index < frame.calleeSavedGeneralPurpose.size(); ++index) {
                 frame.calleeSavedGeneralPurpose[index] = jit_->GetRegister(19 + index);
             }
@@ -273,6 +274,7 @@ public:
                 jit_->SetRegister(index, frame.generalPurpose[index]);
                 jit_->SetVector(index, frame.vectors[index]);
             }
+            jit_->SetRegister(8, frame.indirectResult);
             for (size_t index = 0; index < frame.calleeSavedGeneralPurpose.size(); ++index) {
                 jit_->SetRegister(19 + index, frame.calleeSavedGeneralPurpose[index]);
             }
@@ -396,6 +398,7 @@ core::Status DynarmicAArch64GuestExecutor::invoke(
     for (size_t index = 0; index < call.argumentCount; ++index) {
         cpu.SetRegister(index, call.arguments[index]);
     }
+    cpu.SetRegister(8, call.indirectResultAddress);
     for (size_t index = 0; index < call.vectorArgumentCount; ++index) {
         cpu.SetVector(index, call.vectorArguments[index]);
     }

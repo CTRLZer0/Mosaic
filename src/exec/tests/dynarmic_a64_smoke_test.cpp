@@ -161,6 +161,7 @@ bool runDynamicMapTailCallSmoke() {
 }
 
 bool runTypedHostCallBridgeSmoke() {
+    constexpr uint64_t kIndirectResult = 0x12345000ULL;
     mosaic::exec::AArch64HostCallBridge bridge;
     mosaic::exec::TranslatedBridgeABI abi;
     abi.callingConvention = mosaic::exec::TranslatedBridgeCallingConvention::DarwinC;
@@ -172,7 +173,12 @@ bool runTypedHostCallBridgeSmoke() {
     uint64_t trampoline = 0;
     auto status = bridge.bind(
         "mosaic.test.typed", abi,
-        [](mosaic::exec::AArch64GuestServiceCallFrame& frame) {
+        [=](mosaic::exec::AArch64GuestServiceCallFrame& frame) {
+            if (frame.indirectResult != kIndirectResult) {
+                return mosaic::core::Status::error(
+                    mosaic::core::StatusCode::InternalError,
+                    "AAPCS64 indirect-result register x8 was not preserved");
+            }
             frame.generalPurpose[0] += 5;
             frame.vectors[0][0] += 7;
             frame.vectors[0][1] ^= 0x55AA55AA55AA55AAULL;
@@ -187,6 +193,7 @@ bool runTypedHostCallBridgeSmoke() {
     call.entryPoint = trampoline;
     call.arguments[0] = 37;
     call.argumentCount = 1;
+    call.indirectResultAddress = kIndirectResult;
     call.vectorArguments[0] = {10, 0x1122334455667788ULL};
     call.vectorArgumentCount = 1;
     call.serviceDispatcher = &bridge;
