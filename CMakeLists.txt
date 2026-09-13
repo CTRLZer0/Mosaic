@@ -53,14 +53,6 @@ else()
 endif()
 option(MOSAIC_ENABLE_ARM64_DBT
     "Execute AArch64 guests through Dynarmic on x86-64 desktop hosts" ${_mosaic_arm64_dbt_default})
-set(_MOSAIC_LEGACY32_DEFAULT OFF)
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    set(_MOSAIC_LEGACY32_DEFAULT ON)
-endif()
-option(MOSAIC_BUILD_LEGACY32
-    "Build the ARMv7 legacy iOS compatibility runtime"
-    ${_MOSAIC_LEGACY32_DEFAULT})
-unset(_MOSAIC_LEGACY32_DEFAULT)
 set(MOSAIC_DYNARMIC_SOURCE_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dynarmic" CACHE PATH
     "Pinned Dynarmic source checkout for AArch64 guest execution")
