@@ -38,6 +38,7 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
 - (void)confirmRemoveNode:(MosaicVFSNode*)node;
 - (void)presentError:(NSError*)error;
 - (NSString*)detailForNode:(MosaicVFSNode*)node;
+- (NSString*)mosaic_displayPathForCanonicalPath:(NSString*)path;
 @end
 
 @implementation MosaicSystemFilesController (Enhancements)
@@ -107,7 +108,7 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
     UIButton* button = [self mosaic_pathHistoryButton];
     if (button == nil) return;
     UIButtonConfiguration* configuration = button.configuration ?: [UIButtonConfiguration plainButtonConfiguration];
-    configuration.title = self.currentVirtualPath ?: @"/";
+    configuration.title = [self mosaic_displayPathForCanonicalPath:self.currentVirtualPath ?: @"/"];
     button.configuration = configuration;
 
     NSMutableArray<UIMenuElement*>* items = [NSMutableArray array];
@@ -115,7 +116,7 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
     for (NSString* path in back) {
         [items addObject:[self mosaic_historyActionForPath:path]];
     }
-    UIAction* current = [UIAction actionWithTitle:self.currentVirtualPath ?: @"/"
+    UIAction* current = [UIAction actionWithTitle:[self mosaic_displayPathForCanonicalPath:self.currentVirtualPath ?: @"/"]
                                             image:[UIImage systemImageNamed:@"location.fill"]
                                        identifier:nil
                                           handler:^(__kindof UIAction* action) { (void)action; }];
@@ -129,7 +130,7 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
 
 - (UIAction*)mosaic_historyActionForPath:(NSString*)path {
     __weak __typeof__(self) weakSelf = self;
-    return [UIAction actionWithTitle:path
+    return [UIAction actionWithTitle:[self mosaic_displayPathForCanonicalPath:path]
                                image:[UIImage systemImageNamed:@"clock.arrow.circlepath"]
                           identifier:nil
                              handler:^(__kindof UIAction* action) {

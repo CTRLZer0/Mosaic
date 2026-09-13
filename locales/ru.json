@@ -939,7 +939,8 @@
       "folder": "Папка",
       "path_history": "История пути",
       "create_here": "Создать в этой папке",
-      "open_in_xcode": "Открыть в Xcode"
+      "open_in_xcode": "Открыть в Xcode",
+      "namespace_view": "Представление файловой системы"
     }
   },
   "library": {
@@ -1080,7 +1081,9 @@
       "the_archive_contains_no_macos_app_bundle": "В архиве нет пакета macOS .app.",
       "the_dmg_contains_no_macos_app_bundle": "DMG не содержит пакета macOS .app.",
       "the_pkg_contains_no_macos_app_bundle": "PKG не содержит пакета macOS .app.",
-      "the_xip_contains_no_macos_app_bundle": "XIP не содержит пакета macOS .app."
+      "the_xip_contains_no_macos_app_bundle": "XIP не содержит пакета macOS .app.",
+      "android_runtime_not_enabled": "Среда выполнения Android не включена в этой сборке.",
+      "invalid_android_package": "Выбранный APK не является корректным пакетом приложения Android."
     },
     "grid": {
       "preparation_requested": "Требуется подготовка",

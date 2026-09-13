@@ -939,7 +939,8 @@
       "folder": "폴더",
       "path_history": "경로 기록",
       "create_here": "이 폴더에 생성",
-      "open_in_xcode": "Xcode에서 열기"
+      "open_in_xcode": "Xcode에서 열기",
+      "namespace_view": "파일 시스템 보기"
     }
   },
   "library": {
@@ -1080,7 +1081,9 @@
       "the_archive_contains_no_macos_app_bundle": "아카이브에 macOS .app 번들이 포함되어 있지 않습니다.",
       "the_dmg_contains_no_macos_app_bundle": "DMG에는 macOS .app 번들이 포함되어 있지 않습니다.",
       "the_pkg_contains_no_macos_app_bundle": "PKG에는 macOS .app 번들이 포함되어 있지 않습니다.",
-      "the_xip_contains_no_macos_app_bundle": "XIP에는 macOS .app 번들이 포함되어 있지 않습니다."
+      "the_xip_contains_no_macos_app_bundle": "XIP에는 macOS .app 번들이 포함되어 있지 않습니다.",
+      "android_runtime_not_enabled": "이 빌드에서는 Android 런타임이 활성화되어 있지 않습니다.",
+      "invalid_android_package": "선택한 APK는 유효한 Android 애플리케이션 패키지가 아닙니다."
     },
     "grid": {
       "preparation_requested": "준비 요청됨",

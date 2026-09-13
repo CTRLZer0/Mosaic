@@ -171,6 +171,11 @@ target_link_libraries(mosaic_guest_artifact_test PRIVATE mosaic::process)
 add_test(NAME guest_artifact_contracts COMMAND mosaic_guest_artifact_test)
 set_tests_properties(guest_artifact_contracts PROPERTIES LABELS "process;runtime;unit")
 
+add_executable(mosaic_vfs_namespace_view_test vfs_namespace_view_test.cpp)
+target_link_libraries(mosaic_vfs_namespace_view_test PRIVATE mosaic::vfs)
+add_test(NAME vfs_namespace_view_contracts COMMAND mosaic_vfs_namespace_view_test)
+set_tests_properties(vfs_namespace_view_contracts PROPERTIES LABELS "vfs;runtime;unit")
+
 add_executable(mosaic_architecture_test architecture_test.cpp)
 target_link_libraries(mosaic_architecture_test PRIVATE
     mosaic::compatibility mosaic::exec mosaic::runtime)
