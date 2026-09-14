@@ -61,6 +61,9 @@ set(MOSAIC_DYNARMIC_BOOST_ROOT "" CACHE PATH
 set(MOSAIC_LIBOBJC2_SOURCE_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libobjc2" CACHE PATH
     "CTRLZer0 libobjc2 source checkout used by the Windows Objective-C runtime bridge")
+set(MOSAIC_TOOLCHAIN_SOURCE_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/MosaicToolchain" CACHE PATH
+    "Pinned MosaicToolchain checkout providing the Dependency/Compatibility Engine")
 option(MOSAIC_BUILD_TESTS "Build test targets" ON)
 option(MOSAIC_BUILD_HOST_TOOLS "Build host-side Mosaic command-line tools" ON)
 option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)
@@ -173,7 +176,13 @@ endif()
 add_subdirectory(src/packaging)
 add_subdirectory(src/store)
 add_subdirectory(src/process)
-add_subdirectory(src/compatibility)
+if(NOT EXISTS "${MOSAIC_TOOLCHAIN_SOURCE_DIR}/src/compatibility/CMakeLists.txt")
+    message(FATAL_ERROR
+        "MosaicToolchain is missing at ${MOSAIC_TOOLCHAIN_SOURCE_DIR}. "
+        "Run: git submodule update --init third_party/MosaicToolchain")
+endif()
+add_subdirectory("${MOSAIC_TOOLCHAIN_SOURCE_DIR}/src/compatibility"
+    "${CMAKE_CURRENT_BINARY_DIR}/src/compatibility")
 add_subdirectory(src/diagnostics)
 add_subdirectory(src/xpc)
 add_subdirectory(src/launchservices)
@@ -242,7 +251,8 @@ endif()
 if(MOSAIC_BUILD_HOST_TOOLS)
     if(WIN32 OR UNIX)
         add_subdirectory(tools/mosaic-run)
-        add_subdirectory(tools/mosaic-compat)
+        add_subdirectory("${MOSAIC_TOOLCHAIN_SOURCE_DIR}/tools/mosaic-compat"
+            "${CMAKE_CURRENT_BINARY_DIR}/tools/mosaic-compat")
     endif()
     if(APPLE AND MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
         add_subdirectory(tools/mosaic-android-run)
@@ -287,18 +297,18 @@ if(MOSAIC_BUILD_TESTS)
     if(_mosaic_python_probe EQUAL 0)
         set(MOSAIC_PYTHON_TESTS_AVAILABLE TRUE)
         mosaic_add_python_contract(compatibility_audit_contracts
-            scripts/test_audit_guest_compatibility.py LABELS compatibility)
+            third_party/MosaicToolchain/scripts/test_audit_guest_compatibility.py LABELS compatibility)
         mosaic_add_python_contract(opencl_loader_contracts
             scripts/test_opencl_loader.py LABELS compatibility graphics)
         set_tests_properties(opencl_loader_contracts PROPERTIES SKIP_RETURN_CODE 77)
         mosaic_add_python_contract(guest_stack_contracts
             scripts/test_guest_stack.py LABELS runtime regression)
         mosaic_add_python_contract(compatibility_workflow_contracts
-            scripts/test_compatibility_workflow.py LABELS compatibility)
+            third_party/MosaicToolchain/scripts/test_compatibility_workflow.py LABELS compatibility)
         mosaic_add_python_contract(initialization_corpus_contracts
-            scripts/test_build_initialization_corpus.py LABELS compatibility initialization)
+            third_party/MosaicToolchain/scripts/test_build_initialization_corpus.py LABELS compatibility initialization)
         mosaic_add_python_contract(shimgen_contracts
-            tools/shimgen/test_shimgen.py LABELS compatibility shimgen)
+            third_party/MosaicToolchain/tools/shimgen/test_shimgen.py LABELS compatibility shimgen)
         mosaic_add_python_contract(runtime_cross_app_compat_contracts
             tests/runtime_cross_app_compat_contract.py LABELS compatibility regression)
         mosaic_add_python_contract(localization_catalog_contracts

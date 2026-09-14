@@ -32,6 +32,9 @@ RUNTIME_CATALOG_URL="${MOSAIC_RUNTIME_CATALOG_URL:-https://github.com/CTRLZer0/M
 RUNTIME_PROVIDER_CACHE_ROOT="${MOSAIC_RUNTIME_PROVIDER_CACHE_ROOT:-$ROOT/.build/runtime-provider-cache}"
 QT_QPA_PACKAGE_ROOT="$IOS_BUILD_DIR/qt-qpa-package/MosaicQtQPA"
 HOST_TOOLS_BUILD_DIR="${MOSAIC_HOST_TOOLS_BUILD_DIR:-$ROOT/build-host-tools}"
+MOSAIC_TOOLCHAIN_ROOT="${MOSAIC_TOOLCHAIN_ROOT:-$ROOT/third_party/MosaicToolchain}"
+MOSAIC_COMPAT_AUDIT="$MOSAIC_TOOLCHAIN_ROOT/scripts/audit_guest_compatibility.py"
+MOSAIC_SHIMGEN="$MOSAIC_TOOLCHAIN_ROOT/tools/shimgen/shimgen.py"
 MOSAIC_COMPAT_BIN="$HOST_TOOLS_BUILD_DIR/tools/mosaic-compat/mosaic-compat"
 MOSAIC_OBJC_ORACLE_BIN="$HOST_TOOLS_BUILD_DIR/tools/mosaic-objc-oracle/mosaic-objc-oracle"
 
@@ -136,7 +139,7 @@ run_compat_audit() {
     shift
     local status
     set +e
-    python3 "$ROOT/scripts/audit_guest_compatibility.py" "$@" --output "$output"
+    python3 "$MOSAIC_COMPAT_AUDIT" "$@" --output "$output"
     status=$?
     set -e
     if [ "$status" -eq 0 ]; then
@@ -220,13 +223,13 @@ if [ -n "${MOSAIC_GUEST_APP:-}" ]; then
             "${GENERATED_EXPORT_ARGS[@]}" \
             "${PROVIDER_EXPORT_ARGS[@]}"
     fi
-    python3 "$ROOT/tools/shimgen/shimgen.py" \
+    python3 "$MOSAIC_SHIMGEN" \
         --diff "$PREBUILD_AUDIT" \
         --out-dir "$GENERATED_SHIMS_DIR" \
         --existing-source "$ROOT/src/compatibility/shims/ios" \
         "${SHIMGEN_ORACLE_ARGS[@]}"
 else
-    python3 "$ROOT/tools/shimgen/shimgen.py" \
+    python3 "$MOSAIC_SHIMGEN" \
         --empty \
         --out-dir "$GENERATED_SHIMS_DIR" \
         --existing-source "$ROOT/src/compatibility/shims/ios"

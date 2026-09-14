@@ -28,20 +28,20 @@ From the repository root:
 ```bash
 build-host-tools/tools/mosaic-compat/mosaic-compat registry --json > /tmp/mosaic-registry.json
 
-python3 scripts/audit_guest_compatibility.py <guest-or-closure> \
+python3 third_party/MosaicToolchain/scripts/audit_guest_compatibility.py <guest-or-closure> \
   --shim-root ios/MosaicAOT/.build/sym/Debug-iphoneos \
   --registry /tmp/mosaic-registry.json \
   --output /tmp/mosaic-audit.json \
   --summary
 
-python3 tools/shimgen/shimgen.py \
+python3 third_party/MosaicToolchain/tools/shimgen/shimgen.py \
   --diff /tmp/mosaic-audit.json \
   --out-dir /tmp/mosaic-generated-shims \
   --existing-source src/compatibility/shims/ios
 
 # Optional on the development Mac: promote only SDK-certified NSString data
 # imports whose exact runtime value can be observed safely in an isolated child.
-python3 tools/shimgen/shimgen.py \
+python3 third_party/MosaicToolchain/tools/shimgen/shimgen.py \
   --diff /tmp/mosaic-audit.json \
   --out-dir /tmp/mosaic-generated-shims \
   --existing-source src/compatibility/shims/ios \

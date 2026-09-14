@@ -29,3 +29,6 @@
 	path = third_party/libobjc2
 	url = https://github.com/CTRLZer0/libobjc2.git
 	branch = main
+[submodule "third_party/MosaicToolchain"]
+	path = third_party/MosaicToolchain
+	url = https://github.com/CTRLZer0/MosaicToolchain.git
