@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 #include <mosaic/loader/MachODependencyGraph.h>
+#include <mosaic/loader/MachOImageInspector.h>
 #include <mosaic/platform/Path.h>
 
 #include <algorithm>
@@ -135,6 +136,7 @@ core::Status MachODependencyGraph::build(
     std::map<std::string, size_t> nodeByPath;
     std::vector<size_t> pending;
     std::set<size_t> expanded;
+    std::optional<bool> rootIsLegacy32;
 
     const auto addNode = [&](const std::string& path, size_t& index) -> core::Status {
         const auto canonical = canonicalExisting(path);
@@ -153,8 +155,22 @@ core::Status MachODependencyGraph::build(
                                        "Mach-O dependency graph exceeds node safety limit");
         }
         ImageInfo image;
-        auto status = MachOLoader().inspectImage(key, image);
+        const auto preference = rootIsLegacy32.value_or(false)
+                                    ? MachOImageInspectionPreference::Legacy32First
+                                    : MachOImageInspectionPreference::ModernFirst;
+        auto status = MachOImageInspector().inspectImage(key, image, preference);
         if (!status) return status;
+
+        const bool imageIsLegacy32 = is32BitArchitecture(image.architecture);
+        if (!rootIsLegacy32.has_value()) {
+            rootIsLegacy32 = imageIsLegacy32;
+        } else if (*rootIsLegacy32 != imageIsLegacy32) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "Mach-O dependency graph image has no slice compatible with "
+                                       "the root architecture family: " +
+                                           key);
+        }
+
         index = graph.nodes.size();
         nodeByPath.emplace(key, index);
         graph.nodes.push_back({key, std::move(image)});

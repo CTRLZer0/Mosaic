@@ -19,13 +19,19 @@ enum class MachO32BindStream : uint8_t {
     Lazy,
 };
 
+enum class MachO32BindType : uint8_t {
+    Pointer = 1,
+    TextAbsolute32 = 2,
+    TextPCRelative32 = 3,
+};
+
 struct MachO32BindOperation {
     std::string symbolName;
     int32_t libraryOrdinal = 0;
     int64_t addend = 0;
     uint64_t segmentOffset = 0;
     uint8_t segmentIndex = 0;
-    uint8_t type = 1;
+    MachO32BindType type = MachO32BindType::Pointer;
     bool weakImport = false;
     bool nonWeakDefinition = false;
     bool lazyBind = false;

@@ -33,9 +33,6 @@ constexpr uint8_t kDoBindAddAddressImmScaled = 0xb0U;
 constexpr uint8_t kDoBindULEBTimesSkippingULEB = 0xc0U;
 constexpr uint8_t kThreaded = 0xd0U;
 
-constexpr uint8_t kBindPointer = 1U;
-constexpr uint8_t kBindTextAbsolute32 = 2U;
-constexpr uint8_t kBindTextPCRelative32 = 3U;
 constexpr uint8_t kWeakImportFlag = 0x01U;
 constexpr uint8_t kNonWeakDefinitionFlag = 0x08U;
 constexpr uint8_t kKnownSymbolFlags = kWeakImportFlag | kNonWeakDefinitionFlag;
@@ -152,7 +149,8 @@ core::Status readStream(const std::string& path,
 }
 
 struct BindState {
-    uint8_t type = kBindPointer;
+    MachO32BindType type = MachO32BindType::Pointer;
+    bool typeSelected = true;
     uint8_t segmentIndex = 0;
     uint64_t segmentOffset = 0;
     bool segmentSelected = false;
@@ -180,6 +178,13 @@ core::Status advance(BindState& state, uint64_t amount) {
     }
     state.segmentOffset = next;
     return core::Status::ok();
+}
+
+core::Status advancePastPointer(BindState& state, uint64_t extra) {
+    if (extra > std::numeric_limits<uint64_t>::max() - kPointerSize) {
+        return invalid("ARM32 dyld bind pointer advance overflows");
+    }
+    return advance(state, kPointerSize + extra);
 }
 
 core::Status readSymbol(std::span<const uint8_t> bytes,
@@ -212,12 +217,15 @@ core::Status emitOperation(const ImageInfo& image,
                            const MachO32BindVisitor& visitor,
                            uint64_t& operationCount) {
     if (!state.segmentSelected) return invalid("ARM32 dyld bind has no selected segment");
-    if (state.type != kBindPointer && state.type != kBindTextAbsolute32 &&
-        state.type != kBindTextPCRelative32) {
-        return unsupported("ARM32 dyld bind has no supported bind type");
-    }
+    if (!state.typeSelected)
+        return invalid("ARM32 dyld bind has no selected bind type");
     if (state.segmentIndex >= image.segments.size()) {
         return invalid("ARM32 dyld bind segment index exceeds image segment table");
+    }
+    const auto& segment = image.segments[state.segmentIndex];
+    if (segment.virtualSize < kPointerSize ||
+        state.segmentOffset > segment.virtualSize - kPointerSize) {
+        return invalid("ARM32 dyld bind location exceeds selected segment");
     }
     if (!state.libraryOrdinalSet) return invalid("ARM32 dyld bind has no library ordinal");
     if (state.symbolName.empty()) return invalid("ARM32 dyld bind has no symbol name");
@@ -246,7 +254,8 @@ core::Status decodeBytes(std::span<const uint8_t> bytes,
                          const MachO32BindVisitor& visitor,
                          uint64_t& operationCount) {
     BindState state;
-    if (stream != MachO32BindStream::Lazy) state.type = 0;
+    if (stream != MachO32BindStream::Lazy)
+        state.typeSelected = false;
     if (stream == MachO32BindStream::Weak) {
         state.libraryOrdinal = kWeakLookupOrdinal;
         state.libraryOrdinalSet = true;
@@ -283,9 +292,9 @@ core::Status decodeBytes(std::span<const uint8_t> bytes,
             }
 
             case kSetDylibSpecialImm:
-                state.libraryOrdinal = immediate == 0U
-                    ? 0
-                    : static_cast<int32_t>(static_cast<int8_t>(0xf0U | immediate));
+                // dyld encodes negative special ordinals in the low nibble.
+                // Avoid implementation-defined uint8_t -> int8_t narrowing.
+                state.libraryOrdinal = immediate == 0U ? 0 : static_cast<int32_t>(immediate) - 16;
                 state.libraryOrdinalSet = true;
                 break;
 
@@ -295,11 +304,20 @@ core::Status decodeBytes(std::span<const uint8_t> bytes,
                 break;
 
             case kSetTypeImm:
-                if (immediate != kBindPointer && immediate != kBindTextAbsolute32 &&
-                    immediate != kBindTextPCRelative32) {
+                switch (immediate) {
+                case static_cast<uint8_t>(MachO32BindType::Pointer):
+                    state.type = MachO32BindType::Pointer;
+                    break;
+                case static_cast<uint8_t>(MachO32BindType::TextAbsolute32):
+                    state.type = MachO32BindType::TextAbsolute32;
+                    break;
+                case static_cast<uint8_t>(MachO32BindType::TextPCRelative32):
+                    state.type = MachO32BindType::TextPCRelative32;
+                    break;
+                default:
                     return unsupported("ARM32 dyld bind selects an unsupported bind type");
                 }
-                state.type = immediate;
+                state.typeSelected = true;
                 break;
 
             case kSetAddendSLEB:
@@ -329,7 +347,7 @@ core::Status decodeBytes(std::span<const uint8_t> bytes,
             case kDoBind:
                 status = emitOperation(image, state, stream, visitor, operationCount);
                 if (!status) return status;
-                status = advance(state, kPointerSize);
+                status = advancePastPointer(state, 0);
                 if (!status) return status;
                 break;
 
@@ -339,7 +357,7 @@ core::Status decodeBytes(std::span<const uint8_t> bytes,
                 uint64_t skip = 0;
                 status = readULEB128(bytes, cursor, skip);
                 if (!status) return status;
-                status = advance(state, kPointerSize + skip);
+                status = advancePastPointer(state, skip);
                 if (!status) return status;
                 break;
             }
@@ -347,8 +365,7 @@ core::Status decodeBytes(std::span<const uint8_t> bytes,
             case kDoBindAddAddressImmScaled:
                 status = emitOperation(image, state, stream, visitor, operationCount);
                 if (!status) return status;
-                status = advance(state,
-                    kPointerSize + static_cast<uint64_t>(immediate) * kPointerSize);
+                status = advancePastPointer(state, static_cast<uint64_t>(immediate) * kPointerSize);
                 if (!status) return status;
                 break;
 
@@ -365,7 +382,7 @@ core::Status decodeBytes(std::span<const uint8_t> bytes,
                 for (uint64_t index = 0; index < count; ++index) {
                     status = emitOperation(image, state, stream, visitor, operationCount);
                     if (!status) return status;
-                    status = advance(state, kPointerSize + skip);
+                    status = advancePastPointer(state, skip);
                     if (!status) return status;
                 }
                 break;

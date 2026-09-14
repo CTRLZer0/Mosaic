@@ -16,9 +16,6 @@
 namespace mosaic::legacy32 {
 namespace {
 
-constexpr uint8_t kBindPointer = 1U;
-constexpr uint8_t kBindTextAbsolute32 = 2U;
-constexpr uint8_t kBindTextPCRelative32 = 3U;
 constexpr uint64_t kPointerSize = sizeof(uint32_t);
 constexpr int32_t kVmProtExecute = 0x04;
 
@@ -82,10 +79,11 @@ core::Status applyOperation(const loader::ImageInfo& image,
     if (operation.segmentIndex >= image.segments.size()) {
         return invalid("ARM32 dyld bind segment index exceeds image segment table");
     }
-    if (operation.type == kBindTextPCRelative32) {
+    if (operation.type == loader::MachO32BindType::TextPCRelative32) {
         return unsupported("ARM32 TEXT_PCREL32 binding is not enabled in the AOT32 corpus yet");
     }
-    if (operation.type != kBindPointer && operation.type != kBindTextAbsolute32) {
+    if (operation.type != loader::MachO32BindType::Pointer &&
+        operation.type != loader::MachO32BindType::TextAbsolute32) {
         return unsupported("ARM32 dyld bind operation uses an unsupported bind type");
     }
 
@@ -94,7 +92,7 @@ core::Status applyOperation(const loader::ImageInfo& image,
         operation.segmentOffset > segment.virtualSize - kPointerSize) {
         return invalid("ARM32 dyld bind location exceeds selected segment");
     }
-    if (operation.type == kBindTextAbsolute32 &&
+    if (operation.type == loader::MachO32BindType::TextAbsolute32 &&
         (segment.initialProtection & kVmProtExecute) == 0) {
         return invalid("ARM32 dyld text bind is outside an executable segment");
     }

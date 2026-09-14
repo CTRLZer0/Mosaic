@@ -42,6 +42,7 @@ constexpr uint32_t kUnixThread = 0x5;
 constexpr uint32_t kLoadDylib = 0xc;
 constexpr uint32_t kIdDylib = 0xd;
 constexpr uint32_t kCodeSignature = 0x1d;
+constexpr uint32_t kEncryptionInfo = 0x21;
 constexpr uint32_t kLoadWeakDylib = 0x80000018;
 constexpr uint32_t kRPath = 0x8000001c;
 constexpr uint32_t kReexportDylib = 0x8000001f;
@@ -50,6 +51,7 @@ constexpr uint32_t kDyldInfo = 0x22;
 constexpr uint32_t kDyldInfoOnly = 0x80000022;
 constexpr uint32_t kMain = 0x80000028;
 constexpr uint32_t kDyldExportsTrie = 0x80000033;
+constexpr uint32_t kDyldChainedFixups = 0x80000034;
 
 constexpr uint32_t kArmThreadState = 1;
 constexpr uint32_t kArmThreadStateCount = 17;
@@ -61,7 +63,10 @@ constexpr size_t kDylibCommandSize = 24;
 constexpr size_t kRPathCommandSize = 12;
 constexpr size_t kEntryPointCommandSize = 24;
 constexpr size_t kLinkeditDataCommandSize = 16;
+constexpr size_t kEncryptionInfoCommandSize = 20;
 constexpr size_t kDyldInfoCommandSize = 48;
+constexpr size_t kSymtabCommandSize = 24;
+constexpr size_t kNList32Size = 12;
 constexpr size_t kThreadCommandPrefixSize = 16;
 constexpr size_t kArmThreadStateBytes = kArmThreadStateCount * sizeof(uint32_t);
 constexpr size_t kArmThreadPcOffset = 15 * sizeof(uint32_t);
@@ -70,6 +75,11 @@ constexpr uint32_t kSectionTypeMask = 0xff;
 constexpr uint32_t kZeroFillSection = 0x1;
 constexpr uint32_t kGbZeroFillSection = 0xc;
 constexpr uint32_t kThreadLocalZeroFillSection = 0x12;
+constexpr uint8_t kNStab = 0xe0U;
+constexpr uint8_t kNType = 0x0eU;
+constexpr uint8_t kNExt = 0x01U;
+constexpr uint8_t kNUndef = 0x00U;
+constexpr uint64_t kMaximumInspectionFileSize = 1024ULL * 1024ULL * 1024ULL;
 
 bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) {
     return offset <= limit && size <= limit - offset;
@@ -160,7 +170,6 @@ core::Status selectSlice(std::span<const uint8_t> bytes, SliceSelection& selecti
 
     std::optional<SliceSelection> armv7;
     std::optional<SliceSelection> armv7s;
-    std::optional<SliceSelection> fallbackArm;
     for (uint32_t index = 0; index < architectureCount; ++index) {
         const uint64_t entryOffset = 8 + static_cast<uint64_t>(index) * entrySize;
         const uint32_t cpuType = readBig32(bytes, entryOffset);
@@ -174,19 +183,55 @@ core::Status selectSlice(std::span<const uint8_t> bytes, SliceSelection& selecti
         }
         if (cpuType != kCpuTypeArm) continue;
 
-        SliceSelection candidate{offset, size,
-            cpuSubtype == kCpuSubtypeArmV7S ? Architecture::Armv7s : Architecture::Armv7};
-        if (cpuSubtype == kCpuSubtypeArmV7) armv7 = candidate;
-        else if (cpuSubtype == kCpuSubtypeArmV7S) armv7s = candidate;
-        else if (!fallbackArm.has_value()) fallbackArm = candidate;
+        if (cpuSubtype == kCpuSubtypeArmV7) {
+            armv7 = SliceSelection{offset, size, Architecture::Armv7};
+        } else if (cpuSubtype == kCpuSubtypeArmV7S) {
+            armv7s = SliceSelection{offset, size, Architecture::Armv7s};
+        }
     }
 
     // Prefer plain ARMv7 because it is the broadest historical iOS target;
     // armv7s remains a first-class identity when no armv7 slice exists.
     if (armv7.has_value()) selection = *armv7;
     else if (armv7s.has_value()) selection = *armv7s;
-    else if (fallbackArm.has_value()) selection = *fallbackArm;
-    else return unsupported("universal binary has no 32-bit ARM slice");
+    else
+        return unsupported("universal binary has no ARMv7/ARMv7s slice");
+    return core::Status::ok();
+}
+
+core::Status parseImportedSymbols32(std::span<const uint8_t> slice, const SymbolTableInfo& table,
+                                    std::vector<std::string>& out) {
+    const uint64_t symbolBytes = static_cast<uint64_t>(table.symbolCount) * kNList32Size;
+    if (!rangeFits(table.symbolOffset, symbolBytes, slice.size()) ||
+        !rangeFits(table.stringOffset, table.stringSize, slice.size())) {
+        return invalid("32-bit Mach-O symbol table exceeds slice bounds");
+    }
+
+    for (uint32_t index = 0; index < table.symbolCount; ++index) {
+        const uint64_t symbolOffset =
+            table.symbolOffset + static_cast<uint64_t>(index) * kNList32Size;
+        const uint32_t stringIndex = readLittle32(slice, symbolOffset);
+        const uint8_t type = slice[static_cast<size_t>(symbolOffset + 4U)];
+        if ((type & kNStab) != 0U || (type & kNType) != kNUndef || (type & kNExt) == 0U ||
+            stringIndex == 0U) {
+            continue;
+        }
+        if (stringIndex >= table.stringSize) {
+            return invalid("32-bit Mach-O undefined symbol name exceeds string table bounds");
+        }
+
+        const uint64_t nameOffset = table.stringOffset + stringIndex;
+        const size_t capacity = static_cast<size_t>(table.stringSize - stringIndex);
+        const auto* begin = reinterpret_cast<const char*>(slice.data() + nameOffset);
+        const auto* terminator = static_cast<const char*>(std::memchr(begin, '\0', capacity));
+        if (terminator == nullptr) {
+            return invalid("32-bit Mach-O undefined symbol name is not terminated");
+        }
+        std::string name(begin, terminator);
+        if (!name.empty() && std::find(out.begin(), out.end(), name) == out.end()) {
+            out.push_back(std::move(name));
+        }
+    }
     return core::Status::ok();
 }
 
@@ -219,8 +264,12 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes,
     }
 
     const uint32_t cpuType = readLittle32(slice, 4);
-    const uint32_t cpuSubtype = readLittle32(slice, 8) & ~kCpuSubtypeMask;
+    const uint32_t rawCpuSubtype = readLittle32(slice, 8);
+    const uint32_t cpuSubtype = rawCpuSubtype & ~kCpuSubtypeMask;
     if (cpuType != kCpuTypeArm) return unsupported("32-bit Mach-O image is not ARM");
+    if (cpuSubtype != kCpuSubtypeArmV7 && cpuSubtype != kCpuSubtypeArmV7S) {
+        return unsupported("32-bit ARM Mach-O image is not ARMv7/ARMv7s");
+    }
 
     const uint32_t commandCount = readLittle32(slice, 16);
     const uint32_t commandsSize = readLittle32(slice, 20);
@@ -232,6 +281,8 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes,
     parsed.path = path;
     parsed.sliceOffset = selection.offset;
     parsed.sliceSize = selection.size;
+    parsed.cpuType = cpuType;
+    parsed.cpuSubtype = rawCpuSubtype;
     parsed.architecture = cpuSubtype == kCpuSubtypeArmV7S ? Architecture::Armv7s
                                                           : Architecture::Armv7;
     parsed.type = imageType(readLittle32(slice, 12));
@@ -312,9 +363,14 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes,
             const uint64_t lo = readLittle32(slice, commandOffset + 8);
             const uint64_t hi = readLittle32(slice, commandOffset + 12);
             const uint64_t entryPoint = lo | (hi << 32U);
+            const uint64_t stackLo = readLittle32(slice, commandOffset + 16);
+            const uint64_t stackHi = readLittle32(slice, commandOffset + 20);
+            const uint64_t stackSize = stackLo | (stackHi << 32U);
             if (entryPoint >= slice.size()) return invalid("LC_MAIN entry point exceeds slice bounds");
             parsed.entryPointOffset = entryPoint;
-        } else if (command == kCodeSignature || command == kDyldExportsTrie) {
+            parsed.entryPointStackSize = stackSize;
+        } else if (command == kCodeSignature || command == kDyldExportsTrie ||
+                   command == kDyldChainedFixups) {
             if (commandSize < kLinkeditDataCommandSize) return invalid("linkedit data command is truncated");
             LinkeditDataInfo data;
             data.fileOffset = readLittle32(slice, commandOffset + 8);
@@ -323,7 +379,25 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes,
                 return invalid("32-bit linkedit data range exceeds slice bounds");
             }
             if (command == kCodeSignature) parsed.codeSignature = data;
-            else parsed.exportsTrie = data;
+            else if (command == kDyldExportsTrie)
+                parsed.exportsTrie = data;
+            else
+                parsed.chainedFixups = data;
+        } else if (command == kEncryptionInfo) {
+            if (commandSize < kEncryptionInfoCommandSize) {
+                return invalid("32-bit LC_ENCRYPTION_INFO command is truncated");
+            }
+            if (parsed.encryption.has_value()) {
+                return invalid("32-bit Mach-O image contains multiple encryption commands");
+            }
+            ImageEncryptionInfo encryption;
+            encryption.fileOffset = readLittle32(slice, commandOffset + 8);
+            encryption.size = readLittle32(slice, commandOffset + 12);
+            encryption.cryptId = readLittle32(slice, commandOffset + 16);
+            if (!rangeFits(encryption.fileOffset, encryption.size, slice.size())) {
+                return invalid("32-bit encrypted Mach-O range exceeds slice bounds");
+            }
+            parsed.encryption = encryption;
         } else if (command == kDyldInfo || command == kDyldInfoOnly) {
             if (commandSize < kDyldInfoCommandSize) return invalid("LC_DYLD_INFO command is truncated");
             DyldInfo dyldInfo;
@@ -364,9 +438,20 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes,
             if (runPath.empty()) return invalid("LC_RPATH contains an empty path");
             parsed.runPaths.push_back(std::move(runPath));
         } else if (command == kSymtab) {
-            // Deliberately accepted but not decoded here. Legacy execution uses
-            // dyld bind/export metadata first; symbol-table support lives in the
-            // symbolicator and can be layered without widening this parser.
+            if (commandSize < kSymtabCommandSize) {
+                return invalid("32-bit LC_SYMTAB command is truncated");
+            }
+            SymbolTableInfo table;
+            table.symbolOffset = readLittle32(slice, commandOffset + 8);
+            table.symbolCount = readLittle32(slice, commandOffset + 12);
+            table.stringOffset = readLittle32(slice, commandOffset + 16);
+            table.stringSize = readLittle32(slice, commandOffset + 20);
+            const uint64_t symbolBytes = static_cast<uint64_t>(table.symbolCount) * kNList32Size;
+            if (!rangeFits(table.symbolOffset, symbolBytes, slice.size()) ||
+                !rangeFits(table.stringOffset, table.stringSize, slice.size())) {
+                return invalid("32-bit LC_SYMTAB data range exceeds slice bounds");
+            }
+            parsed.symbolTable = table;
         }
 
         commandOffset += commandSize;
@@ -378,6 +463,11 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes,
     if (!parsed.exportsTrie.has_value() && parsed.dyldInfo.has_value() &&
         parsed.dyldInfo->exports.size != 0) {
         parsed.exportsTrie = parsed.dyldInfo->exports;
+    }
+    if (parsed.symbolTable.has_value()) {
+        auto status = parseImportedSymbols32(slice, *parsed.symbolTable, parsed.importedSymbols);
+        if (!status)
+            return status;
     }
     if (!parsed.entryPointOffset.has_value() && unixThreadPc.has_value()) {
         uint64_t entryOffset = 0;
@@ -397,10 +487,19 @@ core::Status readImageBytes(const std::string& path, std::vector<uint8_t>& bytes
                                    "unable to open 32-bit Mach-O image: " + path);
     }
     const auto end = stream.tellg();
-    if (end < 0 || static_cast<uint64_t>(end) > std::numeric_limits<size_t>::max()) {
+    if (end < 0) {
         return invalid("unable to determine 32-bit Mach-O image size");
     }
-    bytes.resize(static_cast<size_t>(end));
+    const uint64_t fileSize = static_cast<uint64_t>(end);
+    if (fileSize > kMaximumInspectionFileSize) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "32-bit Mach-O image exceeds the 1 GiB inspection safety limit");
+    }
+    if (fileSize > std::numeric_limits<size_t>::max() ||
+        fileSize > static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max())) {
+        return invalid("32-bit Mach-O image size exceeds host stream range");
+    }
+    bytes.resize(static_cast<size_t>(fileSize));
     stream.seekg(0);
     if (!bytes.empty() && !stream.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) {
         return invalid("unable to read complete 32-bit Mach-O image");

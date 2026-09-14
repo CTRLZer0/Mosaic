@@ -6,6 +6,8 @@
 
 #include <mosaic/loader/MachO32BindDecoder.h>
 
+#include <utility>
+
 namespace mosaic::loader {
 namespace {
 
@@ -32,13 +34,24 @@ core::Status appendStreamImports(const std::string& path,
 core::Status MachO32Imports::decode(const std::string& path,
                                     const ImageInfo& image,
                                     std::vector<ImportedSymbol>& out) {
-    out.clear();
+    if (image.chainedFixups.has_value()) {
+        return core::Status::error(
+            core::StatusCode::Unsupported,
+            "classic ARM32 import discovery does not support LC_DYLD_CHAINED_FIXUPS");
+    }
 
-    auto status = appendStreamImports(path, image, MachO32BindStream::Regular, out);
+    std::vector<ImportedSymbol> decoded;
+
+    auto status = appendStreamImports(path, image, MachO32BindStream::Regular, decoded);
     if (!status) return status;
-    status = appendStreamImports(path, image, MachO32BindStream::Weak, out);
+    status = appendStreamImports(path, image, MachO32BindStream::Weak, decoded);
     if (!status) return status;
-    return appendStreamImports(path, image, MachO32BindStream::Lazy, out);
+    status = appendStreamImports(path, image, MachO32BindStream::Lazy, decoded);
+    if (!status)
+        return status;
+
+    out = std::move(decoded);
+    return core::Status::ok();
 }
 
 }  // namespace mosaic::loader

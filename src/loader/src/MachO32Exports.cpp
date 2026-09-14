@@ -13,6 +13,7 @@
 #include <limits>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace mosaic::loader {
@@ -199,12 +200,12 @@ core::Status parseTrie(std::span<const uint8_t> trie,
 }  // namespace
 
 core::Status MachO32Exports::decode(const std::string& path, ImageInfo& image) {
-    image.exports.clear();
     if (!is32BitArchitecture(image.architecture)) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "ARM32 export decoder requires armv7/armv7s image");
     }
     if (!image.exportsTrie.has_value() || image.exportsTrie->size == 0) {
+        image.exports.clear();
         return core::Status::ok();
     }
 
