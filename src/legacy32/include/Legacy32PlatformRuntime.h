@@ -10,6 +10,8 @@
 
 #include <AOT32ExternalRuntime.h>
 #include <AOT32MemoryArena.h>
+#include <CAbi32Catalog.h>
+#include <CAbi32RecipeRuntime.h>
 #include <Dyld32ImageSetLoader.h>
 #include <Dyld32PlatformImports.h>
 #include <Legacy32GuestHeap.h>
@@ -28,22 +30,22 @@ core::Status buildLegacy32ObjCCatalog(const GuestAddressSpace& memory,
 
 class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
 public:
-    Legacy32PlatformRuntime(const Dyld32PlatformImportRegistry& imports,
-                            AOT32MemoryArena& memory,
-                            std::unique_ptr<ObjC32HostRuntime> objcRuntime,
-                            ObjC32ABICatalog objcCatalog = {},
-                            Darwin32SyscallDispatcher* files = nullptr);
+  Legacy32PlatformRuntime(const Dyld32PlatformImportRegistry& imports, AOT32MemoryArena& memory,
+                          std::unique_ptr<ObjC32HostRuntime> objcRuntime,
+                          ObjC32ABICatalog objcCatalog = {},
+                          Darwin32SyscallDispatcher* files = nullptr,
+                          CAbi32Catalog cAbiCatalog = {});
 
-    bool ownsTarget(uint32_t guestAddress) const override;
-    core::Status initializePlatformData();
-    core::Status invoke(uint32_t guestAddress, Arm32State& state) override;
-    bool consumeGuestTransfer(AOT32GuestTransfer& transfer) override;
-    bool consumeProcessExit(AOT32ProcessExit& processExit) override;
+  bool ownsTarget(uint32_t guestAddress) const override;
+  core::Status initializePlatformData();
+  core::Status invoke(uint32_t guestAddress, Arm32State& state) override;
+  bool consumeGuestTransfer(AOT32GuestTransfer& transfer) override;
+  bool consumeProcessExit(AOT32ProcessExit& processExit) override;
 
-    [[nodiscard]] size_t proxyCount() const { return proxies_.size(); }
-    [[nodiscard]] uint32_t guestUncaughtExceptionHandler() const {
-        return guestUncaughtExceptionHandler_;
-    }
+  [[nodiscard]] size_t proxyCount() const { return proxies_.size(); }
+  [[nodiscard]] uint32_t guestUncaughtExceptionHandler() const {
+      return guestUncaughtExceptionHandler_;
+  }
 
 private:
     core::Status invokeObjectiveC(std::string_view symbol, Arm32State& state);
@@ -62,6 +64,7 @@ private:
                                      uint32_t firstWord, bool allowObjectiveCObjects,
                                      std::string& output);
     core::Status invokeNSStringFormat(Arm32State& state);
+    core::Status invokeNSStringAppendFormat(uintptr_t hostReceiver, Arm32State& state);
     core::Status proxyForHost(uintptr_t hostValue, ObjC32ProxyKind kind,
                               uint32_t& guestValue);
     core::Status ensurePlatformDataPage(uint32_t guestAddress);
@@ -75,8 +78,10 @@ private:
     AOT32MemoryArena& memory_;
     std::unique_ptr<ObjC32HostRuntime> objcRuntime_;
     ObjC32ABICatalog objcCatalog_;
+    CAbi32Catalog cAbiCatalog_;
     ObjC32ProxyRegistry proxies_;
     Legacy32GuestHeap heap_;
+    CAbi32RecipeRuntime cAbiRecipes_;
     std::unique_ptr<Legacy32GuestStdio> stdio_;
     uint32_t nextProxy_ = 0xf8000000U;
     std::optional<AOT32GuestTransfer> pendingGuestTransfer_;

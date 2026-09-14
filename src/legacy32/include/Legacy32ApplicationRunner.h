@@ -19,6 +19,8 @@ struct Legacy32ApplicationRunConfig {
     std::string sourceExecutablePath;
     std::string guestBundlePath;
     std::string guestExecutablePath;
+    std::string objectiveCAbiCatalogPath;
+    std::string cAbiCatalogPath;
     std::vector<std::string> arguments;
     std::vector<std::string> environment;
     uint64_t tickBudget = 250'000'000;
@@ -32,6 +34,7 @@ struct Legacy32ApplicationRunResult {
     size_t loadedImageCount = 0;
     size_t platformImportCount = 0;
     size_t objectiveCMethodCount = 0;
+    size_t cAbiSymbolCount = 0;
     std::string diagnostic;
 };
 

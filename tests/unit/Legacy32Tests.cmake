@@ -118,6 +118,10 @@ add_executable(mosaic_legacy32_compiler_forms_test "${CMAKE_CURRENT_LIST_DIR}/le
 target_link_libraries(mosaic_legacy32_compiler_forms_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_compiler_forms_contracts COMMAND mosaic_legacy32_compiler_forms_test)
 
+add_executable(mosaic_legacy32_c_abi_catalog_test legacy32_c_abi_catalog_test.cpp)
+target_link_libraries(mosaic_legacy32_c_abi_catalog_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_c_abi_catalog_contracts COMMAND mosaic_legacy32_c_abi_catalog_test)
+
 add_executable(mosaic_legacy32_platform_runtime_test legacy32_platform_runtime_test.cpp)
 target_link_libraries(mosaic_legacy32_platform_runtime_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_platform_runtime_contracts COMMAND mosaic_legacy32_platform_runtime_test)
@@ -164,6 +168,7 @@ set(_mosaic_legacy32_contract_targets
     mosaic_legacy32_runtime_dispatcher_test
     mosaic_legacy32_executor_test
     mosaic_legacy32_compiler_forms_test
+    mosaic_legacy32_c_abi_catalog_test
     mosaic_legacy32_platform_runtime_test)
 if(MOSAIC_ENABLE_LEGACY32_DBT)
     list(APPEND _mosaic_legacy32_contract_targets

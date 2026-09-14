@@ -51,6 +51,8 @@ public:
                          const Dyld32BindRequest& request,
                          uint32_t& guestAddress);
 
+    void setAuthoritativeKinds(std::unordered_map<std::string, Dyld32PlatformImportKind> kinds);
+
     const Dyld32PlatformImport* find(uint32_t guestAddress) const;
     const std::vector<Dyld32PlatformImport>& entries() const { return entries_; }
     bool owns(uint32_t guestAddress) const { return find(guestAddress) != nullptr; }
@@ -66,6 +68,7 @@ private:
     std::vector<Dyld32PlatformImport> entries_;
     std::unordered_map<std::string, size_t> indexByKey_;
     std::unordered_map<uint32_t, size_t> indexByAddress_;
+    std::unordered_map<std::string, Dyld32PlatformImportKind> authoritativeKinds_;
     uint32_t nextTokenAddress_ = kAddressStart;
     uint32_t nextDataAddress_ = kDataAddressStart;
 };

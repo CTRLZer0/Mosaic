@@ -306,6 +306,9 @@ core::Status Dyld32ImageSetLoader::load(const std::string& mainSourcePath,
     // become non-mapped deterministic tokens when explicitly enabled.
     Dyld32PlatformImportRegistry* platformImports =
         config.enablePlatformImports ? &prepared.platformImports : nullptr;
+    if (platformImports != nullptr && !config.platformImportKinds.empty()) {
+        platformImports->setAuthoritativeKinds(config.platformImportKinds);
+    }
     for (size_t nodeIndex = 0U; nodeIndex < prepared.images.size(); ++nodeIndex) {
         status = applyAllBindStreams(prepared.graph, prepared.layouts, nodeIndex,
                                      memory, prepared.images[nodeIndex],

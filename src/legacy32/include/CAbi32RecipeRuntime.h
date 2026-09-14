@@ -1,0 +1,64 @@
+#pragma once
+
+#include <functional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include <Arm32State.h>
+#include <CAbi32Catalog.h>
+#include <Legacy32BlockRuntime.h>
+#include <Legacy32PthreadRuntime.h>
+#include <Legacy32SocketTable.h>
+#include <mosaic/core/Status.h>
+
+namespace mosaic::legacy32 {
+
+class AOT32MemoryArena;
+class Legacy32GuestHeap;
+
+using CAbi32VariadicFormatter =
+    std::function<core::Status(std::string_view, Arm32State&, uint32_t, bool, std::string&)>;
+
+class CAbi32RecipeRuntime final {
+  public:
+    CAbi32RecipeRuntime(AOT32MemoryArena& memory, Legacy32GuestHeap& heap)
+        : memory_(memory), heap_(heap), blocks_(memory, heap), sockets_(memory), pthreads_(memory) {
+    }
+
+    core::Status invoke(const CAbi32Record& contract, Arm32State& state,
+                        const CAbi32VariadicFormatter& formatter);
+
+  private:
+    core::Status invokePrintfBuffer(Arm32State& state, const CAbi32VariadicFormatter& formatter);
+    core::Status invokeCheckedMemoryCopy(Arm32State& state);
+    core::Status invokeCheckedMemorySet(Arm32State& state);
+    core::Status invokeTimeSeconds(Arm32State& state);
+    core::Status invokeCompilerIntegerArithmetic(std::string_view recipe, Arm32State& state);
+    core::Status invokeGetAddrInfo(Arm32State& state);
+    core::Status invokeFreeAddrInfo(Arm32State& state);
+    core::Status invokeGaiStrError(Arm32State& state);
+    core::Status invokeSocketCreate(Arm32State& state);
+    core::Status invokeSocketConnect(Arm32State& state);
+    core::Status invokeSocketSend(Arm32State& state);
+    core::Status invokeSocketReceive(Arm32State& state);
+    core::Status invokeSocketSetOption(Arm32State& state);
+    core::Status invokeFdClose(Arm32State& state);
+    core::Status invokePthreadMutexLock(Arm32State& state);
+    core::Status invokePthreadMutexUnlock(Arm32State& state);
+    core::Status invokeCGRectInset(Arm32State& state);
+    core::Status invokeCGRectScalar(std::string_view recipe, Arm32State& state);
+    core::Status invokeCGRectContainsPoint(Arm32State& state);
+    core::Status invokeCGRectIsEmpty(Arm32State& state);
+
+    AOT32MemoryArena& memory_;
+    Legacy32GuestHeap& heap_;
+    Legacy32BlockRuntime blocks_;
+    Legacy32SocketTable sockets_;
+    Legacy32PthreadRuntime pthreads_;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> addrinfoAllocations_;
+    std::unordered_map<int32_t, uint32_t> gaiStrings_;
+};
+
+} // namespace mosaic::legacy32

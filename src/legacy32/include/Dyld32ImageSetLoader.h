@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <mosaic/core/Status.h>
@@ -39,6 +40,10 @@ struct Dyld32ImageSetConfig {
     // tokens by default. No host pointer or runtime-generated code enters guest
     // memory; callers may disable this for self-contained image-set audits.
     bool enablePlatformImports = true;
+
+    // Optional Dependency Engine C ABI contracts override heuristic platform
+    // symbol classification. Keys use canonical (leading-underscore-free) names.
+    std::unordered_map<std::string, Dyld32PlatformImportKind> platformImportKinds;
 };
 
 struct Dyld32ImageBindSummary {

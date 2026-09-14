@@ -7,6 +7,7 @@
 
 #include <AOT32MemoryArena.h>
 #include <AppleObjC32HostRuntime.h>
+#include <CAbi32Catalog.h>
 #include <Darwin32ProcessBootstrap.h>
 #include <Darwin32Syscall.h>
 #include <Dyld32ImageSetLoader.h>
@@ -19,10 +20,11 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
-
+#include <vector>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -93,6 +95,64 @@ core::Status initialStateFor(const Dyld32LoadedImageSet& loaded,
     return core::Status::ok();
 }
 
+constexpr std::uint64_t kMaximumObjectiveCAbiCatalogBytes = 4ULL * 1024ULL * 1024ULL;
+constexpr std::uint64_t kMaximumCAbiCatalogBytes = 8ULL * 1024ULL * 1024ULL;
+
+core::Status readBoundedCatalog(std::string_view path, std::uint64_t limit, std::string& text,
+                                std::string_view label) {
+    text.clear();
+    std::ifstream stream(std::string(path), std::ios::binary | std::ios::ate);
+    if (!stream) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   std::string(label) + " could not be opened");
+    }
+    const std::streamoff end = stream.tellg();
+    if (end <= 0 || static_cast<std::uint64_t>(end) > limit) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   std::string(label) + " size is invalid");
+    }
+    text.assign(static_cast<std::size_t>(end), '\0');
+    stream.seekg(0);
+    if (!stream.read(text.data(), static_cast<std::streamsize>(text.size()))) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   std::string(label) + " is truncated");
+    }
+    return core::Status::ok();
+}
+
+core::Status loadCAbiCatalog(std::string_view path, CAbi32Catalog& catalog) {
+    if (path.empty())
+        return core::Status::ok();
+    std::string text;
+    auto status =
+        readBoundedCatalog(path, kMaximumCAbiCatalogBytes, text, "Legacy32 C ABI catalog");
+    if (!status)
+        return status;
+    return catalog.loadText(text);
+}
+
+core::Status mergeObjectiveCAbiCatalog(std::string_view path, ObjC32ABICatalog& catalog) {
+    if (path.empty())
+        return core::Status::ok();
+    std::ifstream stream(std::string(path), std::ios::binary | std::ios::ate);
+    if (!stream) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "Legacy32 Objective-C ABI catalog could not be opened");
+    }
+    const std::streamoff end = stream.tellg();
+    if (end <= 0 || static_cast<std::uint64_t>(end) > kMaximumObjectiveCAbiCatalogBytes) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "Legacy32 Objective-C ABI catalog size is invalid");
+    }
+    std::string text(static_cast<std::size_t>(end), '\0');
+    stream.seekg(0);
+    if (!stream.read(text.data(), static_cast<std::streamsize>(text.size()))) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "Legacy32 Objective-C ABI catalog is truncated");
+    }
+    return catalog.loadText(text);
+}
+
 std::unique_ptr<ObjC32HostRuntime> makeHostObjCRuntime() {
 #if defined(__APPLE__)
     return makeAppleObjC32HostRuntime();
@@ -123,6 +183,15 @@ core::Status Legacy32ApplicationRunner::run(
     GuestAddressSpace preparationMemory;
     Dyld32LoadedImageSet loaded;
     Dyld32ImageSetConfig imageSetConfig;
+    CAbi32Catalog cAbiCatalog;
+    status = loadCAbiCatalog(config.cAbiCatalogPath, cAbiCatalog);
+    if (!status)
+        return status;
+    for (const auto& record : cAbiCatalog.records()) {
+        imageSetConfig.platformImportKinds.emplace(
+            record.symbol, record.kind == CAbi32SymbolKind::Data ? Dyld32PlatformImportKind::Data
+                                                                 : Dyld32PlatformImportKind::Token);
+    }
     status = Dyld32ImageSetLoader::load(
         config.sourceExecutablePath, config.guestExecutablePath,
         locator, preparationMemory, imageSetConfig, loaded);
@@ -150,7 +219,11 @@ core::Status Legacy32ApplicationRunner::run(
     ObjC32ABICatalog objcCatalog;
     status = buildLegacy32ObjCCatalog(preparationMemory, loaded, objcCatalog);
     if (!status) return status;
+    status = mergeObjectiveCAbiCatalog(config.objectiveCAbiCatalogPath, objcCatalog);
+    if (!status)
+        return status;
     result.objectiveCMethodCount = objcCatalog.size();
+    result.cAbiSymbolCount = cAbiCatalog.size();
 
     AOT32MemoryArena memory;
     status = memory.populate(preparationMemory);
@@ -171,8 +244,9 @@ core::Status Legacy32ApplicationRunner::run(
     vfs.mount("/tmp", scratch.string());
 
     Darwin32SyscallDispatcher syscalls(memory, vfs);
-    Legacy32PlatformRuntime platformRuntime(
-        loaded.platformImports, memory, makeHostObjCRuntime(), std::move(objcCatalog), &syscalls);
+    Legacy32PlatformRuntime platformRuntime(loaded.platformImports, memory, makeHostObjCRuntime(),
+                                            std::move(objcCatalog), &syscalls,
+                                            std::move(cAbiCatalog));
     status = platformRuntime.initializePlatformData();
     if (!status) return status;
 

@@ -6,6 +6,7 @@
 #include <Dyld32PlatformImports.h>
 
 #include <limits>
+#include <utility>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -51,6 +52,11 @@ bool Dyld32PlatformImportRegistry::isPlatformPath(std::string_view guestPath) {
            startsWith(guestPath, "/usr/lib/");
 }
 
+void Dyld32PlatformImportRegistry::setAuthoritativeKinds(
+    std::unordered_map<std::string, Dyld32PlatformImportKind> kinds) {
+    authoritativeKinds_ = std::move(kinds);
+}
+
 std::string Dyld32PlatformImportRegistry::key(std::string_view installName,
                                                std::string_view symbolName) {
     std::string value;
@@ -85,8 +91,13 @@ core::Status Dyld32PlatformImportRegistry::resolve(
         return core::Status::ok();
     }
 
-    const Dyld32PlatformImportKind kind = isPlatformDataSymbol(request.symbolName)
-        ? Dyld32PlatformImportKind::Data : Dyld32PlatformImportKind::Token;
+    const std::string canonical(canonicalSymbol(request.symbolName));
+    const auto authoritative = authoritativeKinds_.find(canonical);
+    const Dyld32PlatformImportKind kind =
+        authoritative != authoritativeKinds_.end()
+            ? authoritative->second
+            : (isPlatformDataSymbol(request.symbolName) ? Dyld32PlatformImportKind::Data
+                                                        : Dyld32PlatformImportKind::Token);
     uint32_t address = 0;
     if (kind == Dyld32PlatformImportKind::Data) {
         if (nextDataAddress_ >= kDataAddressEndExclusive ||

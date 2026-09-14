@@ -25,10 +25,17 @@ public:
     static constexpr uintptr_t kClass = 0x11110000U;
     static constexpr uintptr_t kMetaClass = 0x11111000U;
     static constexpr uintptr_t kObject = 0x22220000U;
+    static constexpr uintptr_t kDictionaryClass = 0x11112000U;
+    static constexpr uintptr_t kDictionaryObject = 0x22221000U;
     static constexpr char kCString[] = "legacy-cstring";
+    static constexpr std::array<uint8_t, 5> kBytes{{0x10U, 0x20U, 0x30U, 0x40U, 0x50U}};
 
     uintptr_t resolveClass(std::string_view name) override {
-        return name == "Widget" ? kClass : 0;
+        if (name == "Widget")
+            return kClass;
+        if (name == "NSDictionary")
+            return kDictionaryClass;
+        return 0;
     }
     uintptr_t resolveMetaClass(std::string_view name) override {
         return name == "Widget" ? kMetaClass : 0;
@@ -88,6 +95,8 @@ public:
                                            "unknown fake receiver");
     }
 
+    const std::string& appended() const { return appended_; }
+
     mosaic::core::Status describeMethod(uintptr_t, std::string_view selector,
                                         bool classMethod, ObjC32HostMethod& out) override {
         out = {};
@@ -96,6 +105,10 @@ public:
         out.classMethod = classMethod;
         out.arguments = {hostType(BridgeValueKind::Object, 8, "@"),
                          hostType(BridgeValueKind::Selector, 8, ":")};
+        if (selector == "dictionary" && classMethod) {
+            out.returnType = hostType(BridgeValueKind::Object, 8, "@");
+            return mosaic::core::Status::ok();
+        }
         if (selector == "sharedWidget" && classMethod) {
             out.returnType = hostType(BridgeValueKind::Object, 8, "@");
             return mosaic::core::Status::ok();
@@ -105,9 +118,36 @@ public:
             out.arguments.push_back(hostType(BridgeValueKind::SignedInteger, 8, "q"));
             return mosaic::core::Status::ok();
         }
+        if (selector == "scaleValue:" && classMethod) {
+            out.returnType = hostType(BridgeValueKind::Double, 8, "d");
+            out.arguments.push_back(hostType(BridgeValueKind::Double, 8, "d"));
+            return mosaic::core::Status::ok();
+        }
+        if (selector == "notFoundRange" && !classMethod) {
+            out.returnType = hostType(BridgeValueKind::Aggregate, 16, "{_NSRange=QQ}");
+            return mosaic::core::Status::ok();
+        }
+        if (selector == "acceptRange:" && !classMethod) {
+            out.returnType = hostType(BridgeValueKind::Void, 0, "v");
+            out.arguments.push_back(hostType(BridgeValueKind::Aggregate, 16, "{_NSRange=QQ}"));
+            return mosaic::core::Status::ok();
+        }
         if (selector == "frame" && !classMethod) {
             out.returnType = hostType(BridgeValueKind::Aggregate, 32,
                                       "{CGRect={CGPoint=dd}{CGSize=dd}}");
+            return mosaic::core::Status::ok();
+        }
+        if (selector == "appendString:" && !classMethod) {
+            out.returnType = hostType(BridgeValueKind::Void, 0, "v");
+            out.arguments.push_back(hostType(BridgeValueKind::Object, sizeof(uintptr_t), "@"));
+            return mosaic::core::Status::ok();
+        }
+        if (selector == "bytes" && !classMethod) {
+            out.returnType = hostType(BridgeValueKind::Pointer, sizeof(uintptr_t), "r^v");
+            return mosaic::core::Status::ok();
+        }
+        if (selector == "length" && !classMethod) {
+            out.returnType = hostType(BridgeValueKind::UnsignedInteger, 8, "Q");
             return mosaic::core::Status::ok();
         }
         if (selector == "nameCString" && !classMethod) {
@@ -128,6 +168,12 @@ public:
                                 ObjC32HostResult& result) override {
         result = {};
         result.type = method.returnType;
+        if (method.selectorName == "dictionary") {
+            result.bytes.resize(sizeof(uintptr_t));
+            const uintptr_t object = kDictionaryObject;
+            std::memcpy(result.bytes.data(), &object, sizeof(object));
+            return mosaic::core::Status::ok();
+        }
         if (method.selectorName == "sharedWidget") {
             result.bytes.resize(8);
             std::memcpy(result.bytes.data(), &kObject, 8);
@@ -142,10 +188,55 @@ public:
             std::memcpy(result.bytes.data(), &output, 8);
             return mosaic::core::Status::ok();
         }
+        if (method.selectorName == "scaleValue:") {
+            assert(arguments.size() == 1 && arguments[0].bytes.size() == sizeof(double));
+            double input = 0.0;
+            std::memcpy(&input, arguments[0].bytes.data(), sizeof(input));
+            const double output = input * 2.0;
+            result.bytes.resize(sizeof(output));
+            std::memcpy(result.bytes.data(), &output, sizeof(output));
+            return mosaic::core::Status::ok();
+        }
+        if (method.selectorName == "notFoundRange") {
+            const uint64_t range[2] = {static_cast<uint64_t>(INT64_MAX), 0U};
+            result.bytes.resize(sizeof(range));
+            std::memcpy(result.bytes.data(), range, sizeof(range));
+            return mosaic::core::Status::ok();
+        }
+        if (method.selectorName == "acceptRange:") {
+            assert(arguments.size() == 1 && arguments[0].bytes.size() == 16U);
+            uint64_t location = 0, length = 0;
+            std::memcpy(&location, arguments[0].bytes.data(), sizeof(location));
+            std::memcpy(&length, arguments[0].bytes.data() + sizeof(location), sizeof(length));
+            assert(location == static_cast<uint64_t>(INT64_MAX));
+            assert(length == 7U);
+            return mosaic::core::Status::ok();
+        }
         if (method.selectorName == "frame") {
             const double frame[4] = {1.0, 2.0, 3.0, 4.0};
             result.bytes.resize(sizeof(frame));
             std::memcpy(result.bytes.data(), frame, sizeof(frame));
+            return mosaic::core::Status::ok();
+        }
+        if (method.selectorName == "appendString:") {
+            assert(arguments.size() == 1 && arguments[0].bytes.size() == sizeof(uintptr_t));
+            uintptr_t stringObject = 0;
+            std::memcpy(&stringObject, arguments[0].bytes.data(), sizeof(stringObject));
+            const auto found = strings_.find(stringObject);
+            assert(found != strings_.end());
+            appended_ += found->second;
+            return mosaic::core::Status::ok();
+        }
+        if (method.selectorName == "bytes") {
+            const uintptr_t pointer = reinterpret_cast<uintptr_t>(kBytes.data());
+            result.bytes.resize(sizeof(pointer));
+            std::memcpy(result.bytes.data(), &pointer, sizeof(pointer));
+            return mosaic::core::Status::ok();
+        }
+        if (method.selectorName == "length") {
+            const uint64_t length = kBytes.size();
+            result.bytes.resize(sizeof(length));
+            std::memcpy(result.bytes.data(), &length, sizeof(length));
             return mosaic::core::Status::ok();
         }
         if (method.selectorName == "nameCString") {
@@ -174,6 +265,7 @@ private:
     uintptr_t nextString_ = 0x44440000U;
     std::unordered_map<std::string, uintptr_t> selectors_;
     std::unordered_map<uintptr_t, std::string> strings_;
+    std::string appended_;
 };
 
 uint32_t bind(Dyld32PlatformImportRegistry& imports, std::string_view image,
@@ -203,6 +295,16 @@ int main() {
     writeCString(sparse, 0x1400U, "isEqualToString:");
     writeCString(sparse, 0x1500U, "dark");
     writeCString(sparse, 0x1510U, "dark");
+    writeCString(sparse, 0x1700U, "scaleValue:");
+    writeCString(sparse, 0x1710U, "notFoundRange");
+    writeCString(sparse, 0x1720U, "acceptRange:");
+    writeCString(sparse, 0x1730U, "bytes");
+    writeCString(sparse, 0x1740U, "appendFormat:");
+    writeCString(sparse, 0x1850U, "%c");
+    const std::array<uint16_t, 5> unicodeText{{'c', 'a', 'f', 'f', 0x00e8U}};
+    assert(sparse.write(
+        0x1800U, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(unicodeText.data()),
+                                          sizeof(unicodeText))));
 
     AOT32MemoryArena arena;
     assert(arena.populate(sparse));
@@ -227,23 +329,44 @@ int main() {
     const uint32_t callocToken = bind(imports, "/usr/lib/libSystem.B.dylib", "_calloc");
     const uint32_t reallocToken = bind(imports, "/usr/lib/libSystem.B.dylib", "_realloc");
     const uint32_t freeToken = bind(imports, "/usr/lib/libSystem.B.dylib", "_free");
+    const uint32_t proxySettingsToken =
+        bind(imports, "/System/Library/Frameworks/CFNetwork.framework/CFNetwork",
+             "_CFNetworkCopySystemProxySettings");
+    const uint32_t cfReleaseToken =
+        bind(imports, "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+             "_CFRelease");
 
     const std::array<uint32_t, 4> firstConstant = {constantStringClass, 0U, 0x1500U, 4U};
     const std::array<uint32_t, 4> secondConstant = {constantStringClass, 0U, 0x1510U, 4U};
+    const std::array<uint32_t, 4> unicodeConstant = {constantStringClass, 2000U, 0x1800U, 5U};
+    const std::array<uint32_t, 4> charFormatConstant = {constantStringClass, 0U, 0x1850U, 2U};
     assert(arena.write(0x1600U, std::span<const uint8_t>(
         reinterpret_cast<const uint8_t*>(firstConstant.data()), sizeof(firstConstant))));
     assert(arena.write(0x1620U, std::span<const uint8_t>(
         reinterpret_cast<const uint8_t*>(secondConstant.data()), sizeof(secondConstant))));
+    assert(arena.write(
+        0x1820U, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(unicodeConstant.data()),
+                                          sizeof(unicodeConstant))));
+    assert(arena.write(
+        0x1840U, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(unicodeConstant.data()),
+                                          sizeof(unicodeConstant))));
+    assert(arena.write(0x1860U, std::span<const uint8_t>(
+                                    reinterpret_cast<const uint8_t*>(charFormatConstant.data()),
+                                    sizeof(charFormatConstant))));
 
     ObjC32ABICatalog catalog;
-    assert(catalog.loadText(
-        "C\tWidget\tsharedWidget\t@8@0:4\n"
-        "I\tWidget\taddNumber:\ti12@0:4i8\n"
-        "I\tWidget\tframe\t{CGRect={CGPoint=ff}{CGSize=ff}}8@0:4\n"
-        "I\tWidget\tnameCString\t*8@0:4\n"));
+    assert(catalog.loadText("C\tWidget\tsharedWidget\t@8@0:4\n"
+                            "I\tWidget\taddNumber:\ti12@0:4i8\n"
+                            "C\tWidget\tscaleValue:\tf12@0:4f8\n"
+                            "I\tWidget\tnotFoundRange\t{_NSRange=II}8@0:4\n"
+                            "I\tWidget\tacceptRange:\tv16@0:4{_NSRange=II}8\n"
+                            "I\tWidget\tframe\t{CGRect={CGPoint=ff}{CGSize=ff}}8@0:4\n"
+                            "I\tWidget\tnameCString\t*8@0:4\n"
+                            "I\tWidget\tbytes\tr^v8@0:4\n"));
 
-    Legacy32PlatformRuntime runtime(imports, arena, std::make_unique<FakeHostRuntime>(),
-                                    std::move(catalog));
+    auto fakeHost = std::make_unique<FakeHostRuntime>();
+    FakeHostRuntime* fakeHostView = fakeHost.get();
+    Legacy32PlatformRuntime runtime(imports, arena, std::move(fakeHost), std::move(catalog));
     assert(runtime.ownsTarget(msgSend));
 
     Arm32State state;
@@ -254,11 +377,47 @@ int main() {
     assert(state.r[0] == 1U);
 
     state = {};
+    state.r[0] = 0x1820U;
+    state.r[1] = 0x1400U;
+    state.r[2] = 0x1840U;
+    assert(runtime.invoke(msgSend, state));
+    assert(state.r[0] == 1U);
+
+    state = {};
     state.r[0] = widgetClass;
     state.r[1] = 0x1000U;
     assert(runtime.invoke(msgSend, state));
     const uint32_t objectProxy = state.r[0];
     assert(objectProxy >= 0xf8000000U && runtime.proxyCount() == 1);
+
+    // AAPCS soft-float: self/_cmd use r0/r1 and the float argument uses r2.
+    state = {};
+    state.r[0] = widgetClass;
+    state.r[1] = 0x1700U;
+    const float scaleInput = 1.5f;
+    std::memcpy(&state.r[2], &scaleInput, sizeof(scaleInput));
+    assert(runtime.invoke(msgSend, state));
+    float scaleOutput = 0.0f;
+    std::memcpy(&scaleOutput, &state.r[0], sizeof(scaleOutput));
+    assert(std::fabs(scaleOutput - 3.0f) < 0.0001f);
+
+    state = {};
+    state.r[0] = 0x2040U;
+    state.r[1] = objectProxy;
+    state.r[2] = 0x1710U;
+    assert(runtime.invoke(msgSendStret, state));
+    std::array<uint32_t, 2> notFoundRange{};
+    assert(arena.read(0x2040U, std::span<uint8_t>(reinterpret_cast<uint8_t*>(notFoundRange.data()),
+                                                  sizeof(notFoundRange))));
+    assert(notFoundRange[0] == static_cast<uint32_t>(INT32_MAX));
+    assert(notFoundRange[1] == 0U);
+
+    state = {};
+    state.r[0] = objectProxy;
+    state.r[1] = 0x1720U;
+    state.r[2] = static_cast<uint32_t>(INT32_MAX);
+    state.r[3] = 7U;
+    assert(runtime.invoke(msgSend, state));
 
     state = {};
     state.r[0] = widgetClass;
@@ -307,6 +466,30 @@ int main() {
     std::string copiedCString;
     assert(arena.readCString(state.r[0], 256U, copiedCString));
     assert(copiedCString == FakeHostRuntime::kCString);
+
+    state = {};
+    state.r[0] = objectProxy;
+    state.r[1] = 0x1730U;
+    assert(runtime.invoke(msgSend, state));
+    assert(state.r[0] >= 0x30000000U);
+    std::array<uint8_t, FakeHostRuntime::kBytes.size()> mirroredBytes{};
+    assert(arena.read(state.r[0], mirroredBytes));
+    assert(mirroredBytes == FakeHostRuntime::kBytes);
+
+    state = {};
+    state.r[0] = objectProxy;
+    state.r[1] = 0x1740U;
+    state.r[2] = 0x1860U;
+    state.r[3] = static_cast<uint32_t>('Z');
+    assert(runtime.invoke(msgSend, state));
+    assert(fakeHostView->appended() == "Z");
+
+    state = {};
+    assert(runtime.invoke(proxySettingsToken, state));
+    const uint32_t proxySettings = state.r[0];
+    assert(proxySettings >= 0xf8000000U);
+    state.r[0] = proxySettings;
+    assert(runtime.invoke(cfReleaseToken, state));
 
     state = {};
     state.r[0] = 64U;

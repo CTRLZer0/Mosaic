@@ -68,6 +68,12 @@ void writeFile(const std::filesystem::path& path,
     assert(stream.good());
 }
 
+void writeText(const std::filesystem::path& path, std::string_view text) {
+    std::ofstream stream(path, std::ios::binary);
+    stream.write(text.data(), static_cast<std::streamsize>(text.size()));
+    assert(stream.good());
+}
+
 }  // namespace
 int main() {
     const auto root = std::filesystem::temp_directory_path() /
@@ -82,6 +88,10 @@ int main() {
     config.sourceExecutablePath = executable.string();
     config.guestBundlePath = "/Applications/Legacy32Exit.app";
     config.guestExecutablePath = "/Applications/Legacy32Exit.app/Legacy32Exit";
+    const auto catalog = root / "objc-abi.mosaicabi";
+    writeText(catalog, "MOSAIC-OBJC-ABI\t1\n"
+                       "I\tNSString\tsubstringFromIndex:\t@12@0:4I8\n");
+    config.objectiveCAbiCatalogPath = catalog.string();
     config.tickBudget = 1000U;
 
     Legacy32ApplicationRunResult result;
@@ -91,7 +101,14 @@ int main() {
     assert(result.exitCode == 42);
     assert(result.loadedImageCount == 1U);
     assert(result.platformImportCount == 0U);
+    assert(result.objectiveCMethodCount == 1U);
     assert(result.ticksExecuted > 0U);
+
+    const auto malformedCatalog = root / "bad-objc-abi.mosaicabi";
+    writeText(malformedCatalog, "MOSAIC-OBJC-ABI\t1\nI\tUIView\tbroken\t\n");
+    config.objectiveCAbiCatalogPath = malformedCatalog.string();
+    Legacy32ApplicationRunResult malformedResult;
+    assert(!Legacy32ApplicationRunner::run(config, malformedResult));
 
     std::error_code ignored;
     std::filesystem::remove_all(root, ignored);

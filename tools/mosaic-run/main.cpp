@@ -64,10 +64,11 @@ std::string_view fixupEncodingName(mosaic::loader::FixupEncoding encoding) {
 }
 
 #if defined(MOSAIC_RUN_LEGACY32)
-std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath,
-                                       int argc, char** argv, int bundleIndex,
-                                       bool execute, bool initializationProbe,
-                                       std::string_view aotImagePath) {
+std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, char** argv,
+                                       int bundleIndex, bool execute, bool initializationProbe,
+                                       std::string_view aotImagePath,
+                                       std::string_view objectiveCAbiCatalogPath,
+                                       std::string_view cAbiCatalogPath) {
     if (!execute || initializationProbe || !aotImagePath.empty()) return std::nullopt;
 
     mosaic::process::ApplicationInfo application;
@@ -87,6 +88,8 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath,
     config.sourceExecutablePath = application.executablePath;
     config.guestBundlePath = guestBundlePath;
     config.guestExecutablePath = guestBundlePath + "/" + application.executableName;
+    config.objectiveCAbiCatalogPath = std::string(objectiveCAbiCatalogPath);
+    config.cAbiCatalogPath = std::string(cAbiCatalogPath);
     for (int index = bundleIndex + 1; index < argc; ++index) {
         config.arguments.emplace_back(argv[index]);
     }
@@ -112,9 +115,10 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath,
               << "Legacy32 images:" << ' ' << result.loadedImageCount << '\n'
               << "Platform imports:" << ' ' << result.platformImportCount << '\n'
               << "ObjC methods:" << ' ' << result.objectiveCMethodCount << '\n'
+              << "C ABI symbols:" << ' ' << result.cAbiSymbolCount << '\n'
               << "Dynarmic ticks:" << ' ' << result.ticksExecuted << '\n'
-              << "Execution:  " << (result.exited ? "EXITED" : "STOPPED")
-              << " (" << result.exitCode << ")\n";
+              << "Execution:  " << (result.exited ? "EXITED" : "STOPPED") << " (" << result.exitCode
+              << ")\n";
     if (MosaicUIKitPresenterPresentedWindowCount() != 0 &&
         std::getenv("MOSAIC_LEGACY32_NO_UI_LOOP") == nullptr) {
         MosaicUIKitPresenterRunEventLoop();
@@ -126,16 +130,21 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath,
 void printUsage(std::ostream& stream) {
     stream << "Usage: mosaic-run [--host-appkit] [--imported-guest] [--initialization-trace] "
               "[--darwin-runtime-root DIR] [--prepare|--execute|--initialization-probe] "
-              "[--aot FILE] <application.app> [arguments...]\n"
+              "[--aot FILE] [--objc-abi-catalog FILE] [--c-abi-catalog FILE] <application.app> "
+              "[arguments...]\n"
               "\n"
               "Validate a macOS application bundle and print Mosaic's launch preflight.\n"
               "With --prepare, resolve native symbols and apply Mach-O fixups.\n"
               "With --execute, invoke LC_MAIN from a protected guest mapping.\n"
               "With --initialization-probe, execute initializers and stop before LC_MAIN.\n"
               "With --aot FILE, execute the matching file-backed AOT v2 image.\n"
+              "With --objc-abi-catalog FILE, merge exact ARM32 Objective-C ABI metadata.\n"
+              "With --c-abi-catalog FILE, apply exact ARM32 C/data import contracts.\n"
               "With --host-appkit, forward AppKit to macOS instead of the headless shim.\n"
-              "With --initialization-trace, emit compatibility-centric first-use events for model learning.\n"
-              "With --darwin-runtime-root DIR, resolve Darwin system guest dylibs from DIR before host providers.\n";
+              "With --initialization-trace, emit compatibility-centric first-use events for model "
+              "learning.\n"
+              "With --darwin-runtime-root DIR, resolve Darwin system guest dylibs from DIR before "
+              "host providers.\n";
 }
 
 }  // namespace
@@ -149,6 +158,8 @@ int main(int argc, char** argv) {
     bool importedGuest = false;
     std::string aotImagePath;
     std::string darwinRuntimeRoot;
+    std::string objectiveCAbiCatalogPath;
+    std::string cAbiCatalogPath;
     int bundleIndex = 1;
     for (; bundleIndex < argc; ++bundleIndex) {
         const std::string_view option(argv[bundleIndex]);
@@ -190,6 +201,15 @@ int main(int argc, char** argv) {
             darwinRuntimeRoot = argv[++bundleIndex];
             continue;
         }
+        if (option == "--objc-abi-catalog" && objectiveCAbiCatalogPath.empty() &&
+            bundleIndex + 1 < argc) {
+            objectiveCAbiCatalogPath = argv[++bundleIndex];
+            continue;
+        }
+        if (option == "--c-abi-catalog" && cAbiCatalogPath.empty() && bundleIndex + 1 < argc) {
+            cAbiCatalogPath = argv[++bundleIndex];
+            continue;
+        }
         break;
     }
     if (bundleIndex >= argc || ((!execute && !initializationProbe) && bundleIndex + 1 != argc) ||
@@ -216,10 +236,15 @@ int main(int argc, char** argv) {
 
     const std::string_view bundlePath = argv[bundleIndex];
 #if defined(MOSAIC_RUN_LEGACY32)
-    if (auto legacyResult = runLegacy32IfNeeded(bundlePath, argc, argv, bundleIndex,
-                                                execute, initializationProbe, aotImagePath);
+    if (auto legacyResult =
+            runLegacy32IfNeeded(bundlePath, argc, argv, bundleIndex, execute, initializationProbe,
+                                aotImagePath, objectiveCAbiCatalogPath, cAbiCatalogPath);
         legacyResult.has_value()) {
         return *legacyResult;
+    }
+    if (!objectiveCAbiCatalogPath.empty() || !cAbiCatalogPath.empty()) {
+        std::cerr << "mosaic-run: ABI catalogs require an ARM32 application\n";
+        return 64;
     }
 #endif
 

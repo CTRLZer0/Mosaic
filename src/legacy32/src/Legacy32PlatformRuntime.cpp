@@ -25,6 +25,7 @@ namespace mosaic::legacy32 {
 namespace {
 
 constexpr size_t kMaximumCString = 1024U * 1024U;
+constexpr size_t kMaximumHostBufferMirror = 256U * 1024U * 1024U;
 constexpr uint32_t kProxyEndExclusive = 0xff000000U;
 // Reserved between the dependency-placement ceiling (0xf0000000) and the
 // deterministic platform-import range (0xf1000000+). Never mapped as guest RAM.
@@ -71,6 +72,29 @@ int64_t decodeSigned(std::span<const uint8_t> bytes) {
 void encodeUnsigned(uint64_t value, std::span<uint8_t> bytes) {
     for (size_t index = 0; index < bytes.size(); ++index)
         bytes[index] = static_cast<uint8_t>(value >> (index * 8U));
+}
+
+core::Status appendUTF8(uint32_t codePoint, std::string& output) {
+    if (codePoint <= 0x7fU) {
+        output.push_back(static_cast<char>(codePoint));
+    } else if (codePoint <= 0x7ffU) {
+        output.push_back(static_cast<char>(0xc0U | (codePoint >> 6U)));
+        output.push_back(static_cast<char>(0x80U | (codePoint & 0x3fU)));
+    } else if (codePoint <= 0xffffU) {
+        if (codePoint >= 0xd800U && codePoint <= 0xdfffU)
+            return invalid("Legacy32 UTF-16 string contains an unpaired surrogate");
+        output.push_back(static_cast<char>(0xe0U | (codePoint >> 12U)));
+        output.push_back(static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3fU)));
+        output.push_back(static_cast<char>(0x80U | (codePoint & 0x3fU)));
+    } else if (codePoint <= 0x10ffffU) {
+        output.push_back(static_cast<char>(0xf0U | (codePoint >> 18U)));
+        output.push_back(static_cast<char>(0x80U | ((codePoint >> 12U) & 0x3fU)));
+        output.push_back(static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3fU)));
+        output.push_back(static_cast<char>(0x80U | (codePoint & 0x3fU)));
+    } else {
+        return invalid("Legacy32 UTF-16 string contains an invalid code point");
+    }
+    return core::Status::ok();
 }
 
 bool tryGuestClassNameFromMetadata(const AOT32MemoryArena& memory,
@@ -294,10 +318,14 @@ core::Status convertAggregateGuestToHost(const BridgeType& guest,
         return core::Status::ok();
     }
     if ((name == "_NSRange" || name == "NSRange") && source.size() == 8 && host.size == 16) {
-        const uint64_t first = decodeUnsigned(source.subspan(0, 4));
-        const uint64_t second = decodeUnsigned(source.subspan(4, 4));
-        std::memcpy(destination.data(), &first, 8);
-        std::memcpy(destination.data() + 8, &second, 8);
+        const uint32_t guestLocation = static_cast<uint32_t>(decodeUnsigned(source.subspan(0, 4)));
+        const uint32_t guestLength = static_cast<uint32_t>(decodeUnsigned(source.subspan(4, 4)));
+        const uint64_t hostLocation = guestLocation == static_cast<uint32_t>(INT32_MAX)
+                                          ? static_cast<uint64_t>(INT64_MAX)
+                                          : static_cast<uint64_t>(guestLocation);
+        const uint64_t hostLength = guestLength;
+        std::memcpy(destination.data(), &hostLocation, sizeof(hostLocation));
+        std::memcpy(destination.data() + sizeof(hostLocation), &hostLength, sizeof(hostLength));
         return core::Status::ok();
     }
     (void)guest;
@@ -326,11 +354,14 @@ core::Status convertAggregateHostToGuest(const BridgeType& guest,
         return core::Status::ok();
     }
     if ((name == "_NSRange" || name == "NSRange") && source.size() == 16 && guest.guestSize == 8) {
-        uint64_t first = 0, second = 0;
-        std::memcpy(&first, source.data(), 8);
-        std::memcpy(&second, source.data() + 8, 8);
-        encodeUnsigned(first, std::span<uint8_t>(destination).subspan(0, 4));
-        encodeUnsigned(second, std::span<uint8_t>(destination).subspan(4, 4));
+        uint64_t hostLocation = 0, hostLength = 0;
+        std::memcpy(&hostLocation, source.data(), sizeof(hostLocation));
+        std::memcpy(&hostLength, source.data() + sizeof(hostLocation), sizeof(hostLength));
+        const uint32_t guestLocation = hostLocation == static_cast<uint64_t>(INT64_MAX)
+                                           ? static_cast<uint32_t>(INT32_MAX)
+                                           : static_cast<uint32_t>(hostLocation);
+        encodeUnsigned(guestLocation, std::span<uint8_t>(destination).subspan(0, 4));
+        encodeUnsigned(hostLength, std::span<uint8_t>(destination).subspan(4, 4));
         return core::Status::ok();
     }
     return unsupported("Legacy32 aggregate return requires an unsupported ABI conversion");
@@ -378,12 +409,15 @@ core::Status buildLegacy32ObjCCatalog(const GuestAddressSpace& memory,
     return core::Status::ok();
 }
 
-Legacy32PlatformRuntime::Legacy32PlatformRuntime(
-    const Dyld32PlatformImportRegistry& imports, AOT32MemoryArena& memory,
-    std::unique_ptr<ObjC32HostRuntime> objcRuntime, ObjC32ABICatalog objcCatalog,
-    Darwin32SyscallDispatcher* files)
+Legacy32PlatformRuntime::Legacy32PlatformRuntime(const Dyld32PlatformImportRegistry& imports,
+                                                 AOT32MemoryArena& memory,
+                                                 std::unique_ptr<ObjC32HostRuntime> objcRuntime,
+                                                 ObjC32ABICatalog objcCatalog,
+                                                 Darwin32SyscallDispatcher* files,
+                                                 CAbi32Catalog cAbiCatalog)
     : imports_(imports), memory_(memory), objcRuntime_(std::move(objcRuntime)),
-      objcCatalog_(std::move(objcCatalog)), heap_(memory) {
+      objcCatalog_(std::move(objcCatalog)), cAbiCatalog_(std::move(cAbiCatalog)), heap_(memory),
+      cAbiRecipes_(memory, heap_) {
     if (files != nullptr) stdio_ = std::make_unique<Legacy32GuestStdio>(memory_, heap_, *files);
 }
 
@@ -500,6 +534,12 @@ core::Status Legacy32PlatformRuntime::initializePlatformData() {
             std::array<uint8_t, 16> zero{};
             status = memory_.write(entry.guestAddress, std::span<const uint8_t>(zero).first(bytesToClear));
             if (!status) return status;
+            continue;
+        }
+
+        if (Legacy32BlockRuntime::isConcreteIdentity(symbol)) {
+            // The symbol address itself is the Blocks ABI identity. Keep its
+            // backing storage opaque instead of synthesizing a Foundation object.
             continue;
         }
 
@@ -739,16 +779,60 @@ core::Status Legacy32PlatformRuntime::guestStringValue(uint32_t guestValue,
     const auto* import = imports_.find(isa);
     if (import == nullptr || canonicalSymbol(import->symbolName) != "CFConstantStringClassReference")
         return invalid("Legacy32 guest object is not a constant NSString");
-    const uint32_t bytesAddress = static_cast<uint32_t>(decodeUnsigned(std::span<const uint8_t>(words).subspan(8,4)));
-    const uint32_t length = static_cast<uint32_t>(decodeUnsigned(std::span<const uint8_t>(words).subspan(12,4)));
+    const uint32_t flags =
+        static_cast<uint32_t>(decodeUnsigned(std::span<const uint8_t>(words).subspan(4, 4)));
+    const uint32_t bytesAddress =
+        static_cast<uint32_t>(decodeUnsigned(std::span<const uint8_t>(words).subspan(8, 4)));
+    const uint32_t length =
+        static_cast<uint32_t>(decodeUnsigned(std::span<const uint8_t>(words).subspan(12, 4)));
     if (length > kMaximumCString) return invalid("Legacy32 constant NSString exceeds safety limit");
     if (length == 0) return core::Status::ok();
-    status = memory_.validate(bytesAddress, length, MemoryAccess::Read);
+
+    constexpr uint32_t kUnicodeFlag = 0x10U;
+    if ((flags & kUnicodeFlag) == 0U) {
+        status = memory_.validate(bytesAddress, length, MemoryAccess::Read);
+        if (!status)
+            return status;
+        std::vector<uint8_t> bytes(length);
+        status = memory_.read(bytesAddress, bytes);
+        if (!status)
+            return status;
+        value.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        return core::Status::ok();
+    }
+
+    const uint64_t byteCount64 = static_cast<uint64_t>(length) * sizeof(uint16_t);
+    if (byteCount64 > kMaximumCString || byteCount64 > std::numeric_limits<size_t>::max())
+        return invalid("Legacy32 Unicode constant NSString exceeds safety limit");
+    const size_t byteCount = static_cast<size_t>(byteCount64);
+    status = memory_.validate(bytesAddress, byteCount, MemoryAccess::Read);
     if (!status) return status;
-    std::vector<uint8_t> bytes(length);
+    std::vector<uint8_t> bytes(byteCount);
     status = memory_.read(bytesAddress, bytes);
     if (!status) return status;
-    value.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    value.reserve(length);
+    for (size_t index = 0; index < length; ++index) {
+        const uint16_t first =
+            static_cast<uint16_t>(bytes[index * 2U]) |
+            static_cast<uint16_t>(static_cast<uint16_t>(bytes[index * 2U + 1U]) << 8U);
+        uint32_t codePoint = first;
+        if (first >= 0xd800U && first <= 0xdbffU) {
+            if (++index >= length)
+                return invalid("Legacy32 UTF-16 string ends with a high surrogate");
+            const uint16_t second =
+                static_cast<uint16_t>(bytes[index * 2U]) |
+                static_cast<uint16_t>(static_cast<uint16_t>(bytes[index * 2U + 1U]) << 8U);
+            if (second < 0xdc00U || second > 0xdfffU)
+                return invalid("Legacy32 UTF-16 string has an invalid surrogate pair");
+            codePoint = 0x10000U + ((static_cast<uint32_t>(first) - 0xd800U) << 10U) +
+                        (static_cast<uint32_t>(second) - 0xdc00U);
+        } else if (first >= 0xdc00U && first <= 0xdfffU) {
+            return invalid("Legacy32 UTF-16 string contains an unpaired low surrogate");
+        }
+        status = appendUTF8(codePoint, value);
+        if (!status)
+            return status;
+    }
     return core::Status::ok();
 }
 
@@ -847,6 +931,13 @@ core::Status Legacy32PlatformRuntime::formatGuestVariadic(
             std::string text;
             status = guestStringValue(object, text);
             if (!status) return status;
+            if (const char* trace = std::getenv("MOSAIC_LEGACY32_TRACE");
+                trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+                std::fprintf(stderr, "[legacy32-format-arg] object=%08x bytes=", object);
+                for (const unsigned char byte : text)
+                    std::fprintf(stderr, "%02x", byte);
+                std::fprintf(stderr, "\n");
+            }
             output += text;
             continue;
         }
@@ -948,8 +1039,55 @@ core::Status Legacy32PlatformRuntime::invokeNSStringFormat(Arm32State& state) {
     if (!status) return status;
     uintptr_t hostString = 0;
     status = objcRuntime_->createString(output, hostString);
-    if (!status) return status;
+    if (!status) {
+        if (const char* trace = std::getenv("MOSAIC_LEGACY32_TRACE");
+            trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+            std::fprintf(stderr, "[legacy32-format] format=%s output-bytes=", format.c_str());
+            for (const unsigned char byte : output)
+                std::fprintf(stderr, "%02x", byte);
+            std::fprintf(stderr, "\n");
+        }
+        return status;
+    }
     return proxyForHost(hostString, ObjC32ProxyKind::Object, state.r[0]);
+}
+
+core::Status Legacy32PlatformRuntime::invokeNSStringAppendFormat(uintptr_t hostReceiver,
+                                                                 Arm32State& state) {
+    std::string format;
+    auto status = guestStringValue(state.r[2], format);
+    if (!status)
+        return status;
+    std::string output;
+    status = formatGuestVariadic(format, state, 3U, true, output);
+    if (!status)
+        return status;
+
+    uintptr_t hostString = 0;
+    status = objcRuntime_->createString(output, hostString);
+    if (!status)
+        return status;
+
+    ObjC32HostMethod appendMethod;
+    status = objcRuntime_->describeMethod(hostReceiver, "appendString:", false, appendMethod);
+    if (!status)
+        return status;
+    if (appendMethod.arguments.size() != 3U ||
+        appendMethod.arguments[2].kind != BridgeValueKind::Object) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 appendString: host signature is unexpected");
+    }
+    ObjC32HostArgument argument;
+    argument.type = appendMethod.arguments[2];
+    argument.bytes.assign(argument.type.size, 0);
+    encodeUnsigned(hostString, argument.bytes);
+    ObjC32HostResult result;
+    status = objcRuntime_->invoke(hostReceiver, appendMethod,
+                                  std::span<const ObjC32HostArgument>(&argument, 1), result);
+    if (!status)
+        return status;
+    state.r[0] = 0;
+    return core::Status::ok();
 }
 
 core::Status Legacy32PlatformRuntime::invokeObjectiveC(std::string_view symbol,
@@ -1454,6 +1592,11 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn,
     std::string selectorName;
     auto status = resolveSelectorName(selectorValue, selectorName);
     if (!status) return status;
+    if (const char* trace = std::getenv("MOSAIC_LEGACY32_TRACE");
+        trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+        std::fprintf(stderr, "[legacy32-objc] receiver=%08x selector=%s%s\n", receiverValue,
+                     selectorName.c_str(), structureReturn ? " [stret]" : "");
+    }
 
     // Guest constant NSString objects live in guest memory but their class is a
     // platform import. Route them through the host Foundation bridge before the
@@ -1595,6 +1738,10 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn,
         return invokeNSStringFormat(state);
     }
 
+    if (!structureReturn && !classMethod && selectorName == "appendFormat:") {
+        return invokeNSStringAppendFormat(hostReceiver, state);
+    }
+
     // Comparator blocks are guest ARM32 closures. Until the generic host->guest
     // block callback bridge can re-enter Dynarmic safely, preserve collection
     // contents in their existing deterministic order instead of exposing a
@@ -1673,9 +1820,15 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn,
             if (!status) return status;
             ObjC32ProxyKind kind = ObjC32ProxyKind::Object;
             status = resolveReceiver(guestObject, hostObjects[index], kind);
-            if (!status) return status;
+            if (!status)
+                return core::Status::error(
+                    status.code, status.message + " while widening dictionary object index " +
+                                     std::to_string(index));
             status = resolveReceiver(guestKey, hostKeys[index], kind);
-            if (!status) return status;
+            if (!status)
+                return core::Status::error(
+                    status.code, status.message + " while widening dictionary key index " +
+                                     std::to_string(index));
         }
         std::array<ObjC32HostArgument, 3> args;
         args[0].type = hostMethod.arguments[2]; args[0].bytes.assign(args[0].type.size, 0);
@@ -1825,7 +1978,12 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn,
             } else {
                 ObjC32ProxyKind kind = ObjC32ProxyKind::Object;
                 status = resolveReceiver(guestReference, hostReference, kind);
-                if (!status) return status;
+                if (!status) {
+                    return core::Status::error(status.code,
+                                               status.message + " while bridging argument " +
+                                                   std::to_string(index - 2U) + " for " +
+                                                   className + " " + selectorName);
+                }
             }
             encodeUnsigned(hostReference, argument.bytes);
         } else if (guestType.kind == BridgeValueKind::SignedInteger) {
@@ -1836,7 +1994,20 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn,
         } else if (guestType.kind == BridgeValueKind::Float && hostType.kind == BridgeValueKind::Float) {
             std::copy_n(guestBytes.begin(), std::min(guestBytes.size(), argument.bytes.size()),
                         argument.bytes.begin());
-        } else if (guestType.kind == BridgeValueKind::Double && hostType.kind == BridgeValueKind::Double) {
+        } else if (guestType.kind == BridgeValueKind::Float &&
+                   hostType.kind == BridgeValueKind::Double) {
+            float guestValue = 0.0f;
+            std::memcpy(&guestValue, guestBytes.data(), sizeof(guestValue));
+            const double hostValue = static_cast<double>(guestValue);
+            std::memcpy(argument.bytes.data(), &hostValue, sizeof(hostValue));
+        } else if (guestType.kind == BridgeValueKind::Double &&
+                   hostType.kind == BridgeValueKind::Float) {
+            double guestValue = 0.0;
+            std::memcpy(&guestValue, guestBytes.data(), sizeof(guestValue));
+            const float hostValue = static_cast<float>(guestValue);
+            std::memcpy(argument.bytes.data(), &hostValue, sizeof(hostValue));
+        } else if (guestType.kind == BridgeValueKind::Double &&
+                   hostType.kind == BridgeValueKind::Double) {
             std::copy_n(guestBytes.begin(), std::min(guestBytes.size(), argument.bytes.size()),
                         argument.bytes.begin());
         } else if (guestType.kind == BridgeValueKind::CString) {
@@ -1858,7 +2029,10 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn,
             status = convertAggregateGuestToHost(guestType, hostType, guestBytes, argument.bytes);
             if (!status) return status;
         } else {
-            return unsupported("Legacy32 Objective-C argument kind is not bridgeable");
+            return unsupported("Legacy32 Objective-C argument kind is not bridgeable for " +
+                               className + " " + selectorName + " argument " +
+                               std::to_string(index - 2U) + " guest=" + guestType.encoding +
+                               " host=" + hostType.encoding);
         }
         hostArguments.push_back(std::move(argument));
     }
@@ -1891,6 +2065,20 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn,
                guestReturn.kind == BridgeValueKind::Bool) {
         guestResult.resize(guestReturn.guestSize);
         encodeUnsigned(decodeUnsigned(hostResult.bytes), guestResult);
+    } else if (guestReturn.kind == BridgeValueKind::Float &&
+               hostMethod.returnType.kind == BridgeValueKind::Double) {
+        double hostValue = 0.0;
+        std::memcpy(&hostValue, hostResult.bytes.data(), sizeof(hostValue));
+        const float guestValue = static_cast<float>(hostValue);
+        guestResult.resize(sizeof(guestValue));
+        std::memcpy(guestResult.data(), &guestValue, sizeof(guestValue));
+    } else if (guestReturn.kind == BridgeValueKind::Double &&
+               hostMethod.returnType.kind == BridgeValueKind::Float) {
+        float hostValue = 0.0f;
+        std::memcpy(&hostValue, hostResult.bytes.data(), sizeof(hostValue));
+        const double guestValue = static_cast<double>(hostValue);
+        guestResult.resize(sizeof(guestValue));
+        std::memcpy(guestResult.data(), &guestValue, sizeof(guestValue));
     } else if (guestReturn.kind == BridgeValueKind::Float ||
                guestReturn.kind == BridgeValueKind::Double) {
         guestResult.assign(hostResult.bytes.begin(), hostResult.bytes.end());
@@ -1908,12 +2096,52 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn,
         }
         guestResult.resize(sizeof(uint32_t));
         encodeUnsigned(guestPointer, guestResult);
+    } else if (guestReturn.kind == BridgeValueKind::Pointer && !classMethod &&
+               (selectorName == "bytes" || selectorName == "mutableBytes")) {
+        const uintptr_t hostPointer = static_cast<uintptr_t>(decodeUnsigned(hostResult.bytes));
+        ObjC32HostMethod lengthMethod;
+        status = objcRuntime_->describeMethod(hostReceiver, "length", false, lengthMethod);
+        if (!status)
+            return status;
+        if (lengthMethod.arguments.size() != 2U ||
+            (lengthMethod.returnType.kind != BridgeValueKind::UnsignedInteger &&
+             lengthMethod.returnType.kind != BridgeValueKind::SignedInteger)) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "Legacy32 bytes bridge requires an integer length method");
+        }
+        ObjC32HostResult lengthResult;
+        status = objcRuntime_->invoke(hostReceiver, lengthMethod, {}, lengthResult);
+        if (!status)
+            return status;
+        const uint64_t length64 = decodeUnsigned(lengthResult.bytes);
+        if (length64 > kMaximumHostBufferMirror) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "Legacy32 host buffer mirror exceeds safety limit");
+        }
+        const size_t length = static_cast<size_t>(length64);
+        if (length != 0U && hostPointer == 0U) {
+            return core::Status::error(
+                core::StatusCode::IntegrityFailure,
+                "Legacy32 host buffer returned null bytes with non-zero length");
+        }
+        uint32_t guestPointer = 0;
+        if (length != 0U) {
+            status = heap_.allocate(length, guestPointer);
+            if (!status)
+                return status;
+            std::memcpy(memory_.base() + guestPointer, reinterpret_cast<const void*>(hostPointer),
+                        length);
+        }
+        guestResult.resize(sizeof(uint32_t));
+        encodeUnsigned(guestPointer, guestResult);
     } else if (guestReturn.kind == BridgeValueKind::Aggregate) {
         status = convertAggregateHostToGuest(guestReturn, hostMethod.returnType,
                                              hostResult.bytes, guestResult);
         if (!status) return status;
     } else {
-        return unsupported("Legacy32 Objective-C return kind is not bridgeable");
+        return unsupported("Legacy32 Objective-C return kind is not bridgeable for " + className +
+                           " " + selectorName + " guest=" + guestReturn.encoding +
+                           " host=" + hostMethod.returnType.encoding);
     }
 
     if (layout.returnConvention == ARM32ReturnConvention::Indirect) {
@@ -1933,6 +2161,44 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn,
 
 core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol,
                                                       Arm32State& state) {
+    if (const auto* contract = cAbiCatalog_.find(symbol);
+        contract != nullptr && !contract->recipe.empty()) {
+        auto recipeStatus = cAbiRecipes_.invoke(
+            *contract, state,
+            [this](std::string_view format, Arm32State& guestState, uint32_t firstWord,
+                   bool allowObjectiveCObjects, std::string& output) {
+                return formatGuestVariadic(format, guestState, firstWord, allowObjectiveCObjects,
+                                           output);
+            });
+        if (recipeStatus || recipeStatus.code != core::StatusCode::Unsupported)
+            return recipeStatus;
+    }
+    if (symbol == "CFNetworkCopySystemProxySettings") {
+        if (!objcRuntime_)
+            return unsupported("Legacy32 CFNetwork bridge requires Objective-C runtime");
+        const uintptr_t dictionaryClass = objcRuntime_->resolveClass("NSDictionary");
+        if (dictionaryClass == 0)
+            return unsupported("Legacy32 CFNetwork bridge cannot resolve NSDictionary");
+        ObjC32HostMethod method;
+        auto status = objcRuntime_->describeMethod(dictionaryClass, "dictionary", true, method);
+        if (!status)
+            return status;
+        if (method.arguments.size() != 2U || method.returnType.kind != BridgeValueKind::Object) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "Legacy32 NSDictionary dictionary signature is unexpected");
+        }
+        ObjC32HostResult result;
+        status = objcRuntime_->invoke(dictionaryClass, method, {}, result);
+        if (!status)
+            return status;
+        const uintptr_t dictionary = static_cast<uintptr_t>(decodeUnsigned(result.bytes));
+        return proxyForHost(dictionary, ObjC32ProxyKind::Object, state.r[0]);
+    }
+    if (symbol == "CFRelease") {
+        // Host Objective-C proxies are generation-owned by Mosaic. CFRelease must
+        // not expose host retain-counting details to the 32-bit guest.
+        return core::Status::ok();
+    }
     if (symbol == "exit" || symbol == "_exit") {
         pendingProcessExit_ = static_cast<int32_t>(state.r[0]);
         return core::Status::ok();
