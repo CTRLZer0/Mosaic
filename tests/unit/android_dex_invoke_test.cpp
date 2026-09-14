@@ -79,6 +79,43 @@ public:
         return nextFieldStatus;
     }
 
+    mosaic::core::Status newArray(const mosaic::android::DexTypeRequest& request,
+                                         uint32_t length,
+                                         mosaic::android::DexRegister& result) override {
+        arrayTypeIndex = request.typeIndex;
+        arrayDexPc = request.dexPc;
+        arrayElements.assign(length, {arrayElementValueKind, 0});
+        result = nextArrayHandle;
+        return nextArrayStatus;
+    }
+
+    mosaic::core::Status arrayLength(mosaic::android::DexRegister array,
+                                      uint32_t& length) override {
+        if (array != nextArrayHandle)
+            return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidArgument,
+                                               "unexpected test array handle");
+        length = static_cast<uint32_t>(arrayElements.size());
+        return mosaic::core::Status::ok();
+    }
+
+    mosaic::core::Status arrayElementKind(mosaic::android::DexRegister array,
+                                           mosaic::android::DexValueKind& kind) override {
+        if (array != nextArrayHandle)
+            return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidArgument,
+                                               "unexpected test array handle");
+        kind = arrayElementValueKind;
+        return mosaic::core::Status::ok();
+    }
+
+    mosaic::core::Status writeArrayElement(mosaic::android::DexRegister array, uint32_t index,
+                                            const mosaic::android::DexResult& value) override {
+        if (array != nextArrayHandle || index >= arrayElements.size())
+            return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidArgument,
+                                               "unexpected test array write");
+        arrayElements[index] = value;
+        return mosaic::core::Status::ok();
+    }
+
     mosaic::android::DexResult nextResult;
     mosaic::core::Status nextStatus = mosaic::core::Status::ok();
     mosaic::android::DexResult nextFieldResult;
@@ -88,6 +125,13 @@ public:
     mosaic::android::DexResult fieldValue;
     bool fieldWasStatic = false;
     bool fieldWasWrite = false;
+    mosaic::android::DexRegister nextArrayHandle = 0x9000u;
+    mosaic::android::DexValueKind arrayElementValueKind =
+        mosaic::android::DexValueKind::ObjectReference;
+    mosaic::core::Status nextArrayStatus = mosaic::core::Status::ok();
+    uint32_t arrayTypeIndex = 0;
+    uint32_t arrayDexPc = 0;
+    std::vector<mosaic::android::DexResult> arrayElements;
 };
 
 mosaic::android::DexCodeItemView codeView(std::span<const uint16_t> instructions,
@@ -315,6 +359,74 @@ int main() {
                     delegate.fieldValue.kind == DexValueKind::Int32 &&
                     delegate.fieldValue.bits == 1,
                 "sput-boolean delegates an Int32 field write without app-specific handling");
+    }
+
+    {
+        // packed-switch v0 over key 5 selects the second return path.
+        const uint16_t words[] = {
+            0x5012, 0x002b, 0x0007, 0x0000, 0x1112, 0x010f, 0x2112, 0x010f,
+            0x0100, 0x0001, 0x0005, 0x0000, 0x0005, 0x0000,
+        };
+        auto code = codeView(words, 2, 0);
+        DexFrame frame;
+        frame.registers = {0, 0};
+        DexInterpreterOutcome outcome;
+        const auto status = interpretDexCode(code, frame, 16, outcome);
+        require(static_cast<bool>(status) && outcome.exit == DexInterpreterExit::Returned &&
+                    outcome.result.kind == DexValueKind::Int32 && outcome.result.bits == 2u,
+                "packed-switch resolves signed key and branch offsets from the switch opcode");
+    }
+
+    {
+        // sparse-switch v0 over key 3 selects the second return path.
+        const uint16_t words[] = {
+            0x3012, 0x002c, 0x0007, 0x0000, 0x1112, 0x010f, 0x2112, 0x010f,
+            0x0200, 0x0001, 0x0003, 0x0000, 0x0005, 0x0000,
+        };
+        auto code = codeView(words, 2, 0);
+        DexFrame frame;
+        frame.registers = {0, 0};
+        DexInterpreterOutcome outcome;
+        const auto status = interpretDexCode(code, frame, 16, outcome);
+        require(static_cast<bool>(status) && outcome.exit == DexInterpreterExit::Returned &&
+                    outcome.result.kind == DexValueKind::Int32 && outcome.result.bits == 2u,
+                "sparse-switch resolves key/target tables and branches from the switch opcode");
+    }
+
+    {
+        // filled-new-array {v0, v1}, type@3 ; move-result-object v2 ; return-object v2.
+        const uint16_t words[] = {0x2024, 3, 0x0010, 0x020c, 0x0211};
+        auto code = codeView(words, 3, 0);
+        DexFrame frame;
+        frame.registers = {0x1111u, 0x2222u, 0};
+        RecordingDelegate delegate;
+        DexInterpreterOutcome outcome;
+        const auto status = interpretDexCode(code, frame, &delegate, 12, outcome);
+        require(static_cast<bool>(status) && delegate.arrayTypeIndex == 3 &&
+                    delegate.arrayDexPc == 0 && delegate.arrayElements.size() == 2 &&
+                    delegate.arrayElements[0].bits == 0x1111u &&
+                    delegate.arrayElements[1].bits == 0x2222u,
+                "filled-new-array allocates through the delegate and writes compact registers in order");
+        require(outcome.result.kind == DexValueKind::ObjectReference &&
+                    outcome.result.bits == delegate.nextArrayHandle,
+                "filled-new-array exposes its array only through move-result-object");
+    }
+
+    {
+        // filled-new-array/range {v1 .. v2}, type@4 ; move-result-object v0 ; return-object v0.
+        const uint16_t words[] = {0x0225, 4, 1, 0x000c, 0x0011};
+        auto code = codeView(words, 3, 0);
+        DexFrame frame;
+        frame.registers = {0, 0xaaaau, 0xbbbbu};
+        RecordingDelegate delegate;
+        DexInterpreterOutcome outcome;
+        const auto status = interpretDexCode(code, frame, &delegate, 12, outcome);
+        require(static_cast<bool>(status) && delegate.arrayTypeIndex == 4 &&
+                    delegate.arrayElements.size() == 2 &&
+                    delegate.arrayElements[0].bits == 0xaaaau &&
+                    delegate.arrayElements[1].bits == 0xbbbbu &&
+                    outcome.result.bits == delegate.nextArrayHandle,
+                "filled-new-array/range preserves the contiguous source register order");
     }
 
     return 0;
