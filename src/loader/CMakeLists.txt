@@ -14,4 +14,11 @@ if(MOSAIC_BUILD_TESTS)
     mosaic_enable_warnings(mosaic_macho_graph_symbol_resolver_test)
     add_test(NAME macho_graph_symbol_resolver_contracts
              COMMAND mosaic_macho_graph_symbol_resolver_test)
+
+    add_executable(mosaic_macho32_imports_test
+        tests/macho32_imports_test.cpp)
+    target_link_libraries(mosaic_macho32_imports_test PRIVATE mosaic::loader)
+    mosaic_enable_warnings(mosaic_macho32_imports_test)
+    add_test(NAME macho32_import_discovery_contracts
+             COMMAND mosaic_macho32_imports_test)
 endif()
