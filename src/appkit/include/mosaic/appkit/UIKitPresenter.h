@@ -40,9 +40,11 @@ void MosaicUIKitPresenterSetFrame(MosaicUIKitHandle object, MosaicUIKitRect fram
 MosaicUIKitRect MosaicUIKitPresenterFrame(MosaicUIKitHandle object);
 void MosaicUIKitPresenterAddSubview(MosaicUIKitHandle parent, MosaicUIKitHandle child);
 void MosaicUIKitPresenterSetLabelText(MosaicUIKitHandle label, const char* utf8Text);
+void MosaicUIKitPresenterSetLabelAlignment(MosaicUIKitHandle label, uint64_t alignment);
 void MosaicUIKitPresenterSetTitle(MosaicUIKitHandle window, const char* utf8Title);
 void MosaicUIKitPresenterPresent(MosaicUIKitHandle window);
 void MosaicUIKitPresenterHide(MosaicUIKitHandle window);
+void MosaicUIKitPresenterRunEventLoop(void);
 
 MosaicUIKitObjectKind MosaicUIKitPresenterObjectKind(MosaicUIKitHandle object);
 MosaicUIKitHandle MosaicUIKitPresenterSuperview(MosaicUIKitHandle object);

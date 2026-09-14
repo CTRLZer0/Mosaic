@@ -4,7 +4,7 @@
 #include <TargetConditionals.h>
 #endif
 
-#if !defined(_WIN32) && (!defined(TARGET_OS_IOS) || !TARGET_OS_IOS)
+#if !defined(_WIN32) && (!defined(__APPLE__) || (!TARGET_OS_IOS && !TARGET_OS_OSX))
 
 namespace mosaic::appkit::detail {
 

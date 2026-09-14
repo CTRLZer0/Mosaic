@@ -65,6 +65,11 @@ private:
     core::Status proxyForHost(uintptr_t hostValue, ObjC32ProxyKind kind,
                               uint32_t& guestValue);
     core::Status ensurePlatformDataPage(uint32_t guestAddress);
+    std::optional<ObjC32MethodABI> guestInstanceMethod(uint32_t guestObject,
+                                                       std::string_view selector);
+    core::Status schedulePendingUIKitLifecycle(Arm32State& state,
+                                               bool createContext,
+                                               bool& scheduled);
 
     const Dyld32PlatformImportRegistry& imports_;
     AOT32MemoryArena& memory_;
@@ -101,6 +106,14 @@ private:
     };
     std::vector<DispatchCallbackContext> dispatchCallbackStack_;
     std::vector<DeferredDispatchBlock> deferredDispatchBlocks_;
+    uint32_t nextDispatchSemaphoreHandle_ = 0xf0ffd000U;
+    std::unordered_map<uint32_t, int64_t> dispatchSemaphores_;
+    struct UIKitLifecycleCallbackContext {
+        uint32_t returnAddress = 0;
+        uint32_t resultR0 = 0;
+        uint32_t resultR1 = 0;
+    };
+    std::vector<UIKitLifecycleCallbackContext> uikitLifecycleCallbackStack_;
 };
 
 }  // namespace mosaic::legacy32

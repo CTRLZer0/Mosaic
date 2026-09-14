@@ -110,9 +110,11 @@ public:
             int64_t slide,
             std::vector<uint32_t>& imps,
             ObjC32MetadataReport& report,
-            std::vector<ObjC32MethodMetadata>* methods = nullptr)
+            std::vector<ObjC32MethodMetadata>* methods = nullptr,
+            ObjC32MetadataScanner::ImportedClassNameResolver importedClassName = {})
         : memory_(memory), image_(image), slide_(slide), imps_(imps),
-          report_(report), methods_(methods) {}
+          report_(report), methods_(methods),
+          importedClassName_(std::move(importedClassName)) {}
 
     core::Status run() {
         if (!loader::is32BitArchitecture(image_.architecture)) {
@@ -311,11 +313,14 @@ private:
         if (methods_ != nullptr) {
             status = classNameForObject(classPointer, className);
             if (!status) {
-                // Categories on imported platform classes can carry a virtual
-                // class token rather than a guest class object. IMP discovery
-                // remains valid; the ABI catalog simply omits descriptors whose
-                // target class name cannot be proven from guest metadata.
+                // Categories are allowed to target a dyld-bound platform class
+                // token. Let the image-set owner prove that token's canonical
+                // Objective-C class name so the ABI catalog keeps the guest IMP.
                 className.clear();
+                if (importedClassName_) {
+                    if (auto imported = importedClassName_(classPointer); imported.has_value())
+                        className = std::move(*imported);
+                }
             }
         }
         if (instanceMethods != 0) {
@@ -424,6 +429,7 @@ private:
     std::vector<uint32_t>& imps_;
     ObjC32MetadataReport& report_;
     std::vector<ObjC32MethodMetadata>* methods_ = nullptr;
+    ObjC32MetadataScanner::ImportedClassNameResolver importedClassName_;
     std::unordered_set<uint32_t> visitedClasses_;
     std::unordered_set<uint32_t> visitedMethodLists_;
 };
@@ -454,11 +460,13 @@ core::Status ObjC32MetadataScanner::collectMethods(
     const loader::ImageInfo& image,
     int64_t slide,
     std::vector<ObjC32MethodMetadata>& methods,
-    ObjC32MetadataReport* report) {
+    ObjC32MetadataReport* report,
+    ImportedClassNameResolver importedClassName) {
     methods.clear();
     std::vector<uint32_t> imps;
     ObjC32MetadataReport localReport;
-    Scanner scanner(memory, image, slide, imps, localReport, &methods);
+    Scanner scanner(memory, image, slide, imps, localReport, &methods,
+                    std::move(importedClassName));
     auto status = scanner.run();
     if (!status) {
         methods.clear();

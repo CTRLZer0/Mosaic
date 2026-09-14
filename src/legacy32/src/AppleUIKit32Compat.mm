@@ -10,6 +10,7 @@
 #include <mosaic/appkit/UIKitPresenter.h>
 
 #include <cstdlib>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -26,6 +27,7 @@ id gSharedApplication = nil;
 id gKeyWindow = nil;
 
 char gPresenterHandleKey;
+char gGuestObjectKey;
 char gSuperviewKey;
 char gHiddenKey;
 char gAlphaKey;
@@ -43,6 +45,44 @@ char gTagKey;
 char gViewControllersKey;
 char gSelectedIndexKey;
 char gTabBarKey;
+char gNavigationBarKey;
+char gTintColorKey;
+char gBarStyleKey;
+char gTitleTextAttributesKey;
+char gBackgroundImageKey;
+char gNavigationItemKey;
+char gNavigationControllerKey;
+char gLeftBarButtonItemKey;
+char gRightBarButtonItemKey;
+char gTargetKey;
+char gActionKey;
+char gStyleKey;
+char gAutoresizingMaskKey;
+char gAlwaysBounceVerticalKey;
+char gUserInteractionEnabledKey;
+char gTextAlignmentKey;
+char gTextColorKey;
+char gFontKey;
+char gNumberOfLinesKey;
+char gAnimatingKey;
+char gHidesWhenStoppedKey;
+char gDelegateKey;
+char gMinimumPressDurationKey;
+
+std::mutex gLifecycleRequestMutex;
+std::deque<AppleUIKit32LifecycleRequest> gLifecycleRequests;
+
+uint32_t guestObjectForHost(id object) {
+    NSNumber* value = objc_getAssociatedObject(object, &gGuestObjectKey);
+    return value != nil ? value.unsignedIntValue : 0;
+}
+
+void enqueueGuestLifecycle(id object, std::string_view selector) {
+    const uint32_t guestObject = guestObjectForHost(object);
+    if (guestObject == 0 || selector.empty()) return;
+    std::scoped_lock lock(gLifecycleRequestMutex);
+    gLifecycleRequests.push_back({guestObject, std::string(selector)});
+}
 
 id constantString(NSString* value) { return value; }
 
@@ -95,6 +135,18 @@ CGRect viewBounds(id self, SEL) {
     return CGRectMake(0.0, 0.0, frame.size.width, frame.size.height);
 }
 
+CGPoint viewCenter(id self, SEL) {
+    const CGRect frame = viewFrame(self, nullptr);
+    return CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+}
+
+void viewSetCenter(id self, SEL, CGPoint center) {
+    CGRect frame = viewFrame(self, nullptr);
+    frame.origin.x = center.x - frame.size.width * 0.5;
+    frame.origin.y = center.y - frame.size.height * 0.5;
+    viewSetFrame(self, nullptr, frame);
+}
+
 void viewAddSubview(id self, SEL, id child) {
     if (child == nil) return;
     MosaicUIKitHandle parent = ensureViewHandle(self, CGRectMake(0.0, 0.0, 0.0, 0.0));
@@ -133,6 +185,26 @@ void viewSetBackgroundColor(id self, SEL, id color) {
 
 id viewBackgroundColor(id self, SEL) { return objc_getAssociatedObject(self, &gBackgroundColorKey); }
 
+void viewSetAutoresizingMask(id self, SEL, uint32_t mask) {
+    objc_setAssociatedObject(self, &gAutoresizingMaskKey, @(mask), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+uint32_t viewAutoresizingMask(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gAutoresizingMaskKey);
+    return value != nil ? value.unsignedIntegerValue : 0;
+}
+void viewSetUserInteractionEnabled(id self, SEL, BOOL enabled) {
+    objc_setAssociatedObject(self, &gUserInteractionEnabledKey, @(enabled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+BOOL viewUserInteractionEnabled(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gUserInteractionEnabledKey);
+    return value == nil ? YES : value.boolValue;
+}
+void viewAddGestureRecognizer(id, SEL, id) {}
+NSArray* viewSubviews(id, SEL) { return @[]; }
+void viewRemoveFromSuperview(id self, SEL) {
+    objc_setAssociatedObject(self, &gSuperviewKey, nil, OBJC_ASSOCIATION_ASSIGN);
+}
+
 id labelInit(id self, SEL) {
     if (presenterHandle(self) == 0) setPresenterHandle(self, MosaicUIKitPresenterCreateLabel({}, ""));
     return self;
@@ -152,6 +224,30 @@ void labelSetText(id self, SEL, id text) {
 }
 
 id labelText(id self, SEL) { return objc_getAssociatedObject(self, &gTextKey); }
+void labelSetTextAlignment(id self, SEL, int32_t value) {
+    objc_setAssociatedObject(self, &gTextAlignmentKey, @(value), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    MosaicUIKitPresenterSetLabelAlignment(presenterHandle(self), static_cast<uint64_t>(value));
+}
+int32_t labelTextAlignment(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gTextAlignmentKey);
+    return value != nil ? value.integerValue : 0;
+}
+void labelSetTextColor(id self, SEL, id value) {
+    objc_setAssociatedObject(self, &gTextColorKey, value, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+id labelTextColor(id self, SEL) { return objc_getAssociatedObject(self, &gTextColorKey); }
+void labelSetFont(id self, SEL, id value) {
+    objc_setAssociatedObject(self, &gFontKey, value, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+id labelFont(id self, SEL) { return objc_getAssociatedObject(self, &gFontKey); }
+void labelSetNumberOfLines(id self, SEL, int32_t value) {
+    objc_setAssociatedObject(self, &gNumberOfLinesKey, @(value), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+int32_t labelNumberOfLines(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gNumberOfLinesKey);
+    return value != nil ? value.integerValue : 1;
+}
+void labelSizeToFit(id, SEL) {}
 
 id windowInit(id self, SEL) {
     if (presenterHandle(self) == 0) {
@@ -193,8 +289,15 @@ id controllerView(id self, SEL) {
     if (view != nil) return view;
     Class viewClass = objc_getClass("UIView");
     if (viewClass == Nil) return nil;
-    view = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)((id)viewClass, sel_registerName("new"));
+    id allocated = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)((id)viewClass, sel_registerName("alloc"));
+    const CGRect frame = CGRectMake(0.0, 0.0, 320.0, 568.0);
+    view = reinterpret_cast<id (*)(id, SEL, CGRect)>(objc_msgSend)(
+        allocated, sel_registerName("initWithFrame:"), frame);
     objc_setAssociatedObject(self, &gViewControllerViewKey, view, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // UIKit invokes viewDidLoad exactly once when a controller's view is first
+    // materialized. Queue the guest callback; Legacy32 re-enters ARM32 only
+    // after the current native Objective-C invocation has unwound.
+    enqueueGuestLifecycle(self, "viewDidLoad");
     return view;
 }
 
@@ -214,6 +317,19 @@ void controllerSetTabBarItem(id self, SEL, id item) {
 
 id controllerTabBarItem(id self, SEL) { return objc_getAssociatedObject(self, &gTabBarItemKey); }
 
+id controllerNavigationItem(id self, SEL) {
+    id item = objc_getAssociatedObject(self, &gNavigationItemKey);
+    if (item != nil) return item;
+    Class cls = objc_getClass("UINavigationItem");
+    if (cls == Nil) return nil;
+    item = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)((id)cls, sel_registerName("new"));
+    objc_setAssociatedObject(self, &gNavigationItemKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return item;
+}
+id controllerNavigationController(id self, SEL) {
+    return objc_getAssociatedObject(self, &gNavigationControllerKey);
+}
+
 NSArray* navigationControllers(id self) {
     NSArray* controllers = objc_getAssociatedObject(self, &gNavigationControllersKey);
     return controllers != nil ? controllers : @[];
@@ -224,6 +340,7 @@ id navigationInitWithRootViewController(id self, SEL, id root) {
     objc_setAssociatedObject(self, &gNavigationControllersKey, controllers,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (root != nil) {
+        objc_setAssociatedObject(root, &gNavigationControllerKey, self, OBJC_ASSOCIATION_ASSIGN);
         id container = controllerView(self, nullptr);
         id rootView = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(root, sel_registerName("view"));
         if (container != nil && rootView != nil) viewAddSubview(container, nullptr, rootView);
@@ -235,10 +352,48 @@ id navigationTopViewController(id self, SEL) { return navigationControllers(self
 id navigationVisibleViewController(id self, SEL) { return navigationTopViewController(self, nullptr); }
 id navigationViewControllers(id self, SEL) { return navigationControllers(self); }
 
+id navigationBar(id self, SEL) {
+    id bar = objc_getAssociatedObject(self, &gNavigationBarKey);
+    if (bar != nil) return bar;
+    Class cls = objc_getClass("UINavigationBar");
+    if (cls == Nil) return nil;
+    bar = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(
+        (id)cls, sel_registerName("alloc"));
+    bar = reinterpret_cast<id (*)(id, SEL, CGRect)>(objc_msgSend)(
+        bar, sel_registerName("initWithFrame:"), CGRectMake(0.0, 0.0, 320.0, 44.0));
+    objc_setAssociatedObject(self, &gNavigationBarKey, bar, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    id container = controllerView(self, nullptr);
+    if (container != nil && bar != nil) viewAddSubview(container, nullptr, bar);
+    return bar;
+}
+
+void barSetTintColor(id self, SEL, id color) {
+    objc_setAssociatedObject(self, &gTintColorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+id barTintColor(id self, SEL) { return objc_getAssociatedObject(self, &gTintColorKey); }
+void barSetStyle(id self, SEL, int32_t style) {
+    objc_setAssociatedObject(self, &gBarStyleKey, @(style), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+int32_t barStyle(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gBarStyleKey);
+    return value != nil ? value.integerValue : 0;
+}
+void barSetBackgroundImage(id self, SEL, id image, int32_t) {
+    objc_setAssociatedObject(self, &gBackgroundImageKey, image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+void barSetTitleTextAttributes(id self, SEL, id attributes) {
+    objc_setAssociatedObject(self, &gTitleTextAttributesKey, attributes, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+id barTitleTextAttributes(id self, SEL) {
+    return objc_getAssociatedObject(self, &gTitleTextAttributesKey);
+}
+
 void navigationSetViewControllers(id self, SEL, id controllers) {
     NSArray* value = [controllers isKindOfClass:NSArray.class] ? controllers : @[];
     objc_setAssociatedObject(self, &gNavigationControllersKey, value,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    for (id controller in value)
+        objc_setAssociatedObject(controller, &gNavigationControllerKey, self, OBJC_ASSOCIATION_ASSIGN);
 }
 
 void navigationPushViewController(id self, SEL, id controller, BOOL) {
@@ -246,6 +401,7 @@ void navigationPushViewController(id self, SEL, id controller, BOOL) {
     NSArray* old = navigationControllers(self);
     objc_setAssociatedObject(self, &gNavigationControllersKey,
                              [old arrayByAddingObject:controller], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(controller, &gNavigationControllerKey, self, OBJC_ASSOCIATION_ASSIGN);
 }
 
 id navigationPopViewController(id self, SEL, BOOL) {
@@ -258,7 +414,70 @@ id navigationPopViewController(id self, SEL, BOOL) {
     return popped;
 }
 
-id tabBarItemInit(id self, SEL, id title, id image, NSInteger tag) {
+id navigationItemInit(id self, SEL) { return self; }
+void navigationItemSetLeft(id self, SEL, id item) {
+    objc_setAssociatedObject(self, &gLeftBarButtonItemKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+id navigationItemLeft(id self, SEL) { return objc_getAssociatedObject(self, &gLeftBarButtonItemKey); }
+void navigationItemSetRight(id self, SEL, id item) {
+    objc_setAssociatedObject(self, &gRightBarButtonItemKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+id navigationItemRight(id self, SEL) { return objc_getAssociatedObject(self, &gRightBarButtonItemKey); }
+
+id barButtonInitTitle(id self, SEL, id title, int32_t style, id target, SEL action) {
+    objc_setAssociatedObject(self, &gTitleKey, title, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(self, &gStyleKey, @(style), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(self, &gTargetKey, target, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(self, &gActionKey, NSStringFromSelector(action), OBJC_ASSOCIATION_COPY_NONATOMIC);
+    return self;
+}
+void barButtonSetTitle(id self, SEL, id title) {
+    objc_setAssociatedObject(self, &gTitleKey, title, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+id barButtonTitle(id self, SEL) { return objc_getAssociatedObject(self, &gTitleKey); }
+
+id scrollInitWithFrame(id self, SEL cmd, CGRect frame) { return viewInitWithFrame(self, cmd, frame); }
+void scrollSetAlwaysBounceVertical(id self, SEL, BOOL enabled) {
+    objc_setAssociatedObject(self, &gAlwaysBounceVerticalKey, @(enabled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+BOOL scrollAlwaysBounceVertical(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gAlwaysBounceVerticalKey);
+    return value != nil && value.boolValue;
+}
+
+id gestureInitTarget(id self, SEL, id target, SEL action) {
+    objc_setAssociatedObject(self, &gTargetKey, target, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(self, &gActionKey, NSStringFromSelector(action), OBJC_ASSOCIATION_COPY_NONATOMIC);
+    return self;
+}
+void gestureSetDelegate(id self, SEL, id delegate) {
+    objc_setAssociatedObject(self, &gDelegateKey, delegate, OBJC_ASSOCIATION_ASSIGN);
+}
+void longPressSetDuration(id self, SEL, double duration) {
+    objc_setAssociatedObject(self, &gMinimumPressDurationKey, @(duration), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+id activityInitStyle(id self, SEL, int32_t) { viewInit(self, nullptr); return self; }
+void activitySetHides(id self, SEL, BOOL value) {
+    objc_setAssociatedObject(self, &gHidesWhenStoppedKey, @(value), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+void activityStart(id self, SEL) {
+    objc_setAssociatedObject(self, &gAnimatingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+void activityStop(id self, SEL) {
+    objc_setAssociatedObject(self, &gAnimatingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+BOOL activityAnimating(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gAnimatingKey);
+    return value != nil && value.boolValue;
+}
+
+id fontSystem(id receiver, SEL) {
+    return reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(receiver, sel_registerName("new"));
+}
+id fontSystemSize(id receiver, SEL, double) { return fontSystem(receiver, nullptr); }
+
+id tabBarItemInit(id self, SEL, id title, id image, int32_t tag) {
     objc_setAssociatedObject(self, &gTitleKey, title, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(self, &gImageKey, image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(self, &gTagKey, @(tag), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -277,7 +496,7 @@ void tabBarItemSetBadgeValue(id self, SEL, id value) {
     objc_setAssociatedObject(self, &gBadgeValueKey, value, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 id tabBarItemBadgeValue(id self, SEL) { return objc_getAssociatedObject(self, &gBadgeValueKey); }
-NSInteger tabBarItemTag(id self, SEL) {
+int32_t tabBarItemTag(id self, SEL) {
     NSNumber* value = objc_getAssociatedObject(self, &gTagKey);
     return value != nil ? value.integerValue : 0;
 }
@@ -307,10 +526,10 @@ id tabControllerViewControllers(id self, SEL) {
     return value != nil ? value : @[];
 }
 
-void tabControllerSetSelectedIndex(id self, SEL, NSUInteger index) {
+void tabControllerSetSelectedIndex(id self, SEL, uint32_t index) {
     objc_setAssociatedObject(self, &gSelectedIndexKey, @(index), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
-NSUInteger tabControllerSelectedIndex(id self, SEL) {
+uint32_t tabControllerSelectedIndex(id self, SEL) {
     NSNumber* value = objc_getAssociatedObject(self, &gSelectedIndexKey);
     return value != nil ? value.unsignedIntegerValue : 0;
 }
@@ -323,7 +542,7 @@ id objectFactoryRoundedRect(id receiver, SEL, CGRect, double) { return objectFac
 void pathPoint(id, SEL, CGPoint) {}
 void pathVoid(id, SEL) {}
 void pathSetDouble(id, SEL, double) {}
-void pathSetInteger(id, SEL, NSInteger) {}
+void pathSetInteger(id, SEL, int32_t) {}
 
 id applicationSharedApplication(id receiver, SEL) {
     static std::once_flag once;
@@ -441,6 +660,8 @@ void registerUIView() {
     addInstanceMethod(cls, "frame", reinterpret_cast<IMP>(viewFrame), "{CGRect={CGPoint=dd}{CGSize=dd}}@:");
     addInstanceMethod(cls, "setFrame:", reinterpret_cast<IMP>(viewSetFrame), "v@:{CGRect={CGPoint=dd}{CGSize=dd}}");
     addInstanceMethod(cls, "bounds", reinterpret_cast<IMP>(viewBounds), "{CGRect={CGPoint=dd}{CGSize=dd}}@:");
+    addInstanceMethod(cls, "center", reinterpret_cast<IMP>(viewCenter), "{CGPoint=dd}@:");
+    addInstanceMethod(cls, "setCenter:", reinterpret_cast<IMP>(viewSetCenter), "v@:{CGPoint=dd}");
     addInstanceMethod(cls, "addSubview:", reinterpret_cast<IMP>(viewAddSubview), "v@:@");
     addInstanceMethod(cls, "superview", reinterpret_cast<IMP>(viewSuperview), "@@:");
     addInstanceMethod(cls, "setHidden:", reinterpret_cast<IMP>(viewSetHidden), "v@:B");
@@ -450,6 +671,13 @@ void registerUIView() {
     addInstanceMethod(cls, "alpha", reinterpret_cast<IMP>(viewAlpha), "d@:");
     addInstanceMethod(cls, "setBackgroundColor:", reinterpret_cast<IMP>(viewSetBackgroundColor), "v@:@");
     addInstanceMethod(cls, "backgroundColor", reinterpret_cast<IMP>(viewBackgroundColor), "@@:");
+    addInstanceMethod(cls, "setAutoresizingMask:", reinterpret_cast<IMP>(viewSetAutoresizingMask), "v@:I");
+    addInstanceMethod(cls, "autoresizingMask", reinterpret_cast<IMP>(viewAutoresizingMask), "I@:");
+    addInstanceMethod(cls, "setUserInteractionEnabled:", reinterpret_cast<IMP>(viewSetUserInteractionEnabled), "v@:B");
+    addInstanceMethod(cls, "isUserInteractionEnabled", reinterpret_cast<IMP>(viewUserInteractionEnabled), "B@:");
+    addInstanceMethod(cls, "addGestureRecognizer:", reinterpret_cast<IMP>(viewAddGestureRecognizer), "v@:@");
+    addInstanceMethod(cls, "subviews", reinterpret_cast<IMP>(viewSubviews), "@@:");
+    addInstanceMethod(cls, "removeFromSuperview", reinterpret_cast<IMP>(viewRemoveFromSuperview), "v@:");
 }
 
 void registerUILabel() {
@@ -459,6 +687,15 @@ void registerUILabel() {
     addInstanceMethod(cls, "initWithFrame:", reinterpret_cast<IMP>(labelInitWithFrame), "@@:{CGRect={CGPoint=dd}{CGSize=dd}}");
     addInstanceMethod(cls, "setText:", reinterpret_cast<IMP>(labelSetText), "v@:@");
     addInstanceMethod(cls, "text", reinterpret_cast<IMP>(labelText), "@@:");
+    addInstanceMethod(cls, "setTextAlignment:", reinterpret_cast<IMP>(labelSetTextAlignment), "v@:i");
+    addInstanceMethod(cls, "textAlignment", reinterpret_cast<IMP>(labelTextAlignment), "i@:");
+    addInstanceMethod(cls, "setTextColor:", reinterpret_cast<IMP>(labelSetTextColor), "v@:@");
+    addInstanceMethod(cls, "textColor", reinterpret_cast<IMP>(labelTextColor), "@@:");
+    addInstanceMethod(cls, "setFont:", reinterpret_cast<IMP>(labelSetFont), "v@:@");
+    addInstanceMethod(cls, "font", reinterpret_cast<IMP>(labelFont), "@@:");
+    addInstanceMethod(cls, "setNumberOfLines:", reinterpret_cast<IMP>(labelSetNumberOfLines), "v@:i");
+    addInstanceMethod(cls, "numberOfLines", reinterpret_cast<IMP>(labelNumberOfLines), "i@:");
+    addInstanceMethod(cls, "sizeToFit", reinterpret_cast<IMP>(labelSizeToFit), "v@:");
 }
 
 void registerUIViewController() {
@@ -471,6 +708,8 @@ void registerUIViewController() {
     addInstanceMethod(cls, "title", reinterpret_cast<IMP>(controllerTitle), "@@:");
     addInstanceMethod(cls, "setTabBarItem:", reinterpret_cast<IMP>(controllerSetTabBarItem), "v@:@");
     addInstanceMethod(cls, "tabBarItem", reinterpret_cast<IMP>(controllerTabBarItem), "@@:");
+    addInstanceMethod(cls, "navigationItem", reinterpret_cast<IMP>(controllerNavigationItem), "@@:");
+    addInstanceMethod(cls, "navigationController", reinterpret_cast<IMP>(controllerNavigationController), "@@:");
 }
 
 void registerUINavigationController() {
@@ -486,23 +725,98 @@ void registerUINavigationController() {
                       reinterpret_cast<IMP>(navigationPushViewController), "v@:@B");
     addInstanceMethod(cls, "popViewControllerAnimated:",
                       reinterpret_cast<IMP>(navigationPopViewController), "@@:B");
+    addInstanceMethod(cls, "navigationBar", reinterpret_cast<IMP>(navigationBar), "@@:");
+}
+
+void registerUINavigationBar() {
+    Class cls = createClass("UINavigationBar", "UIView");
+    if (cls == Nil) return;
+    addInstanceMethod(cls, "setTintColor:", reinterpret_cast<IMP>(barSetTintColor), "v@:@");
+    addInstanceMethod(cls, "tintColor", reinterpret_cast<IMP>(barTintColor), "@@:");
+    addInstanceMethod(cls, "setBarStyle:", reinterpret_cast<IMP>(barSetStyle), "v@:i");
+    addInstanceMethod(cls, "barStyle", reinterpret_cast<IMP>(barStyle), "i@:");
+    addInstanceMethod(cls, "setBackgroundImage:forBarMetrics:",
+                      reinterpret_cast<IMP>(barSetBackgroundImage), "v@:@i");
+    addInstanceMethod(cls, "setTitleTextAttributes:",
+                      reinterpret_cast<IMP>(barSetTitleTextAttributes), "v@:@");
+    addInstanceMethod(cls, "titleTextAttributes",
+                      reinterpret_cast<IMP>(barTitleTextAttributes), "@@:");
 }
 
 void registerUITabBar() {
     createClass("UITabBar", "UIView");
 }
 
+void registerUINavigationItem() {
+    Class cls = createClass("UINavigationItem", "NSObject");
+    if (cls == Nil) return;
+    addInstanceMethod(cls, "init", reinterpret_cast<IMP>(navigationItemInit), "@@:");
+    addInstanceMethod(cls, "setLeftBarButtonItem:", reinterpret_cast<IMP>(navigationItemSetLeft), "v@:@");
+    addInstanceMethod(cls, "leftBarButtonItem", reinterpret_cast<IMP>(navigationItemLeft), "@@:");
+    addInstanceMethod(cls, "setRightBarButtonItem:", reinterpret_cast<IMP>(navigationItemSetRight), "v@:@");
+    addInstanceMethod(cls, "rightBarButtonItem", reinterpret_cast<IMP>(navigationItemRight), "@@:");
+}
+
+void registerUIBarButtonItem() {
+    Class cls = createClass("UIBarButtonItem", "NSObject");
+    if (cls == Nil) return;
+    addInstanceMethod(cls, "initWithTitle:style:target:action:",
+                      reinterpret_cast<IMP>(barButtonInitTitle), "@@:@i@:");
+    addInstanceMethod(cls, "setTitle:", reinterpret_cast<IMP>(barButtonSetTitle), "v@:@");
+    addInstanceMethod(cls, "title", reinterpret_cast<IMP>(barButtonTitle), "@@:");
+}
+
+void registerUIScrollView() {
+    Class cls = createClass("UIScrollView", "UIView");
+    if (cls == Nil) return;
+    addInstanceMethod(cls, "initWithFrame:", reinterpret_cast<IMP>(scrollInitWithFrame),
+                      "@@:{CGRect={CGPoint=dd}{CGSize=dd}}");
+    addInstanceMethod(cls, "setAlwaysBounceVertical:", reinterpret_cast<IMP>(scrollSetAlwaysBounceVertical), "v@:B");
+    addInstanceMethod(cls, "alwaysBounceVertical", reinterpret_cast<IMP>(scrollAlwaysBounceVertical), "B@:");
+}
+
+void registerGestureRecognizers() {
+    Class base = createClass("UIGestureRecognizer", "NSObject");
+    if (base != Nil) {
+        addInstanceMethod(base, "initWithTarget:action:", reinterpret_cast<IMP>(gestureInitTarget), "@@:@:");
+        addInstanceMethod(base, "setDelegate:", reinterpret_cast<IMP>(gestureSetDelegate), "v@:@");
+    }
+    Class longPress = createClass("UILongPressGestureRecognizer", "UIGestureRecognizer");
+    if (longPress != Nil)
+        addInstanceMethod(longPress, "setMinimumPressDuration:", reinterpret_cast<IMP>(longPressSetDuration), "v@:d");
+    createClass("UITapGestureRecognizer", "UIGestureRecognizer");
+}
+
+void registerUIActivityIndicatorView() {
+    Class cls = createClass("UIActivityIndicatorView", "UIView");
+    if (cls == Nil) return;
+    addInstanceMethod(cls, "initWithActivityIndicatorStyle:", reinterpret_cast<IMP>(activityInitStyle), "@@:i");
+    addInstanceMethod(cls, "setHidesWhenStopped:", reinterpret_cast<IMP>(activitySetHides), "v@:B");
+    addInstanceMethod(cls, "startAnimating", reinterpret_cast<IMP>(activityStart), "v@:");
+    addInstanceMethod(cls, "stopAnimating", reinterpret_cast<IMP>(activityStop), "v@:");
+    addInstanceMethod(cls, "isAnimating", reinterpret_cast<IMP>(activityAnimating), "B@:");
+}
+
+void registerUIFont() {
+    // AppKit loads UIFoundation, which already owns a private macOS UIFont.
+    // Never graft Legacy32 UIKit methods onto that host class.
+    Class cls = createClass("MosaicLegacy32UIFont", "NSObject");
+    if (cls == Nil) return;
+    addClassMethod(cls, "systemFontOfSize:", reinterpret_cast<IMP>(fontSystemSize), "@@:d");
+    addClassMethod(cls, "boldSystemFontOfSize:", reinterpret_cast<IMP>(fontSystemSize), "@@:d");
+}
+
 void registerUITabBarItem() {
     Class cls = createClass("UITabBarItem", "NSObject");
     if (cls == Nil) return;
-    addInstanceMethod(cls, "initWithTitle:image:tag:", reinterpret_cast<IMP>(tabBarItemInit), "@@:@@q");
+    addInstanceMethod(cls, "initWithTitle:image:tag:", reinterpret_cast<IMP>(tabBarItemInit), "@@:@@i");
     addInstanceMethod(cls, "setTitle:", reinterpret_cast<IMP>(tabBarItemSetTitle), "v@:@");
     addInstanceMethod(cls, "title", reinterpret_cast<IMP>(tabBarItemTitle), "@@:");
     addInstanceMethod(cls, "setImage:", reinterpret_cast<IMP>(tabBarItemSetImage), "v@:@");
     addInstanceMethod(cls, "image", reinterpret_cast<IMP>(tabBarItemImage), "@@:");
     addInstanceMethod(cls, "setBadgeValue:", reinterpret_cast<IMP>(tabBarItemSetBadgeValue), "v@:@");
     addInstanceMethod(cls, "badgeValue", reinterpret_cast<IMP>(tabBarItemBadgeValue), "@@:");
-    addInstanceMethod(cls, "tag", reinterpret_cast<IMP>(tabBarItemTag), "q@:");
+    addInstanceMethod(cls, "tag", reinterpret_cast<IMP>(tabBarItemTag), "i@:");
 }
 
 void registerUITabBarController() {
@@ -511,8 +825,8 @@ void registerUITabBarController() {
     addInstanceMethod(cls, "tabBar", reinterpret_cast<IMP>(tabControllerTabBar), "@@:");
     addInstanceMethod(cls, "setViewControllers:", reinterpret_cast<IMP>(tabControllerSetViewControllers), "v@:@");
     addInstanceMethod(cls, "viewControllers", reinterpret_cast<IMP>(tabControllerViewControllers), "@@:");
-    addInstanceMethod(cls, "setSelectedIndex:", reinterpret_cast<IMP>(tabControllerSetSelectedIndex), "v@:Q");
-    addInstanceMethod(cls, "selectedIndex", reinterpret_cast<IMP>(tabControllerSelectedIndex), "Q@:");
+    addInstanceMethod(cls, "setSelectedIndex:", reinterpret_cast<IMP>(tabControllerSetSelectedIndex), "v@:I");
+    addInstanceMethod(cls, "selectedIndex", reinterpret_cast<IMP>(tabControllerSelectedIndex), "I@:");
 }
 
 void registerUIImage() { createClass("UIImage", "NSObject"); }
@@ -534,8 +848,8 @@ void registerUIBezierPath() {
     addInstanceMethod(cls, "fill", reinterpret_cast<IMP>(pathVoid), "v@:");
     addInstanceMethod(cls, "stroke", reinterpret_cast<IMP>(pathVoid), "v@:");
     addInstanceMethod(cls, "setLineWidth:", reinterpret_cast<IMP>(pathSetDouble), "v@:d");
-    addInstanceMethod(cls, "setLineCapStyle:", reinterpret_cast<IMP>(pathSetInteger), "v@:q");
-    addInstanceMethod(cls, "setLineJoinStyle:", reinterpret_cast<IMP>(pathSetInteger), "v@:q");
+    addInstanceMethod(cls, "setLineCapStyle:", reinterpret_cast<IMP>(pathSetInteger), "v@:i");
+    addInstanceMethod(cls, "setLineJoinStyle:", reinterpret_cast<IMP>(pathSetInteger), "v@:i");
 }
 
 void registerUIWindow() {
@@ -612,6 +926,13 @@ void initializeUIKitCompat() {
     registerUILabel();
     registerUIViewController();
     registerUINavigationController();
+    registerUINavigationBar();
+    registerUINavigationItem();
+    registerUIBarButtonItem();
+    registerUIScrollView();
+    registerGestureRecognizers();
+    registerUIActivityIndicatorView();
+    registerUIFont();
     registerUITabBar();
     registerUITabBarItem();
     registerUITabBarController();
@@ -633,6 +954,7 @@ void ensureUIKitCompat() { std::call_once(gUIKitCompatOnce, initializeUIKitCompa
 Class resolveAppleUIKit32CompatClass(std::string_view className) {
 #if TARGET_OS_OSX
     ensureUIKitCompat();
+    if (className == "UIFont") return objc_getClass("MosaicLegacy32UIFont");
 #endif
     const std::string name(className);
     return objc_getClass(name.c_str());
@@ -641,9 +963,35 @@ Class resolveAppleUIKit32CompatClass(std::string_view className) {
 Class resolveAppleUIKit32CompatMetaClass(std::string_view className) {
 #if TARGET_OS_OSX
     ensureUIKitCompat();
+    if (className == "UIFont") return objc_getMetaClass("MosaicLegacy32UIFont");
 #endif
     const std::string name(className);
     return objc_getMetaClass(name.c_str());
+}
+
+void bindAppleUIKit32CompatGuestObject(uintptr_t hostObject, uint32_t guestObject) {
+#if TARGET_OS_OSX
+    if (hostObject == 0 || guestObject == 0) return;
+    id object = (__bridge id)reinterpret_cast<void*>(hostObject);
+    objc_setAssociatedObject(object, &gGuestObjectKey, @(guestObject),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+#else
+    (void)hostObject;
+    (void)guestObject;
+#endif
+}
+
+bool consumeAppleUIKit32CompatLifecycleRequest(AppleUIKit32LifecycleRequest& request) {
+    request = {};
+#if TARGET_OS_OSX
+    std::scoped_lock lock(gLifecycleRequestMutex);
+    if (gLifecycleRequests.empty()) return false;
+    request = std::move(gLifecycleRequests.front());
+    gLifecycleRequests.pop_front();
+    return true;
+#else
+    return false;
+#endif
 }
 
 }  // namespace mosaic::legacy32::detail

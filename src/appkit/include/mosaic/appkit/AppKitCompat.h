@@ -21,6 +21,7 @@ struct ClassMapping {
 enum class PresentationBackend {
     Headless,
     UIKit,
+    Cocoa,
     Win32,
 };
 

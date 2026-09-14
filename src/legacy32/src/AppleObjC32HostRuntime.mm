@@ -163,6 +163,10 @@ public:
             ? (__bridge Class)reinterpret_cast<void*>(receiver)
             : object_getClass((__bridge id)reinterpret_cast<void*>(receiver));
         const char* name = cls == Nil ? nullptr : class_getName(cls);
+        if (name != nullptr && std::strcmp(name, "MosaicLegacy32UIFont") == 0) {
+            out = "UIFont";
+            return core::Status::ok();
+        }
         if (name == nullptr || name[0] == '\0') {
             return core::Status::error(core::StatusCode::NotFound,
                                        "unable to resolve Objective-C receiver class name");
@@ -205,6 +209,21 @@ public:
             out.arguments.push_back(std::move(type));
         }
         return core::Status::ok();
+    }
+
+    void bindGuestObject(uintptr_t hostObject, uint32_t guestObject) override {
+        detail::bindAppleUIKit32CompatGuestObject(hostObject, guestObject);
+    }
+
+    bool consumeLifecycleRequest(ObjC32HostLifecycleRequest& request) override {
+        detail::AppleUIKit32LifecycleRequest appleRequest;
+        if (!detail::consumeAppleUIKit32CompatLifecycleRequest(appleRequest)) {
+            request = {};
+            return false;
+        }
+        request.guestObject = appleRequest.guestObject;
+        request.selector = std::move(appleRequest.selector);
+        return true;
     }
 
     core::Status invoke(uintptr_t receiver, const ObjC32HostMethod& method,

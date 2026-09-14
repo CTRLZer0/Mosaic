@@ -14,6 +14,7 @@
 #include <Legacy32ApplicationRunner.h>
 #include <mosaic/loader/MachO32Inspector.h>
 #include <mosaic/process/ApplicationBundle.h>
+#include <mosaic/appkit/UIKitPresenter.h>
 #endif
 
 namespace {
@@ -114,6 +115,10 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath,
               << "Dynarmic ticks:" << ' ' << result.ticksExecuted << '\n'
               << "Execution:  " << (result.exited ? "EXITED" : "STOPPED")
               << " (" << result.exitCode << ")\n";
+    if (MosaicUIKitPresenterPresentedWindowCount() != 0 &&
+        std::getenv("MOSAIC_LEGACY32_NO_UI_LOOP") == nullptr) {
+        MosaicUIKitPresenterRunEventLoop();
+    }
     return result.exited ? result.exitCode : 1;
 }
 #endif

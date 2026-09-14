@@ -16,6 +16,7 @@ struct WindowRect {
 enum class PlatformWindowBackend {
     Headless,
     UIKit,
+    Cocoa,
     Win32,
 };
 

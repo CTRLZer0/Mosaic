@@ -6,6 +6,13 @@ if(APPLE)
     target_link_libraries(mosaic_appkit PUBLIC "${MOSAIC_APPKIT_FOUNDATION_FRAMEWORK}")
 endif()
 
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT MOSAIC_TARGET_MACCATALYST)
+    set_source_files_properties(src/CocoaWindowPresenter.mm PROPERTIES
+        COMPILE_OPTIONS "-fobjc-arc")
+    find_library(MOSAIC_APPKIT_COCOA_FRAMEWORK AppKit REQUIRED)
+    target_link_libraries(mosaic_appkit PUBLIC "${MOSAIC_APPKIT_COCOA_FRAMEWORK}")
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR MOSAIC_TARGET_MACCATALYST)
     set_source_files_properties(src/UIKitWindowPresenter.mm PROPERTIES
         COMPILE_OPTIONS "-fobjc-arc")

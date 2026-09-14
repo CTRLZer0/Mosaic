@@ -21,6 +21,7 @@
 #include <zlib.h>
 
 #include <mosaic/android/AndroidExecution.h>
+#include <mosaic/android/AndroidResources.h>
 #include <mosaic/android/DexFile.h>
 #include <mosaic/android/DexMetadata.h>
 
@@ -286,6 +287,15 @@ std::filesystem::path writeApk(const std::vector<uint8_t>& bytes) {
 int main() {
     using namespace mosaic;
     using namespace mosaic::android;
+
+    const auto frameworkOK = decodeAndroidResourceID(0x0104000au);
+    require(frameworkOK.package == 0x01u && frameworkOK.type == 0x04u &&
+                frameworkOK.entry == 0x000au,
+            "Android resource IDs preserve package/type/entry identity");
+    std::string frameworkText;
+    require(static_cast<bool>(resolveAndroidFrameworkString(0x0104000au, frameworkText)) &&
+                frameworkText == "OK",
+            "public android.R.string.ok resolves without a device framework-res.apk");
 
     const auto dex = makeUiDex();
     DexFileInfo info;

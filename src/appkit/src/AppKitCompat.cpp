@@ -607,6 +607,7 @@ core::Status AppKitCompat::dispatchCompatibilityMessage(
 PresentationBackend AppKitCompat::presentationBackend() const {
     switch (detail::platformWindowPresenter().backend()) {
         case detail::PlatformWindowBackend::UIKit: return PresentationBackend::UIKit;
+        case detail::PlatformWindowBackend::Cocoa: return PresentationBackend::Cocoa;
         case detail::PlatformWindowBackend::Win32: return PresentationBackend::Win32;
         default: return PresentationBackend::Headless;
     }

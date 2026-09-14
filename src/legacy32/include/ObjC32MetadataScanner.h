@@ -10,6 +10,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -61,11 +63,15 @@ public:
     // Collects absolute Objective-C method descriptors after dyld rebasing/binding.
     // The selector/type strings are read from guest metadata and can therefore
     // drive an ARM32 ABI bridge without a generated global signature catalog.
+    using ImportedClassNameResolver =
+        std::function<std::optional<std::string>(uint32_t guestClassToken)>;
+
     static core::Status collectMethods(const GuestAddressSpace& memory,
                                        const loader::ImageInfo& image,
                                        int64_t slide,
                                        std::vector<ObjC32MethodMetadata>& methods,
-                                       ObjC32MetadataReport* report = nullptr);
+                                       ObjC32MetadataReport* report = nullptr,
+                                       ImportedClassNameResolver importedClassName = {});
 };
 
 }  // namespace mosaic::legacy32

@@ -44,6 +44,11 @@ struct ObjC32HostResult {
     std::vector<uint8_t> bytes;
 };
 
+struct ObjC32HostLifecycleRequest {
+    uint32_t guestObject = 0;
+    std::string selector;
+};
+
 class ObjC32HostRuntime {
 public:
     virtual ~ObjC32HostRuntime() = default;
@@ -85,6 +90,16 @@ public:
                                 const ObjC32HostMethod& method,
                                 std::span<const ObjC32HostArgument> arguments,
                                 ObjC32HostResult& result) = 0;
+
+    // UIKit compatibility backends may create host shadow objects for a guest
+    // Objective-C instance. These hooks let the host report lifecycle work
+    // (for example viewDidLoad) without executing guest code from inside the
+    // native Objective-C stack. The external runtime performs the re-entry.
+    virtual void bindGuestObject(uintptr_t, uint32_t) {}
+    virtual bool consumeLifecycleRequest(ObjC32HostLifecycleRequest& request) {
+        request = {};
+        return false;
+    }
 };
 
 }  // namespace mosaic::legacy32

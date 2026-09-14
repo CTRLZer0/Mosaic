@@ -35,8 +35,59 @@ public:
     uint32_t methodIndex = 0;
     uint32_t dexPc = 0;
     std::vector<mosaic::android::DexRegister> arguments;
+    mosaic::core::Status readStaticField(const mosaic::android::DexFieldRequest& request,
+                                         mosaic::android::DexResult& result) override {
+        fieldIndex = request.fieldIndex;
+        dexPc = request.dexPc;
+        fieldWasStatic = true;
+        fieldWasWrite = false;
+        result = nextFieldResult;
+        return nextFieldStatus;
+    }
+
+    mosaic::core::Status writeStaticField(const mosaic::android::DexFieldRequest& request,
+                                          const mosaic::android::DexResult& value) override {
+        fieldIndex = request.fieldIndex;
+        dexPc = request.dexPc;
+        fieldWasStatic = true;
+        fieldWasWrite = true;
+        fieldValue = value;
+        return nextFieldStatus;
+    }
+
+    mosaic::core::Status readInstanceField(const mosaic::android::DexFieldRequest& request,
+                                           mosaic::android::DexRegister object,
+                                           mosaic::android::DexResult& result) override {
+        fieldIndex = request.fieldIndex;
+        dexPc = request.dexPc;
+        fieldObject = object;
+        fieldWasStatic = false;
+        fieldWasWrite = false;
+        result = nextFieldResult;
+        return nextFieldStatus;
+    }
+
+    mosaic::core::Status writeInstanceField(const mosaic::android::DexFieldRequest& request,
+                                            mosaic::android::DexRegister object,
+                                            const mosaic::android::DexResult& value) override {
+        fieldIndex = request.fieldIndex;
+        dexPc = request.dexPc;
+        fieldObject = object;
+        fieldWasStatic = false;
+        fieldWasWrite = true;
+        fieldValue = value;
+        return nextFieldStatus;
+    }
+
     mosaic::android::DexResult nextResult;
     mosaic::core::Status nextStatus = mosaic::core::Status::ok();
+    mosaic::android::DexResult nextFieldResult;
+    mosaic::core::Status nextFieldStatus = mosaic::core::Status::ok();
+    uint32_t fieldIndex = 0;
+    mosaic::android::DexRegister fieldObject = 0;
+    mosaic::android::DexResult fieldValue;
+    bool fieldWasStatic = false;
+    bool fieldWasWrite = false;
 };
 
 mosaic::android::DexCodeItemView codeView(std::span<const uint16_t> instructions,
@@ -193,6 +244,77 @@ int main() {
         const auto status = interpretDexCode(code, frame, &delegate, 6, outcome);
         require(!static_cast<bool>(status) && outcome.exit == DexInterpreterExit::InvalidInstruction,
                 "move-result opcode must match the delegated result category");
+    }
+
+    {
+        // sget v7, field@9 ; return v7. Mirrors the first real R.layout access
+        // in HelloWorldSelfAware and verifies 21c register/index decoding.
+        const uint16_t words[] = {0x0760, 9, 0x070f};
+        auto code = codeView(words, 8, 0);
+        DexFrame frame;
+        frame.registers.resize(8, 0);
+        RecordingDelegate delegate;
+        delegate.nextFieldResult = {DexValueKind::Int32, 0x7f030000u};
+        DexInterpreterOutcome outcome;
+        const auto status = interpretDexCode(code, frame, &delegate, 8, outcome);
+        require(static_cast<bool>(status) && delegate.fieldWasStatic &&
+                    !delegate.fieldWasWrite && delegate.fieldIndex == 9 &&
+                    delegate.dexPc == 0 && frame.registers[7] == 0x7f030000u,
+                "sget delegates field identity and writes the returned Int32 register");
+        require(outcome.result.kind == DexValueKind::Int32 &&
+                    outcome.result.bits == 0x7f030000u,
+                "sget result survives a normal return instruction");
+    }
+
+    {
+        // iput-object v1, v2, field@3 ; iget-object v0, v2, field@3 ; return-object v0.
+        const uint16_t words[] = {0x215b, 3, 0x2054, 3, 0x0011};
+        auto code = codeView(words, 3, 0);
+        DexFrame frame;
+        frame.registers = {0, 0x1234u, 0x4321u};
+        RecordingDelegate delegate;
+        delegate.nextFieldResult = {DexValueKind::ObjectReference, 0x5678u};
+        DexInterpreterOutcome outcome;
+        const auto status = interpretDexCode(code, frame, &delegate, 12, outcome);
+        require(static_cast<bool>(status) && !delegate.fieldWasStatic &&
+                    !delegate.fieldWasWrite && delegate.fieldIndex == 3 &&
+                    delegate.fieldObject == 0x4321u,
+                "instance field access preserves object receiver and field index");
+        require(outcome.result.kind == DexValueKind::ObjectReference &&
+                    outcome.result.bits == 0x5678u,
+                "iget-object returns the delegated object reference");
+    }
+
+    {
+        // iget-wide v0, v2, field@4 ; return-wide v0.
+        const uint16_t words[] = {0x2053, 4, 0x0010};
+        auto code = codeView(words, 3, 0);
+        DexFrame frame;
+        frame.registers = {0, 0, 0xbeefu};
+        RecordingDelegate delegate;
+        delegate.nextFieldResult = {DexValueKind::Wide64, 0x1122334455667788ull};
+        DexInterpreterOutcome outcome;
+        const auto status = interpretDexCode(code, frame, &delegate, 8, outcome);
+        require(static_cast<bool>(status) && outcome.result.kind == DexValueKind::Wide64 &&
+                    outcome.result.bits == 0x1122334455667788ull,
+                "iget-wide preserves both register words and 64-bit result bits");
+    }
+
+    {
+        // sput-boolean v3, field@12 ; return-void. Narrow primitive variants
+        // use the Int32 semantic category while preserving their distinct opcode.
+        const uint16_t words[] = {0x036a, 12, 0x000e};
+        auto code = codeView(words, 4, 0);
+        DexFrame frame;
+        frame.registers = {0, 0, 0, 1};
+        RecordingDelegate delegate;
+        DexInterpreterOutcome outcome;
+        const auto status = interpretDexCode(code, frame, &delegate, 8, outcome);
+        require(static_cast<bool>(status) && delegate.fieldWasStatic &&
+                    delegate.fieldWasWrite && delegate.fieldIndex == 12 &&
+                    delegate.fieldValue.kind == DexValueKind::Int32 &&
+                    delegate.fieldValue.bits == 1,
+                "sput-boolean delegates an Int32 field write without app-specific handling");
     }
 
     return 0;

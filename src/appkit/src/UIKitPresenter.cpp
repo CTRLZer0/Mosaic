@@ -90,7 +90,11 @@ public:
         auto* parentState = find(parent);
         auto* childState = find(child);
         if (parentState == nullptr || childState == nullptr || parent == child) return;
-        platformWindowPresenter().addSubview(parentState->hostObject, childState->hostObject);
+        void* hostParent = parentState->hostObject;
+        if (parentState->kind == MOSAIC_UIKIT_OBJECT_WINDOW) {
+            hostParent = platformWindowPresenter().windowContentView(parentState->hostObject);
+        }
+        platformWindowPresenter().addSubview(hostParent, childState->hostObject);
         childState->superview = parent;
     }
 
@@ -99,6 +103,13 @@ public:
         auto* state = find(label);
         if (state == nullptr || state->kind != MOSAIC_UIKIT_OBJECT_LABEL) return;
         platformWindowPresenter().setLabelTextUTF8(state->hostObject, safeText(text));
+    }
+
+    void setLabelAlignment(MosaicUIKitHandle label, uint64_t alignment) {
+        std::scoped_lock lock(mutex_);
+        auto* state = find(label);
+        if (state == nullptr || state->kind != MOSAIC_UIKIT_OBJECT_LABEL) return;
+        platformWindowPresenter().setLabelAlignment(state->hostObject, alignment);
     }
 
     void setTitle(MosaicUIKitHandle window, const char* title) {
@@ -244,6 +255,10 @@ void MosaicUIKitPresenterSetLabelText(MosaicUIKitHandle label, const char* utf8T
     mosaic::appkit::detail::UIKitPresenter::shared().setLabelText(label, utf8Text);
 }
 
+void MosaicUIKitPresenterSetLabelAlignment(MosaicUIKitHandle label, uint64_t alignment) {
+    mosaic::appkit::detail::UIKitPresenter::shared().setLabelAlignment(label, alignment);
+}
+
 void MosaicUIKitPresenterSetTitle(MosaicUIKitHandle window, const char* utf8Title) {
     mosaic::appkit::detail::UIKitPresenter::shared().setTitle(window, utf8Title);
 }
@@ -254,6 +269,10 @@ void MosaicUIKitPresenterPresent(MosaicUIKitHandle window) {
 
 void MosaicUIKitPresenterHide(MosaicUIKitHandle window) {
     mosaic::appkit::detail::UIKitPresenter::shared().hide(window);
+}
+
+void MosaicUIKitPresenterRunEventLoop(void) {
+    mosaic::appkit::detail::platformWindowPresenter().runEventLoop();
 }
 
 MosaicUIKitObjectKind MosaicUIKitPresenterObjectKind(MosaicUIKitHandle object) {

@@ -1,0 +1,236 @@
+#include <TargetConditionals.h>
+
+#if TARGET_OS_OSX && !TARGET_OS_MACCATALYST
+
+#import <AppKit/AppKit.h>
+#import <objc/message.h>
+
+#include <algorithm>
+#include <string_view>
+#include <unordered_set>
+#include <vector>
+
+#include "PlatformWindowPresenter.h"
+
+@interface MosaicFlippedView : NSView
+@end
+@implementation MosaicFlippedView
+- (BOOL)isFlipped { return YES; }
+@end
+
+@interface MosaicCocoaButtonProxy : NSObject
+@property(nonatomic, unsafe_unretained) id guestButton;
+- (void)activate:(id)sender;
+@end
+@implementation MosaicCocoaButtonProxy
+- (void)activate:(id)sender {
+    if (self.guestButton != nil) {
+        reinterpret_cast<void (*)(id, SEL, id)>(objc_msgSend)(
+            self.guestButton, sel_registerName("performClick:"), sender);
+    }
+}
+@end
+
+namespace mosaic::appkit::detail {
+namespace {
+
+NSRect rect(const WindowRect& frame) {
+    return NSMakeRect(frame.x, frame.y, std::max(0.0, frame.width),
+                      std::max(0.0, frame.height));
+}
+
+NSString* stringFromUTF8(std::string_view text) {
+    NSString* value = [[NSString alloc] initWithBytes:text.data()
+                                               length:text.size()
+                                             encoding:NSUTF8StringEncoding];
+    return value != nil ? value : @"";
+}
+
+class CocoaWindowPresenter final : public PlatformWindowPresenter {
+public:
+    ~CocoaWindowPresenter() override {
+        for (void* object : retainedObjects_) {
+            CFRelease(static_cast<CFTypeRef>(object));
+        }
+    }
+
+    void* createWindow(const WindowRect& contentRect) override {
+        NSApplication* app = NSApplication.sharedApplication;
+        if (app.activationPolicy == NSApplicationActivationPolicyProhibited) {
+            [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        }
+        NSRect content = rect(contentRect);
+        if (content.size.width < 1) content.size.width = 320;
+        if (content.size.height < 1) content.size.height = 568;
+        NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                  NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+        NSWindow* window = [[NSWindow alloc] initWithContentRect:content
+                                                       styleMask:style
+                                                         backing:NSBackingStoreBuffered
+                                                           defer:NO];
+        window.releasedWhenClosed = NO;
+        window.title = @"Mosaic UIKit guest";
+        window.backgroundColor = NSColor.windowBackgroundColor;
+        MosaicFlippedView* contentView = [[MosaicFlippedView alloc]
+            initWithFrame:NSMakeRect(0, 0, content.size.width, content.size.height)];
+        contentView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        window.contentView = contentView;
+        [window center];
+        return retainObject(window);
+    }
+
+    void* windowContentView(void* window) override {
+        if (window == nullptr) return nullptr;
+        return (__bridge void*)((__bridge NSWindow*)window).contentView;
+    }
+
+    void* createView(const WindowRect& frame) override {
+        MosaicFlippedView* view = [[MosaicFlippedView alloc] initWithFrame:rect(frame)];
+        return retainObject(view);
+    }
+
+    void* createLabel(void* text) override {
+        NSString* value = text == nullptr ? @"" : (__bridge NSString*)text;
+        NSTextField* label = [NSTextField labelWithString:value];
+        label.lineBreakMode = NSLineBreakByWordWrapping;
+        label.maximumNumberOfLines = 0;
+        return retainObject(label);
+    }
+
+    void* createButton(void* title, void* guestButton) override {
+        NSString* value = title == nullptr ? @"" : (__bridge NSString*)title;
+        MosaicCocoaButtonProxy* proxy = [[MosaicCocoaButtonProxy alloc] init];
+        proxy.guestButton = (__bridge id)guestButton;
+        NSButton* button = [NSButton buttonWithTitle:value target:proxy action:@selector(activate:)];
+        retainedProxies_.push_back(retainObject(proxy));
+        return retainObject(button);
+    }
+
+    void setViewFrame(void* view, const WindowRect& frame) override {
+        if (view != nullptr) [(__bridge NSView*)view setFrame:rect(frame)];
+    }
+
+    void setWindowFrame(void* window, const WindowRect& frame) override {
+        if (window == nullptr) return;
+        NSWindow* nativeWindow = (__bridge NSWindow*)window;
+        [nativeWindow setContentSize:NSMakeSize(std::max(1.0, frame.width),
+                                                std::max(1.0, frame.height))];
+    }
+
+    void addSubview(void* parent, void* child) override {
+        if (parent == nullptr || child == nullptr) return;
+        [(__bridge NSView*)parent addSubview:(__bridge NSView*)child];
+        ++attachedViewCount_;
+    }
+
+    void setLabelText(void* label, void* text) override {
+        if (label == nullptr || ![(__bridge id)label isKindOfClass:NSTextField.class]) return;
+        ((__bridge NSTextField*)label).stringValue = text == nullptr ? @"" : (__bridge NSString*)text;
+    }
+
+    void setLabelTextUTF8(void* label, std::string_view text) override {
+        if (label == nullptr || ![(__bridge id)label isKindOfClass:NSTextField.class]) return;
+        ((__bridge NSTextField*)label).stringValue = stringFromUTF8(text);
+    }
+
+    void setLabelAlignment(void* label, uint64_t alignment) override {
+        if (label != nullptr && [(__bridge id)label isKindOfClass:NSTextField.class]) {
+            ((__bridge NSTextField*)label).alignment = static_cast<NSTextAlignment>(alignment);
+        }
+    }
+
+    void setTitle(void* window, void* title) override {
+        if (window != nullptr && title != nullptr) {
+            ((__bridge NSWindow*)window).title = (__bridge NSString*)title;
+        }
+    }
+
+    void setTitleUTF8(void* window, std::string_view title) override {
+        if (window != nullptr) ((__bridge NSWindow*)window).title = stringFromUTF8(title);
+    }
+
+    void present(void* window) override {
+        if (window == nullptr) return;
+        NSWindow* nativeWindow = (__bridge NSWindow*)window;
+        [nativeWindow makeKeyAndOrderFront:nil];
+        [NSApplication.sharedApplication activateIgnoringOtherApps:YES];
+        if (presented_.insert(window).second) ++presentedWindowCount_;
+    }
+
+    void hide(void* window) override {
+        if (window != nullptr) [(__bridge NSWindow*)window orderOut:nil];
+    }
+
+    void minimize(void* window) override {
+        if (window != nullptr) [(__bridge NSWindow*)window miniaturize:nil];
+    }
+
+    void restore(void* window) override {
+        if (window == nullptr) return;
+        [(__bridge NSWindow*)window deminiaturize:nil];
+        [(__bridge NSWindow*)window makeKeyAndOrderFront:nil];
+    }
+
+    void setZoomed(void* window, bool zoomed) override {
+        if (window == nullptr) return;
+        NSWindow* nativeWindow = (__bridge NSWindow*)window;
+        if (nativeWindow.zoomed != zoomed) [nativeWindow zoom:nil];
+    }
+
+    void setFullScreen(void* window, bool fullScreen) override {
+        if (window == nullptr) return;
+        NSWindow* nativeWindow = (__bridge NSWindow*)window;
+        const bool current = (nativeWindow.styleMask & NSWindowStyleMaskFullScreen) != 0;
+        if (current != fullScreen) [nativeWindow toggleFullScreen:nil];
+    }
+
+    void runEventLoop() override {
+        NSApplication* app = NSApplication.sharedApplication;
+        while (hasVisibleWindow()) {
+            @autoreleasepool {
+                NSEvent* event = [app nextEventMatchingMask:NSEventMaskAny
+                                                  untilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]
+                                                     inMode:NSDefaultRunLoopMode
+                                                    dequeue:YES];
+                if (event != nil) [app sendEvent:event];
+                [app updateWindows];
+            }
+        }
+    }
+
+    void setHostScene(void*) override {}
+    PlatformWindowBackend backend() const override { return PlatformWindowBackend::Cocoa; }
+    size_t presentedWindowCount() const override { return presentedWindowCount_; }
+    size_t attachedViewCount() const override { return attachedViewCount_; }
+
+private:
+    void* retainObject(id object) {
+        void* retained = (__bridge_retained void*)object;
+        retainedObjects_.push_back(retained);
+        return retained;
+    }
+
+    bool hasVisibleWindow() const {
+        for (void* value : presented_) {
+            if ([(__bridge NSWindow*)value isVisible]) return true;
+        }
+        return false;
+    }
+
+    std::vector<void*> retainedObjects_;
+    std::vector<void*> retainedProxies_;
+    std::unordered_set<void*> presented_;
+    size_t presentedWindowCount_ = 0;
+    size_t attachedViewCount_ = 0;
+};
+
+}  // namespace
+
+PlatformWindowPresenter& platformWindowPresenter() {
+    static CocoaWindowPresenter presenter;
+    return presenter;
+}
+
+}  // namespace mosaic::appkit::detail
+
+#endif
