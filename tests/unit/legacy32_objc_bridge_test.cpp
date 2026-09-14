@@ -107,6 +107,21 @@ int main() {
         assert(setFrame.has_value());
         assert(setFrame->guestEncoding.find("CGPoint=ff") != std::string::npos);
 
+        status = catalog.loadText("MOSAIC-OBJC-ABI\t1\n"
+                                  "I\tNSString\tsubstringFromIndex:\t@12@0:4I8\n");
+        assert(status);
+        auto substring = catalog.lookup("NSString", "substringFromIndex:", false);
+        assert(substring.has_value());
+        assert(substring->guestEncoding == "@12@0:4I8");
+
+        const size_t beforeConflict = catalog.size();
+        status = catalog.loadText("MOSAIC-OBJC-ABI\t1\n"
+                                  "I\tUILabel\ttext\t@8@0:4\n"
+                                  "I\tUIView\tsetFrame:\tv12@0:4i8\n");
+        assert(!status);
+        assert(catalog.size() == beforeConflict);
+        assert(!catalog.lookup("UILabel", "text", false).has_value());
+
         ObjC32MethodABI conflict;
         conflict.className = "UIView";
         conflict.selector = "setFrame:";

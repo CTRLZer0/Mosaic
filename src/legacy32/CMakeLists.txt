@@ -1,4 +1,4 @@
-mosaic_add_module(mosaic_legacy32 DEPS core loader vfs appkit)
+mosaic_add_module(mosaic_legacy32 DEPS core loader vfs appkit objc)
 
 if(APPLE)
     find_library(MOSAIC_LEGACY32_FOUNDATION_FRAMEWORK Foundation REQUIRED)

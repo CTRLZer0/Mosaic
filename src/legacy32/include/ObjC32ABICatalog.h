@@ -43,10 +43,8 @@ public:
     std::optional<std::string> guestClassName(uint32_t classAddress) const;
     bool isGuestClass(uint32_t classAddress) const;
 
-    /// Loads the compact Mosaic text format:
-    ///   I<TAB>Class<TAB>selector:<TAB>encoding
-    ///   C<TAB>Class<TAB>selector:<TAB>encoding
-    /// Lines beginning with '#' are comments.
+    /// Loads canonical MOSAIC-OBJC-ABI v1 catalogs and the historical
+    /// headerless Legacy32 format. Parsing and insertion are transactional.
     core::Status loadText(std::string_view text);
 
     size_t size() const { return entries_.size(); }

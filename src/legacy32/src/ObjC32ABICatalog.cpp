@@ -8,6 +8,9 @@
 #include <ObjC32ABICatalog.h>
 
 #include <utility>
+#include <vector>
+
+#include <mosaic/objc/ObjCABICatalogCodec.h>
 
 #include <ObjCTypeEncoding.h>
 
@@ -123,37 +126,25 @@ bool ObjC32ABICatalog::isGuestClass(uint32_t classAddress) const {
 }
 
 core::Status ObjC32ABICatalog::loadText(std::string_view text) {
-    size_t cursor = 0;
-    while (cursor < text.size()) {
-        const size_t lineEnd = text.find('\n', cursor);
-        const size_t end = lineEnd == std::string_view::npos ? text.size() : lineEnd;
-        std::string_view line = text.substr(cursor, end - cursor);
-        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-        cursor = lineEnd == std::string_view::npos ? text.size() : lineEnd + 1;
+    std::vector<mosaic::objc::ObjCABIMethodRecord> records;
+    mosaic::objc::ObjCABICatalogParseOptions options;
+    options.allowLegacyHeaderless = true;
+    auto status = mosaic::objc::ObjCABICatalogCodec::parse(text, records, options);
+    if (!status)
+        return status;
 
-        if (line.empty() || line.front() == '#') continue;
-
-        const size_t first = line.find('\t');
-        const size_t second = first == std::string_view::npos ? first : line.find('\t', first + 1);
-        const size_t third = second == std::string_view::npos ? second : line.find('\t', second + 1);
-        if (first == std::string_view::npos || second == std::string_view::npos ||
-            third == std::string_view::npos || first != 1) {
-            return invalid("Objective-C ABI catalog line is malformed");
-        }
-
-        const char methodKind = line.front();
-        if (methodKind != 'I' && methodKind != 'C') {
-            return invalid("Objective-C ABI catalog method kind is invalid");
-        }
-
+    ObjC32ABICatalog updated = *this;
+    for (auto& record : records) {
         ObjC32MethodABI descriptor;
-        descriptor.classMethod = methodKind == 'C';
-        descriptor.className.assign(line.substr(first + 1, second - first - 1));
-        descriptor.selector.assign(line.substr(second + 1, third - second - 1));
-        descriptor.guestEncoding.assign(line.substr(third + 1));
-        auto status = add(std::move(descriptor));
+        descriptor.classMethod = record.classMethod;
+        descriptor.className = std::move(record.className);
+        descriptor.selector = std::move(record.selector);
+        descriptor.guestEncoding = std::move(record.encoding);
+        status = updated.add(std::move(descriptor));
         if (!status) return status;
     }
+
+    *this = std::move(updated);
     return core::Status::ok();
 }
 

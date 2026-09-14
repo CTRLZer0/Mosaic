@@ -11,6 +11,15 @@ elseif(WIN32)
     target_compile_definitions(mosaic_objc PRIVATE MOSAIC_USE_LIBOBJC2=1)
 endif()
 
+if(MOSAIC_BUILD_TESTS)
+    add_executable(mosaic_objc_abi_catalog_codec_test tests/abi_catalog_codec_test.cpp)
+    target_link_libraries(mosaic_objc_abi_catalog_codec_test PRIVATE mosaic::objc)
+    mosaic_enable_warnings(mosaic_objc_abi_catalog_codec_test)
+    add_test(NAME objc_abi_catalog_codec_contracts COMMAND mosaic_objc_abi_catalog_codec_test)
+    set_tests_properties(objc_abi_catalog_codec_contracts PROPERTIES
+        LABELS "unit;objc;compatibility;host")
+endif()
+
 if(MOSAIC_BUILD_TESTS AND NOT APPLE)
     add_executable(mosaic_objc_portable_runtime_test tests/portable_runtime_test.cpp)
     target_link_libraries(mosaic_objc_portable_runtime_test PRIVATE mosaic::objc mosaic::platform)
