@@ -29,25 +29,25 @@ core::Status buildLegacy32ObjCCatalog(const GuestAddressSpace& memory,
                                       ObjC32ABICatalog& catalog);
 
 class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
-public:
-  Legacy32PlatformRuntime(const Dyld32PlatformImportRegistry& imports, AOT32MemoryArena& memory,
-                          std::unique_ptr<ObjC32HostRuntime> objcRuntime,
-                          ObjC32ABICatalog objcCatalog = {},
-                          Darwin32SyscallDispatcher* files = nullptr,
-                          CAbi32Catalog cAbiCatalog = {});
+  public:
+    Legacy32PlatformRuntime(const Dyld32PlatformImportRegistry& imports, AOT32MemoryArena& memory,
+                            std::unique_ptr<ObjC32HostRuntime> objcRuntime,
+                            ObjC32ABICatalog objcCatalog = {},
+                            Darwin32SyscallDispatcher* files = nullptr,
+                            CAbi32Catalog cAbiCatalog = {});
 
-  bool ownsTarget(uint32_t guestAddress) const override;
-  core::Status initializePlatformData();
-  core::Status invoke(uint32_t guestAddress, Arm32State& state) override;
-  bool consumeGuestTransfer(AOT32GuestTransfer& transfer) override;
-  bool consumeProcessExit(AOT32ProcessExit& processExit) override;
+    bool ownsTarget(uint32_t guestAddress) const override;
+    core::Status initializePlatformData();
+    core::Status invoke(uint32_t guestAddress, Arm32State& state) override;
+    bool consumeGuestTransfer(AOT32GuestTransfer& transfer) override;
+    bool consumeProcessExit(AOT32ProcessExit& processExit) override;
 
-  [[nodiscard]] size_t proxyCount() const { return proxies_.size(); }
-  [[nodiscard]] uint32_t guestUncaughtExceptionHandler() const {
-      return guestUncaughtExceptionHandler_;
-  }
+    [[nodiscard]] size_t proxyCount() const { return proxies_.size(); }
+    [[nodiscard]] uint32_t guestUncaughtExceptionHandler() const {
+        return guestUncaughtExceptionHandler_;
+    }
 
-private:
+  private:
     core::Status invokeObjectiveC(std::string_view symbol, Arm32State& state);
     core::Status invokeFoundation(std::string_view symbol, Arm32State& state);
     core::Status invokeUIKit(std::string_view symbol, Arm32State& state);
@@ -56,22 +56,18 @@ private:
     core::Status invokeMessageSendSuper2(Arm32State& state);
     core::Status invokeLibSystem(std::string_view symbol, Arm32State& state);
 
-    core::Status resolveReceiver(uint32_t guestValue, uintptr_t& hostValue,
-                                 ObjC32ProxyKind& kind);
+    core::Status resolveReceiver(uint32_t guestValue, uintptr_t& hostValue, ObjC32ProxyKind& kind);
     core::Status resolveSelectorName(uint32_t guestValue, std::string& name);
     core::Status guestStringValue(uint32_t guestValue, std::string& value);
-    core::Status formatGuestVariadic(std::string_view format, Arm32State& state,
-                                     uint32_t firstWord, bool allowObjectiveCObjects,
-                                     std::string& output);
+    core::Status formatGuestVariadic(std::string_view format, Arm32State& state, uint32_t firstWord,
+                                     bool allowObjectiveCObjects, std::string& output);
     core::Status invokeNSStringFormat(Arm32State& state);
     core::Status invokeNSStringAppendFormat(uintptr_t hostReceiver, Arm32State& state);
-    core::Status proxyForHost(uintptr_t hostValue, ObjC32ProxyKind kind,
-                              uint32_t& guestValue);
+    core::Status proxyForHost(uintptr_t hostValue, ObjC32ProxyKind kind, uint32_t& guestValue);
     core::Status ensurePlatformDataPage(uint32_t guestAddress);
     std::optional<ObjC32MethodABI> guestInstanceMethod(uint32_t guestObject,
                                                        std::string_view selector);
-    core::Status schedulePendingUIKitLifecycle(Arm32State& state,
-                                               bool createContext,
+    core::Status schedulePendingUIKitLifecycle(Arm32State& state, bool createContext,
                                                bool& scheduled);
 
     const Dyld32PlatformImportRegistry& imports_;
@@ -89,9 +85,13 @@ private:
     uint32_t guestUncaughtExceptionHandler_ = 0;
     std::unordered_set<uint32_t> sjljFrames_;
     std::unordered_set<uint32_t> platformDataPages_;
-    // Host NSFastEnumerationState is 8 x 64-bit words on the 64-bit Apple host.
-    // Keep it outside guest RAM and mirror only the ARM32-visible state fields.
-    std::unordered_map<uint32_t, std::array<uint64_t, 8>> fastEnumerationStates_;
+    struct FastEnumerationBridgeState {
+        // Host NSFastEnumerationState is 8 x 64-bit words on the 64-bit Apple host.
+        std::array<uint64_t, 8> hostState{};
+        std::vector<uintptr_t> pendingItems;
+        size_t pendingOffset = 0;
+    };
+    std::unordered_map<uint32_t, FastEnumerationBridgeState> fastEnumerationStates_;
     uint32_t uiApplicationReturnAddress_ = 0;
     uint32_t uiDelegateClass_ = 0;
     uint32_t uiDelegateObject_ = 0;
@@ -121,4 +121,4 @@ private:
     std::vector<UIKitLifecycleCallbackContext> uikitLifecycleCallbackStack_;
 };
 
-}  // namespace mosaic::legacy32
+} // namespace mosaic::legacy32

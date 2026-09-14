@@ -21,7 +21,12 @@ ObjC32HostType hostType(BridgeValueKind kind, size_t size, const char* encoding)
 }
 
 class FakeHostRuntime final : public ObjC32HostRuntime {
-public:
+  public:
+    FakeHostRuntime() {
+        for (size_t index = 0; index < fastEnumerationItems_.size(); ++index)
+            fastEnumerationItems_[index] = 0x55550000U + index * 0x10U;
+    }
+
     static constexpr uintptr_t kClass = 0x11110000U;
     static constexpr uintptr_t kMetaClass = 0x11111000U;
     static constexpr uintptr_t kObject = 0x22220000U;
@@ -42,12 +47,16 @@ public:
     }
     uintptr_t resolveSelector(std::string_view name) override {
         const auto [it, inserted] = selectors_.try_emplace(std::string(name), nextSelector_);
-        if (inserted) ++nextSelector_;
+        if (inserted)
+            ++nextSelector_;
         return it->second;
     }
     mosaic::core::Status selectorName(uintptr_t selector, std::string& out) override {
         for (const auto& [name, value] : selectors_) {
-            if (value == selector) { out = name; return mosaic::core::Status::ok(); }
+            if (value == selector) {
+                out = name;
+                return mosaic::core::Status::ok();
+            }
         }
         return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
                                            "unknown fake selector");
@@ -55,7 +64,8 @@ public:
     mosaic::core::Status createString(std::string_view value, uintptr_t& object) override {
         const auto [it, inserted] = strings_.try_emplace(nextString_, std::string(value));
         object = it->first;
-        if (inserted) nextString_ += 0x10U;
+        if (inserted)
+            nextString_ += 0x10U;
         return mosaic::core::Status::ok();
     }
     mosaic::core::Status stringValue(uintptr_t object, std::string& out) override {
@@ -96,9 +106,10 @@ public:
     }
 
     const std::string& appended() const { return appended_; }
+    size_t fastEnumerationInvocations() const { return fastEnumerationInvocations_; }
 
-    mosaic::core::Status describeMethod(uintptr_t, std::string_view selector,
-                                        bool classMethod, ObjC32HostMethod& out) override {
+    mosaic::core::Status describeMethod(uintptr_t, std::string_view selector, bool classMethod,
+                                        ObjC32HostMethod& out) override {
         out = {};
         out.selectorName = selector;
         out.selector = resolveSelector(selector);
@@ -133,8 +144,8 @@ public:
             return mosaic::core::Status::ok();
         }
         if (selector == "frame" && !classMethod) {
-            out.returnType = hostType(BridgeValueKind::Aggregate, 32,
-                                      "{CGRect={CGPoint=dd}{CGSize=dd}}");
+            out.returnType =
+                hostType(BridgeValueKind::Aggregate, 32, "{CGRect={CGPoint=dd}{CGSize=dd}}");
             return mosaic::core::Status::ok();
         }
         if (selector == "appendString:" && !classMethod) {
@@ -157,6 +168,14 @@ public:
         if (selector == "isEqualToString:" && !classMethod) {
             out.returnType = hostType(BridgeValueKind::Bool, 1, "B");
             out.arguments.push_back(hostType(BridgeValueKind::Object, sizeof(uintptr_t), "@"));
+            return mosaic::core::Status::ok();
+        }
+        if (selector == "countByEnumeratingWithState:objects:count:" && !classMethod) {
+            out.returnType = hostType(BridgeValueKind::UnsignedInteger, 8, "Q");
+            out.arguments.push_back(hostType(BridgeValueKind::Pointer, sizeof(uintptr_t),
+                                             "^{NSFastEnumerationState=}"));
+            out.arguments.push_back(hostType(BridgeValueKind::Pointer, sizeof(uintptr_t), "^@"));
+            out.arguments.push_back(hostType(BridgeValueKind::UnsignedInteger, 8, "Q"));
             return mosaic::core::Status::ok();
         }
         return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
@@ -251,21 +270,38 @@ public:
             std::memcpy(&other, arguments[0].bytes.data(), sizeof(other));
             const auto lhs = strings_.find(receiver);
             const auto rhs = strings_.find(other);
-            const uint8_t equal = lhs != strings_.end() && rhs != strings_.end() &&
-                                  lhs->second == rhs->second;
+            const uint8_t equal =
+                lhs != strings_.end() && rhs != strings_.end() && lhs->second == rhs->second;
             result.bytes.assign(1, equal);
+            return mosaic::core::Status::ok();
+        }
+        if (method.selectorName == "countByEnumeratingWithState:objects:count:") {
+            assert(arguments.size() == 3U);
+            uintptr_t statePointer = 0;
+            std::memcpy(&statePointer, arguments[0].bytes.data(), sizeof(statePointer));
+            auto* hostState = reinterpret_cast<uint64_t*>(statePointer);
+            hostState[0] = 1U;
+            hostState[1] = reinterpret_cast<uintptr_t>(fastEnumerationItems_.data());
+            hostState[2] = reinterpret_cast<uintptr_t>(&fastEnumerationMutation_);
+            const uint64_t returned =
+                fastEnumerationInvocations_++ == 0U ? fastEnumerationItems_.size() : 0U;
+            result.bytes.resize(sizeof(returned));
+            std::memcpy(result.bytes.data(), &returned, sizeof(returned));
             return mosaic::core::Status::ok();
         }
         return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
                                            "unknown fake invocation");
     }
 
-private:
+  private:
     uintptr_t nextSelector_ = 0x33330000U;
     uintptr_t nextString_ = 0x44440000U;
     std::unordered_map<std::string, uintptr_t> selectors_;
     std::unordered_map<uintptr_t, std::string> strings_;
     std::string appended_;
+    std::array<uintptr_t, 27> fastEnumerationItems_{};
+    uint64_t fastEnumerationMutation_ = 0;
+    size_t fastEnumerationInvocations_ = 0;
 };
 
 uint32_t bind(Dyld32PlatformImportRegistry& imports, std::string_view image,
@@ -283,7 +319,7 @@ void writeCString(GuestAddressSpace& memory, uint32_t address, const char* text)
     assert(memory.write(address, bytes));
 }
 
-}  // namespace
+} // namespace
 
 int main() {
     GuestAddressSpace sparse;
@@ -300,6 +336,7 @@ int main() {
     writeCString(sparse, 0x1720U, "acceptRange:");
     writeCString(sparse, 0x1730U, "bytes");
     writeCString(sparse, 0x1740U, "appendFormat:");
+    writeCString(sparse, 0x1750U, "countByEnumeratingWithState:objects:count:");
     writeCString(sparse, 0x1850U, "%c");
     const std::array<uint16_t, 5> unicodeText{{'c', 'a', 'f', 'f', 0x00e8U}};
     assert(sparse.write(
@@ -312,19 +349,23 @@ int main() {
     Dyld32PlatformImportRegistry imports;
     const uint32_t msgSend = bind(imports, "/usr/lib/libobjc.A.dylib", "_objc_msgSend");
     const uint32_t msgSendStret = bind(imports, "/usr/lib/libobjc.A.dylib", "_objc_msgSend_stret");
-    const uint32_t widgetClass = bind(imports,
-        "/System/Library/Frameworks/UIKit.framework/UIKit", "_OBJC_CLASS_$_Widget");
-    const uint32_t stringFromClass = bind(imports,
-        "/System/Library/Frameworks/Foundation.framework/Foundation", "_NSStringFromClass");
-    const uint32_t classFromString = bind(imports,
-        "/System/Library/Frameworks/Foundation.framework/Foundation", "_NSClassFromString");
-    const uint32_t stringFromSelector = bind(imports,
-        "/System/Library/Frameworks/Foundation.framework/Foundation", "_NSStringFromSelector");
-    const uint32_t selectorFromString = bind(imports,
-        "/System/Library/Frameworks/Foundation.framework/Foundation", "_NSSelectorFromString");
-    const uint32_t constantStringClass = bind(imports,
-        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
-        "___CFConstantStringClassReference");
+    const uint32_t widgetClass =
+        bind(imports, "/System/Library/Frameworks/UIKit.framework/UIKit", "_OBJC_CLASS_$_Widget");
+    const uint32_t stringFromClass =
+        bind(imports, "/System/Library/Frameworks/Foundation.framework/Foundation",
+             "_NSStringFromClass");
+    const uint32_t classFromString =
+        bind(imports, "/System/Library/Frameworks/Foundation.framework/Foundation",
+             "_NSClassFromString");
+    const uint32_t stringFromSelector =
+        bind(imports, "/System/Library/Frameworks/Foundation.framework/Foundation",
+             "_NSStringFromSelector");
+    const uint32_t selectorFromString =
+        bind(imports, "/System/Library/Frameworks/Foundation.framework/Foundation",
+             "_NSSelectorFromString");
+    const uint32_t constantStringClass =
+        bind(imports, "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+             "___CFConstantStringClassReference");
     const uint32_t mallocToken = bind(imports, "/usr/lib/libSystem.B.dylib", "_malloc");
     const uint32_t callocToken = bind(imports, "/usr/lib/libSystem.B.dylib", "_calloc");
     const uint32_t reallocToken = bind(imports, "/usr/lib/libSystem.B.dylib", "_realloc");
@@ -340,10 +381,12 @@ int main() {
     const std::array<uint32_t, 4> secondConstant = {constantStringClass, 0U, 0x1510U, 4U};
     const std::array<uint32_t, 4> unicodeConstant = {constantStringClass, 2000U, 0x1800U, 5U};
     const std::array<uint32_t, 4> charFormatConstant = {constantStringClass, 0U, 0x1850U, 2U};
-    assert(arena.write(0x1600U, std::span<const uint8_t>(
-        reinterpret_cast<const uint8_t*>(firstConstant.data()), sizeof(firstConstant))));
-    assert(arena.write(0x1620U, std::span<const uint8_t>(
-        reinterpret_cast<const uint8_t*>(secondConstant.data()), sizeof(secondConstant))));
+    assert(arena.write(
+        0x1600U, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(firstConstant.data()),
+                                          sizeof(firstConstant))));
+    assert(arena.write(
+        0x1620U, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(secondConstant.data()),
+                                          sizeof(secondConstant))));
     assert(arena.write(
         0x1820U, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(unicodeConstant.data()),
                                           sizeof(unicodeConstant))));
@@ -484,6 +527,31 @@ int main() {
     assert(runtime.invoke(msgSend, state));
     assert(fakeHostView->appended() == "Z");
 
+    constexpr uint32_t enumerationState = 0x1900U;
+    constexpr uint32_t enumerationObjects = 0x1a00U;
+    constexpr uint32_t enumerationCapacitySlot = 0x1b00U;
+    const uint32_t enumerationCapacity = 16U;
+    assert(
+        arena.write(enumerationCapacitySlot,
+                    std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&enumerationCapacity),
+                                             sizeof(enumerationCapacity))));
+    auto enumerate = [&]() {
+        Arm32State enumerationCall{};
+        enumerationCall.r[0] = objectProxy;
+        enumerationCall.r[1] = 0x1750U;
+        enumerationCall.r[2] = enumerationState;
+        enumerationCall.r[3] = enumerationObjects;
+        enumerationCall.sp = enumerationCapacitySlot;
+        assert(runtime.invoke(msgSend, enumerationCall));
+        return enumerationCall.r[0];
+    };
+    assert(enumerate() == 16U);
+    assert(fakeHostView->fastEnumerationInvocations() == 1U);
+    assert(enumerate() == 11U);
+    assert(fakeHostView->fastEnumerationInvocations() == 1U);
+    assert(enumerate() == 0U);
+    assert(fakeHostView->fastEnumerationInvocations() == 2U);
+
     state = {};
     assert(runtime.invoke(proxySettingsToken, state));
     const uint32_t proxySettings = state.r[0];
@@ -503,14 +571,16 @@ int main() {
     state.r[1] = 16U;
     assert(runtime.invoke(callocToken, state));
     const uint32_t zeroed = state.r[0];
-    for (size_t index = 0; index < 64; ++index) assert(arena.base()[zeroed + index] == 0);
+    for (size_t index = 0; index < 64; ++index)
+        assert(arena.base()[zeroed + index] == 0);
 
     state = {};
     state.r[0] = first;
     state.r[1] = 128U;
     assert(runtime.invoke(reallocToken, state));
     const uint32_t grown = state.r[0];
-    for (size_t index = 0; index < 64; ++index) assert(arena.base()[grown + index] == 0x5a);
+    for (size_t index = 0; index < 64; ++index)
+        assert(arena.base()[grown + index] == 0x5a);
 
     state = {};
     state.r[0] = grown;
