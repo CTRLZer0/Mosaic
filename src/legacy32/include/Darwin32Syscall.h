@@ -29,6 +29,17 @@ namespace mosaic::legacy32 {
 
 class AOT32MemoryArena;
 
+
+struct DarwinFileMetadata {
+    enum class Kind : uint8_t { Unknown, Regular, Directory, Symlink, Character, Block, Fifo, Socket };
+    Kind kind = Kind::Unknown;
+    uint32_t permissions = 0;
+    uint64_t device = 0, inode = 0, rdevice = 0, size = 0, blocks = 0;
+    uint32_t links = 0, uid = 0, gid = 0, blockSize = 0, flags = 0, generation = 0;
+    int64_t accessSeconds = 0, modifySeconds = 0, changeSeconds = 0, birthSeconds = 0;
+    int32_t accessNanos = 0, modifyNanos = 0, changeNanos = 0, birthNanos = 0;
+};
+
 struct SyscallOutcome {
     bool handled = false;
     bool stopRequested = false;
@@ -64,6 +75,8 @@ class Darwin32SyscallDispatcher {
                           int& errorNumber);
     core::Status changeWorkingDirectory(std::string_view guestPath, int& errorNumber);
     core::Status makeDirectory(std::string_view guestPath, uint32_t mode, int& errorNumber);
+    core::Status statPath(std::string_view guestPath, DarwinFileMetadata& metadata, int& errorNumber) const;
+    core::Status statFile(int guestFd, DarwinFileMetadata& metadata, int& errorNumber) const;
     [[nodiscard]] std::optional<std::string> resolveGuestPath(std::string_view guestPath) const;
     [[nodiscard]] std::optional<std::string> virtualizeHostPath(std::string_view hostPath) const;
     [[nodiscard]] const std::string& workingDirectory() const noexcept { return workingDirectory_; }

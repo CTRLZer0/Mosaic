@@ -83,6 +83,8 @@ class CAbi32RecipeRuntime final {
     core::Status setGuestErrno(int errorNumber);
     core::Status invokeFdOpen(Arm32State& state);
     core::Status invokeFdClose(Arm32State& state);
+    core::Status invokeDirectory(std::string_view recipe, Arm32State& state);
+    core::Status invokeFileStat(std::string_view recipe, Arm32State& state);
     core::Status invokePthread(std::string_view recipe, Arm32State& state);
     core::Status invokeCGRectInset(Arm32State& state);
     core::Status invokeCGRectScalar(std::string_view recipe, Arm32State& state);
@@ -102,6 +104,9 @@ class CAbi32RecipeRuntime final {
     uint32_t errnoAddress_ = 0U;
     uint32_t calendarTmAddress_ = 0U;
     uint32_t calendarZoneAddress_ = 0U;
+    struct DirectoryEntry { std::string name; uint8_t type = 0; uint64_t inode = 0; };
+    struct DirectoryState { std::vector<DirectoryEntry> entries; size_t index = 0; uint32_t direntAddress = 0; };
+    std::unordered_map<uint32_t, DirectoryState> directories_;
     std::unordered_map<int32_t, uint32_t> errnoStrings_;
 };
 

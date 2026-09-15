@@ -11,6 +11,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <functional>
 #include <cstdlib>
 #include <limits>
 #include <memory>
@@ -140,6 +142,10 @@ core::Status CAbi32RecipeRuntime::invoke(const CAbi32Record& contract, Arm32Stat
         return invokeFdOpen(state);
     if (contract.recipe == "fd-close")
         return invokeFdClose(state);
+    if (contract.recipe.starts_with("dir-"))
+        return invokeDirectory(contract.recipe, state);
+    if (contract.recipe == "fs-stat-path" || contract.recipe == "fs-stat-fd")
+        return invokeFileStat(contract.recipe, state);
     if (contract.recipe.starts_with("pthread-"))
         return invokePthread(contract.recipe, state);
     if (contract.recipe.starts_with("sqlite-"))
@@ -1756,6 +1762,99 @@ GuestRectF registerRect(const Arm32State& state) {
             wordFloat(state.r[3])};
 }
 } // namespace
+
+core::Status CAbi32RecipeRuntime::invokeDirectory(std::string_view recipe, Arm32State& state) {
+    if (files_ == nullptr) return unsupported(recipe);
+    if (recipe == "dir-open") {
+        std::string path;
+        auto status = memory_.readCString(state.r[0], 4096U, path); if (!status) return status;
+        auto host = files_->resolveGuestPath(path);
+        if (!host) { state.r[0] = 0U; (void)setGuestErrno(ENOENT); return core::Status::ok(); }
+        std::error_code ec;
+        if (!std::filesystem::is_directory(*host, ec)) { state.r[0] = 0U; (void)setGuestErrno(ec ? EIO : ENOTDIR); return core::Status::ok(); }
+        uint32_t token=0, dirent=0;
+        status=heap_.allocateZeroed(1U,4U,token); if(!status) return status;
+        status=heap_.allocateZeroed(1U,1048U,dirent); if(!status){ (void)heap_.deallocate(token); return status; }
+        DirectoryState ds; ds.direntAddress=dirent;
+        ds.entries.push_back({".",4U,0U}); ds.entries.push_back({"..",4U,0U});
+        for (std::filesystem::directory_iterator it(*host, ec), end; !ec && it!=end; it.increment(ec)) {
+            auto name=it->path().filename().string(); if(name.size()>1023U) continue;
+            uint8_t type=0U; std::error_code te;
+            if(it->is_directory(te)) type=4U; else if(it->is_regular_file(te)) type=8U; else if(it->is_symlink(te)) type=10U;
+            ds.entries.push_back({std::move(name),type,static_cast<uint64_t>(std::hash<std::string>{}(it->path().string()))});
+        }
+        if(ec){ (void)heap_.deallocate(dirent); (void)heap_.deallocate(token); state.r[0]=0U; (void)setGuestErrno(EIO); return core::Status::ok(); }
+        directories_.emplace(token,std::move(ds)); state.r[0]=token; return core::Status::ok();
+    }
+    auto it=directories_.find(state.r[0]);
+    if(it==directories_.end()){ state.r[0]= recipe=="dir-close" ? static_cast<uint32_t>(-1) : 0U; (void)setGuestErrno(EBADF); return core::Status::ok(); }
+    if(recipe=="dir-close") { (void)heap_.deallocate(it->second.direntAddress); (void)heap_.deallocate(it->first); directories_.erase(it); state.r[0]=0U; return core::Status::ok(); }
+    if(recipe!="dir-read") return unsupported(recipe);
+    auto& ds=it->second; if(ds.index>=ds.entries.size()){ state.r[0]=0U; return core::Status::ok(); }
+    const auto& e=ds.entries[ds.index++]; std::array<uint8_t,1048> out{};
+    auto put16=[&](size_t o,uint16_t v){out[o]=static_cast<uint8_t>(v);out[o+1]=static_cast<uint8_t>(v>>8);};
+    auto put64=[&](size_t o,uint64_t v){for(int i=0;i<8;i++) out[o+i]=static_cast<uint8_t>(v>>(8*i));};
+    put64(0,e.inode); put64(8,ds.index); const uint16_t reclen=static_cast<uint16_t>((22U+e.name.size()+3U)&~3U);
+    put16(16,reclen); put16(18,static_cast<uint16_t>(e.name.size())); out[20]=e.type;
+    std::memcpy(out.data()+21,e.name.data(),e.name.size()); out[21+e.name.size()]=0;
+    auto status=memory_.write(ds.direntAddress,out); if(!status) return status; state.r[0]=ds.direntAddress; return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeFileStat(std::string_view recipe, Arm32State& state) {
+    if (files_ == nullptr) return unsupported(recipe);
+    const uint32_t outputAddress = state.r[1];
+    DarwinFileMetadata metadata{};
+    int errorNumber = 0;
+    core::Status status;
+    if (recipe == "fs-stat-path") {
+        std::string path;
+        status = memory_.readCString(state.r[0], 4096U, path);
+        if (!status) return status;
+        status = files_->statPath(path, metadata, errorNumber);
+    } else {
+        status = files_->statFile(static_cast<int32_t>(state.r[0]), metadata, errorNumber);
+    }
+    if (!status) return status;
+    if (errorNumber != 0) {
+        (void)setGuestErrno(errorNumber);
+        state.r[0] = static_cast<uint32_t>(-1);
+        return core::Status::ok();
+    }
+    if (metadata.links > std::numeric_limits<uint16_t>::max() ||
+        metadata.accessSeconds < std::numeric_limits<int32_t>::min() || metadata.accessSeconds > std::numeric_limits<int32_t>::max() ||
+        metadata.modifySeconds < std::numeric_limits<int32_t>::min() || metadata.modifySeconds > std::numeric_limits<int32_t>::max() ||
+        metadata.changeSeconds < std::numeric_limits<int32_t>::min() || metadata.changeSeconds > std::numeric_limits<int32_t>::max() ||
+        metadata.birthSeconds < std::numeric_limits<int32_t>::min() || metadata.birthSeconds > std::numeric_limits<int32_t>::max()) {
+        (void)setGuestErrno(EOVERFLOW);
+        state.r[0] = static_cast<uint32_t>(-1);
+        return core::Status::ok();
+    }
+    std::array<uint8_t,108> out{};
+    auto put16=[&](size_t o,uint16_t v){ out[o]=static_cast<uint8_t>(v); out[o+1]=static_cast<uint8_t>(v>>8); };
+    auto put32=[&](size_t o,uint32_t v){ for(int i=0;i<4;i++) out[o+i]=static_cast<uint8_t>(v>>(8*i)); };
+    auto put64=[&](size_t o,uint64_t v){ for(int i=0;i<8;i++) out[o+i]=static_cast<uint8_t>(v>>(8*i)); };
+    uint16_t typeBits=0;
+    switch(metadata.kind){
+      case DarwinFileMetadata::Kind::Regular: typeBits=0100000; break;
+      case DarwinFileMetadata::Kind::Directory: typeBits=0040000; break;
+      case DarwinFileMetadata::Kind::Symlink: typeBits=0120000; break;
+      case DarwinFileMetadata::Kind::Character: typeBits=0020000; break;
+      case DarwinFileMetadata::Kind::Block: typeBits=0060000; break;
+      case DarwinFileMetadata::Kind::Fifo: typeBits=0010000; break;
+      case DarwinFileMetadata::Kind::Socket: typeBits=0140000; break;
+      default: break;
+    }
+    put32(0,static_cast<uint32_t>(metadata.device));
+    put16(4,static_cast<uint16_t>(typeBits | (metadata.permissions & 07777U)));
+    put16(6,static_cast<uint16_t>(metadata.links));
+    put64(8,metadata.inode); put32(16,metadata.uid); put32(20,metadata.gid); put32(24,static_cast<uint32_t>(metadata.rdevice));
+    auto putTime=[&](size_t o,int64_t sec,int32_t ns){ put32(o,static_cast<uint32_t>(static_cast<int32_t>(sec))); put32(o+4,static_cast<uint32_t>(ns)); };
+    putTime(28,metadata.accessSeconds,metadata.accessNanos); putTime(36,metadata.modifySeconds,metadata.modifyNanos);
+    putTime(44,metadata.changeSeconds,metadata.changeNanos); putTime(52,metadata.birthSeconds,metadata.birthNanos);
+    put64(60,metadata.size); put64(68,metadata.blocks); put32(76,metadata.blockSize); put32(80,metadata.flags); put32(84,metadata.generation);
+    status = memory_.write(outputAddress,out); if(!status) return status;
+    state.r[0]=0U; return core::Status::ok();
+}
 
 core::Status CAbi32RecipeRuntime::invokePthread(std::string_view recipe,
                                                      Arm32State& state) {

@@ -22,6 +22,11 @@
 #include <limits>
 #include <optional>
 #include <vector>
+#if defined(_WIN32)
+#include <sys/stat.h>
+#else
+#include <sys/stat.h>
+#endif
 
 #if defined(__APPLE__)
 #include <mach/mach_time.h>
@@ -435,6 +440,72 @@ core::Status Darwin32SyscallDispatcher::makeDirectory(
         errorNumber = EACCES;
     }
     return core::Status::ok();
+}
+
+namespace {
+void fillMetadataFromHostStat(const struct stat& st, DarwinFileMetadata& out) {
+    out = {};
+#if defined(S_ISREG)
+    if (S_ISREG(st.st_mode)) out.kind = DarwinFileMetadata::Kind::Regular;
+    else if (S_ISDIR(st.st_mode)) out.kind = DarwinFileMetadata::Kind::Directory;
+#ifdef S_ISLNK
+    else if (S_ISLNK(st.st_mode)) out.kind = DarwinFileMetadata::Kind::Symlink;
+#endif
+#ifdef S_ISCHR
+    else if (S_ISCHR(st.st_mode)) out.kind = DarwinFileMetadata::Kind::Character;
+#endif
+#ifdef S_ISBLK
+    else if (S_ISBLK(st.st_mode)) out.kind = DarwinFileMetadata::Kind::Block;
+#endif
+#ifdef S_ISFIFO
+    else if (S_ISFIFO(st.st_mode)) out.kind = DarwinFileMetadata::Kind::Fifo;
+#endif
+#ifdef S_ISSOCK
+    else if (S_ISSOCK(st.st_mode)) out.kind = DarwinFileMetadata::Kind::Socket;
+#endif
+#endif
+    out.permissions = static_cast<uint32_t>(st.st_mode) & 07777U;
+    out.device = static_cast<uint64_t>(st.st_dev);
+    out.inode = static_cast<uint64_t>(st.st_ino);
+    out.links = static_cast<uint32_t>(st.st_nlink);
+    out.uid = static_cast<uint32_t>(st.st_uid);
+    out.gid = static_cast<uint32_t>(st.st_gid);
+    out.rdevice = static_cast<uint64_t>(st.st_rdev);
+    out.size = st.st_size < 0 ? 0U : static_cast<uint64_t>(st.st_size);
+    out.blocks = st.st_blocks < 0 ? 0U : static_cast<uint64_t>(st.st_blocks);
+    out.blockSize = static_cast<uint32_t>(st.st_blksize);
+#if defined(__APPLE__)
+    out.accessSeconds = st.st_atimespec.tv_sec; out.accessNanos = static_cast<int32_t>(st.st_atimespec.tv_nsec);
+    out.modifySeconds = st.st_mtimespec.tv_sec; out.modifyNanos = static_cast<int32_t>(st.st_mtimespec.tv_nsec);
+    out.changeSeconds = st.st_ctimespec.tv_sec; out.changeNanos = static_cast<int32_t>(st.st_ctimespec.tv_nsec);
+    out.birthSeconds = st.st_birthtimespec.tv_sec; out.birthNanos = static_cast<int32_t>(st.st_birthtimespec.tv_nsec);
+    out.flags = static_cast<uint32_t>(st.st_flags); out.generation = static_cast<uint32_t>(st.st_gen);
+#elif defined(__linux__)
+    out.accessSeconds = st.st_atim.tv_sec; out.accessNanos = static_cast<int32_t>(st.st_atim.tv_nsec);
+    out.modifySeconds = st.st_mtim.tv_sec; out.modifyNanos = static_cast<int32_t>(st.st_mtim.tv_nsec);
+    out.changeSeconds = st.st_ctim.tv_sec; out.changeNanos = static_cast<int32_t>(st.st_ctim.tv_nsec);
+#else
+    out.accessSeconds = st.st_atime; out.modifySeconds = st.st_mtime; out.changeSeconds = st.st_ctime;
+#endif
+}
+}
+
+core::Status Darwin32SyscallDispatcher::statPath(std::string_view guestPath, DarwinFileMetadata& metadata, int& errorNumber) const {
+    metadata = {}; errorNumber = 0;
+    const auto resolved = resolveGuestPath(guestPath);
+    if (!resolved) { errorNumber = ENOENT; return core::Status::ok(); }
+    struct stat st{};
+    if (::stat(resolved->c_str(), &st) != 0) { errorNumber = errno; return core::Status::ok(); }
+    fillMetadataFromHostStat(st, metadata); return core::Status::ok();
+}
+
+core::Status Darwin32SyscallDispatcher::statFile(int guestFd, DarwinFileMetadata& metadata, int& errorNumber) const {
+    metadata = {}; errorNumber = 0;
+    const Descriptor* descriptor = descriptorForGuest(guestFd);
+    if (descriptor == nullptr || descriptor->kind != DescriptorKind::HostFile) { errorNumber = EBADF; return core::Status::ok(); }
+    struct stat st{};
+    if (::fstat(descriptor->hostFd, &st) != 0) { errorNumber = errno; return core::Status::ok(); }
+    fillMetadataFromHostStat(st, metadata); return core::Status::ok();
 }
 
 std::optional<std::string>
