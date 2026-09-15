@@ -324,6 +324,8 @@ if(MOSAIC_BUILD_TESTS)
             tests/plugin_reference_contract.py LABELS plugins)
         mosaic_add_python_contract(runtime_provider_staging_contracts
             tests/runtime_provider_staging_contract.py LABELS runtime packaging)
+        mosaic_add_python_contract(runner_output_security_contracts
+            tests/runner_output_security_contract.py LABELS runtime security regression)
         mosaic_add_python_contract(qt_qpa_bundle_staging_contracts
             tests/qt_qpa_bundle_staging_contract.py LABELS compatibility graphics qt)
         mosaic_add_python_contract(opengl_provider_contracts

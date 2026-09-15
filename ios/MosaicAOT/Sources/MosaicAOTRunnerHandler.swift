@@ -330,9 +330,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         let responseURL = groupURL
             .appendingPathComponent("MosaicRunner/responses", isDirectory: true)
             .appendingPathComponent("\(requestID).plist")
-        let outputURL = groupURL
-            .appendingPathComponent("MosaicRunner/output", isDirectory: true)
-            .appendingPathComponent("\(requestID).log")
         let startedAt = Date()
         let legacy32Guest = executableRelativePath == mosaicLegacy32CarrierRelativePath
         let nativeMobileGuest = !legacy32Guest && !executableRelativePath.hasPrefix("Contents/MacOS/")
@@ -361,7 +358,8 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             // Purge it before every accepted generation so cached guest images,
             // files and marker state can never cross application leases.
             try resetPrivateGenerationState(generation: generation, nativeMobileGuest: appleMobileGuest)
-            try prepareOutput(at: outputURL)
+            let outputFD = try prepareOutput(groupURL: groupURL, requestID: requestID)
+            defer { close(outputFD) }
             try writeProgress(
                 phase: "staging",
                 message: legacy32Guest
@@ -709,7 +707,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 let argc = Int32(argumentStrings.count)
 
                 return try arguments.withUnsafeMutableBufferPointer { argumentBuffer in
-                    try self.captureOutput(to: outputURL) {
+                    try self.captureOutput(to: outputFD) {
                     // JIT is diagnostic-only for the App Extension runner. A stale or
                     // accidental `jitProbe` request must never block normal guest startup.
                     let jitProbeRequested =
@@ -1190,29 +1188,61 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         setenv("MOSAIC_GUEST_DATA_PATH", dataRoot.path, 1)
     }
 
-    private func prepareOutput(at url: URL) throws {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        if !FileManager.default.fileExists(atPath: url.path) {
-            guard FileManager.default.createFile(
-                atPath: url.path,
-                contents: nil,
-                attributes: [.posixPermissions: 0o600]
-            ) else {
-                throw runnerError("Impossibile creare il log del runner.")
-            }
+    private func openRunnerDirectory(_ name: String, parentFD: Int32) throws -> Int32 {
+        if mkdirat(parentFD, name, mode_t(0o700)) != 0 && errno != EEXIST {
+            throw runnerError("Impossibile creare la directory del runner: \(name).")
         }
+        let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            throw runnerError("Directory runner non sicura: \(name).")
+        }
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else {
+            close(fd)
+            throw runnerError("Directory runner non valida: \(name).")
+        }
+        return fd
     }
 
-    private func captureOutput(to url: URL, run: () throws -> Int32) throws -> Int32 {
-        let crashLogFD = open(url.path, O_WRONLY | O_APPEND | O_CLOEXEC)
-        guard crashLogFD >= 0 else { throw runnerError("Impossibile aprire il log del runner.") }
+    private func prepareOutput(groupURL: URL, requestID: String) throws -> Int32 {
+        let groupFD = open(groupURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard groupFD >= 0 else { throw runnerError("Container runner non accessibile in modo sicuro.") }
+        defer { close(groupFD) }
+
+        let runnerFD = try openRunnerDirectory("MosaicRunner", parentFD: groupFD)
+        defer { close(runnerFD) }
+        let outputDirectoryFD = try openRunnerDirectory("output", parentFD: runnerFD)
+        defer { close(outputDirectoryFD) }
+
+        let fileName = requestID + ".log"
+        if unlinkat(outputDirectoryFD, fileName, 0) != 0 && errno != ENOENT {
+            throw runnerError("Impossibile sostituire in sicurezza il log del runner.")
+        }
+        let fd = openat(
+            outputDirectoryFD, fileName,
+            O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+            mode_t(0o600)
+        )
+        guard fd >= 0 else { throw runnerError("Impossibile creare il log del runner.") }
+
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+              info.st_nlink == 1 else {
+            close(fd)
+            throw runnerError("Log runner non valido o collegato più volte.")
+        }
+        return fd
+    }
+
+    private func captureOutput(to crashLogFD: Int32, run: () throws -> Int32) throws -> Int32 {
+        guard crashLogFD >= 0 else { throw runnerError("Log runner non valido.") }
         let savedStdout = dup(STDOUT_FILENO)
         let savedStderr = dup(STDERR_FILENO)
         guard savedStdout >= 0, savedStderr >= 0 else {
-            close(crashLogFD)
+            if savedStdout >= 0 { close(savedStdout) }
+            if savedStderr >= 0 { close(savedStderr) }
             throw runnerError("Impossibile catturare stdout/stderr del guest.")
         }
 
@@ -1252,7 +1282,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             dup2(savedStderr, STDERR_FILENO)
             close(savedStdout)
             close(savedStderr)
-            close(crashLogFD)
         }
 
         do {

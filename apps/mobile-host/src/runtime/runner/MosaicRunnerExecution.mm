@@ -9,6 +9,11 @@
 #import "MosaicLaunchInternal.h"
 
 #import <TargetConditionals.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #if TARGET_OS_IOS
 #import <UIKit/UIKit.h>
 #include <stdatomic.h>
@@ -173,40 +178,114 @@ void ClearSandboxSession(NSString* transportID) {
         clearSessionPermissionsForTransportID:transportID];
 }
 
+constexpr NSUInteger kRunnerOutputCarryLimit = 64 * 1024;
+constexpr size_t kRunnerOutputReadChunk = 16 * 1024;
+constexpr size_t kRunnerOutputReadBudget = 256 * 1024;
+
+struct ScopedRunnerFD {
+    int fd = -1;
+    ~ScopedRunnerFD() { if (fd >= 0) close(fd); }
+    void reset(int replacement = -1) {
+        if (fd >= 0) close(fd);
+        fd = replacement;
+    }
+};
+
+int OpenRunnerDirectoryAt(int parentFD, const char* name) {
+    if (parentFD < 0 || name == nullptr || name[0] == '\0') return -1;
+    int fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st = {};
+    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int OpenRunnerOutputFD(NSURL* groupURL, NSString* requestID) {
+    if (groupURL == nil || requestID.length == 0 || requestID.length > 160) return -1;
+    int groupFD = open(groupURL.fileSystemRepresentation,
+                       O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (groupFD < 0) return -1;
+    int runnerFD = OpenRunnerDirectoryAt(groupFD, "MosaicRunner");
+    close(groupFD);
+    if (runnerFD < 0) return -1;
+    int outputFD = OpenRunnerDirectoryAt(runnerFD, "output");
+    close(runnerFD);
+    if (outputFD < 0) return -1;
+
+    NSString* fileName = [requestID stringByAppendingString:@".log"];
+    int fd = openat(outputFD, fileName.UTF8String, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    close(outputFD);
+    if (fd < 0) return -1;
+    struct stat st = {};
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+void DeliverOutputFragment(NSData* data,
+                           BOOL* sawFatalSignal,
+                           void (^outputHandler)(NSString* line)) {
+    if (data.length == 0) return;
+    NSString* line = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (line == nil) line = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+    if ([line hasSuffix:@"\r"]) line = [line substringToIndex:line.length - 1];
+    if (line.length == 0) return;
+    if (sawFatalSignal != nullptr &&
+        [line rangeOfString:@"[MosaicRunner] guest fatal signal:"].location != NSNotFound) {
+        *sawFatalSignal = YES;
+    }
+    if (outputHandler != nil) outputHandler(line);
+}
+
 void DeliverCompleteOutputLines(NSData* delta,
                                 NSMutableData* carry,
                                 BOOL* sawFatalSignal,
                                 void (^outputHandler)(NSString* line)) {
     if (delta.length == 0 || carry == nil) return;
     [carry appendData:delta];
-    const uint8_t* bytes = static_cast<const uint8_t*>(carry.bytes);
     NSUInteger consumed = 0;
+    const uint8_t* bytes = static_cast<const uint8_t*>(carry.bytes);
     for (NSUInteger index = 0; index < carry.length; ++index) {
         if (bytes[index] != '\n') continue;
-        NSData* lineData = [carry subdataWithRange:NSMakeRange(consumed, index - consumed)];
-        NSString* line = [[NSString alloc] initWithData:lineData encoding:NSUTF8StringEncoding];
-        if ([line hasSuffix:@"\r"]) line = [line substringToIndex:line.length - 1];
-        if (line.length > 0) {
-            if (sawFatalSignal != nullptr &&
-                [line rangeOfString:@"[MosaicRunner] guest fatal signal:"].location != NSNotFound) {
-                *sawFatalSignal = YES;
-            }
-            if (outputHandler != nil) outputHandler(line);
-        }
+        DeliverOutputFragment([carry subdataWithRange:NSMakeRange(consumed, index - consumed)],
+                              sawFatalSignal, outputHandler);
         consumed = index + 1;
     }
-    if (consumed > 0) [carry replaceBytesInRange:NSMakeRange(0, consumed) withBytes:nullptr length:0];
+    if (consumed > 0)
+        [carry replaceBytesInRange:NSMakeRange(0, consumed) withBytes:nullptr length:0];
+
+    while (carry.length > kRunnerOutputCarryLimit) {
+        NSData* fragment = [carry subdataWithRange:NSMakeRange(0, kRunnerOutputCarryLimit)];
+        [carry replaceBytesInRange:NSMakeRange(0, kRunnerOutputCarryLimit) withBytes:nullptr length:0];
+        DeliverOutputFragment(fragment, sawFatalSignal, outputHandler);
+    }
 }
 
-void AppendOutputDelta(NSData* output,
-                       NSUInteger* offset,
-                       NSMutableData* carry,
-                       BOOL* sawFatalSignal,
-                       void (^outputHandler)(NSString* line)) {
-    if (offset == nullptr || output.length <= *offset) return;
-    NSData* delta = [output subdataWithRange:NSMakeRange(*offset, output.length - *offset)];
-    *offset = output.length;
-    DeliverCompleteOutputLines(delta, carry, sawFatalSignal, outputHandler);
+void ReadRunnerOutputDelta(int fd,
+                           off_t* offset,
+                           NSMutableData* carry,
+                           BOOL* sawFatalSignal,
+                           void (^outputHandler)(NSString* line)) {
+    if (fd < 0 || offset == nullptr) return;
+    size_t consumed = 0;
+    uint8_t buffer[kRunnerOutputReadChunk];
+    while (consumed < kRunnerOutputReadBudget) {
+        size_t request = sizeof(buffer);
+        if (request > kRunnerOutputReadBudget - consumed)
+            request = kRunnerOutputReadBudget - consumed;
+        ssize_t count = pread(fd, buffer, request, *offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        *offset += count;
+        consumed += static_cast<size_t>(count);
+        DeliverCompleteOutputLines([NSData dataWithBytes:buffer length:static_cast<NSUInteger>(count)],
+                                   carry, sawFatalSignal, outputHandler);
+    }
 }
 
 }  // namespace
@@ -270,8 +349,6 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     NSURL* responseDirectory = [groupURL URLByAppendingPathComponent:@"MosaicRunner/responses" isDirectory:YES];
     NSString* responseFileName = [requestID stringByAppendingString:@".plist"];
     NSURL* responseURL = [responseDirectory URLByAppendingPathComponent:responseFileName];
-    NSURL* outputURL = [[[groupURL URLByAppendingPathComponent:@"MosaicRunner/output" isDirectory:YES]
-        URLByAppendingPathComponent:requestID] URLByAppendingPathExtension:@"log"];
     void (^commandBrokerPollHandler)(NSURL*, NSString*) = nil;
     id rawCommandBrokerPollHandler = launchOptions[@"commandBrokerPollHandler"];
     if (rawCommandBrokerPollHandler != nil)
@@ -401,7 +478,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     NSDictionary* lastProgress = nil;
     NSString* lastPhase = nil;
     NSDate* runningSince = nil;
-    NSUInteger outputOffset = 0;
+    off_t outputOffset = 0;
+    ScopedRunnerFD outputFile;
     NSMutableData* outputCarry = [NSMutableData data];
     BOOL sawFatalSignal = NO;
     BOOL jitActivationStarted = NO;
@@ -412,8 +490,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
             ProcessSandboxPermissions(permissionDirectory, sandboxPermissionIdentity,
                 guestApplicationName, requestID, lease.slotIndex, lease.generation);
         }
-        NSData* output = [NSData dataWithContentsOfURL:outputURL];
-        AppendOutputDelta(output, &outputOffset, outputCarry, &sawFatalSignal, outputHandler);
+        if (outputFile.fd < 0) outputFile.reset(OpenRunnerOutputFD(groupURL, requestID));
+        ReadRunnerOutputDelta(outputFile.fd, &outputOffset, outputCarry, &sawFatalSignal, outputHandler);
         response = MOSAICReadControlPlist(responseDirectory, responseFileName, 1024 * 1024);
 
         if (sawFatalSignal && (response == nil || [response[@"state"] isEqualToString:@"progress"])) {
@@ -481,13 +559,10 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                 result.duration = [response[@"duration"] doubleValue];
 
                 MOSAICRunnerLease* tailLease = [lease copy];
-                const NSUInteger initialOutputOffset = outputOffset;
+                const off_t initialOutputOffset = outputOffset;
+                const int tailFD = outputFile.fd >= 0 ? dup(outputFile.fd) : OpenRunnerOutputFD(groupURL, requestID);
                 dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                    NSFileHandle* tail = [NSFileHandle fileHandleForReadingFromURL:outputURL error:nil];
-                    if (tail != nil && initialOutputOffset > 0) {
-                        @try { [tail seekToFileOffset:initialOutputOffset]; }
-                        @catch (__unused NSException* exception) { [tail closeFile]; tail = nil; }
-                    }
+                    off_t tailOffset = initialOutputOffset;
                     NSDate* streamDeadline = [NSDate dateWithTimeIntervalSinceNow:6.0 * 3600.0];
                     BOOL finalized = NO;
                     while ([streamDeadline timeIntervalSinceNow] > 0.0) {
@@ -496,8 +571,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                             ProcessSandboxPermissions(permissionDirectory, sandboxPermissionIdentity,
                                 guestApplicationName, requestID, tailLease.slotIndex, tailLease.generation);
                         }
-                        NSData* delta = tail != nil ? [tail readDataToEndOfFile] : nil;
-                        if (delta.length > 0) DeliverCompleteOutputLines(delta, outputCarry, nullptr, outputHandler);
+                        ReadRunnerOutputDelta(tailFD, &tailOffset, outputCarry, nullptr, outputHandler);
                         NSDictionary* state = MOSAICReadControlPlist(responseDirectory, responseFileName, 1024 * 1024);
                         if (state != nil && ![state[@"state"] isEqualToString:@"progress"]) {
                             NSNumber* terminalSlot = state[@"runnerSlot"];
@@ -526,7 +600,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                         }
                         [NSThread sleepForTimeInterval:0.05];
                     }
-                    [tail closeFile];
+                    if (tailFD >= 0) close(tailFD);
                     [fileManager removeItemAtURL:responseURL error:nil];
                     ClearSandboxSession(requestID);
                     [fileManager removeItemAtURL:requestDirectory error:nil];
@@ -558,13 +632,10 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                         : [[NSDate date] timeIntervalSinceDate:startedAt];
 
                     MOSAICRunnerLease* tailLease = [lease copy];
-                    const NSUInteger initialOutputOffset = outputOffset;
+                    const off_t initialOutputOffset = outputOffset;
+                    const int tailFD = outputFile.fd >= 0 ? dup(outputFile.fd) : OpenRunnerOutputFD(groupURL, requestID);
                     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                        NSFileHandle* tail = [NSFileHandle fileHandleForReadingFromURL:outputURL error:nil];
-                        if (tail != nil && initialOutputOffset > 0) {
-                            @try { [tail seekToFileOffset:initialOutputOffset]; }
-                            @catch (__unused NSException* exception) { [tail closeFile]; tail = nil; }
-                        }
+                        off_t tailOffset = initialOutputOffset;
 
                         NSDate* streamDeadline = [NSDate dateWithTimeIntervalSinceNow:6.0 * 3600.0];
                         NSDate* lastGrowth = [NSDate date];
@@ -582,11 +653,9 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                                 continue;
                             }
 #endif
-                            NSData* delta = tail != nil ? [tail readDataToEndOfFile] : nil;
-                            if (delta.length > 0) {
-                                lastGrowth = [NSDate date];
-                                DeliverCompleteOutputLines(delta, outputCarry, nullptr, outputHandler);
-                            }
+                            const off_t beforeRead = tailOffset;
+                            ReadRunnerOutputDelta(tailFD, &tailOffset, outputCarry, nullptr, outputHandler);
+                            if (tailOffset > beforeRead) lastGrowth = [NSDate date];
 
                             NSDictionary* state = MOSAICReadControlPlist(responseDirectory, responseFileName, 1024 * 1024);
                             if (state != nil && ![state[@"state"] isEqualToString:@"progress"]) {
@@ -641,7 +710,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                             [NSThread sleepForTimeInterval:0.25];
                         }
 
-                        [tail closeFile];
+                        if (tailFD >= 0) close(tailFD);
                         [fileManager removeItemAtURL:responseURL error:nil];
                         ClearSandboxSession(requestID);
                         [fileManager removeItemAtURL:requestDirectory error:nil];

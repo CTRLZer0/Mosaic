@@ -97,6 +97,17 @@ int RunWithOutputCapture(MosaicDarwinMainFunc entry, int argc, char** argv,
                     outputHandler(line ?: @"");
                 }
             }
+            constexpr NSUInteger kMaximumCarryBytes = 64 * 1024;
+            while (buffer.length > kMaximumCarryBytes) {
+                NSData* fragment = [buffer subdataWithRange:NSMakeRange(0, kMaximumCarryBytes)];
+                [buffer replaceBytesInRange:NSMakeRange(0, kMaximumCarryBytes)
+                                   withBytes:nullptr length:0];
+                if (outputHandler != nil) {
+                    NSString* line = [[NSString alloc] initWithData:fragment encoding:NSUTF8StringEncoding];
+                    if (line == nil) line = [[NSString alloc] initWithData:fragment encoding:NSISOLatin1StringEncoding];
+                    outputHandler(line ?: @"");
+                }
+            }
         }
         if (buffer.length > 0 && outputHandler != nil) {
             NSString* line = [[NSString alloc] initWithData:buffer encoding:NSUTF8StringEncoding];
