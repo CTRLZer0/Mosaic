@@ -866,8 +866,17 @@ core::Status Legacy32PlatformRuntime::invoke(uint32_t guestAddress, Arm32State& 
         // Host asynchronous services never execute ARM32 directly. Opportunistically
         // deliver completed work only at an already-safe guest/runtime boundary.
         if (!pendingGuestTransfer_.has_value()) {
-            auto callbackStatus = schedulePendingAudioQueueCallback(state);
+            bool scheduled = false;
+            auto callbackStatus = schedulePendingUIKitLifecycle(state, true, scheduled);
             if (!callbackStatus) return callbackStatus;
+            if (!scheduled) {
+                callbackStatus = schedulePendingUIKitTableReload(state, true, scheduled);
+                if (!callbackStatus) return callbackStatus;
+            }
+            if (!scheduled) {
+                callbackStatus = schedulePendingAudioQueueCallback(state);
+                if (!callbackStatus) return callbackStatus;
+            }
         }
         return status;
     }
@@ -2773,6 +2782,31 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
         status = installTargetSelectorCallback(1U, 2U, "NSTimer");
         if (!status)
             return status;
+    } else if (selectorName == "performSelector:" ||
+               selectorName == "performSelector:withObject:" ||
+               selectorName == "performSelector:withObject:withObject:" ||
+               selectorName == "performSelectorOnMainThread:withObject:waitUntilDone:") {
+        if (hostArguments.empty()) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "performSelector callback ABI is incomplete");
+        }
+        const uintptr_t callbackSelector =
+            static_cast<uintptr_t>(decodeUnsigned(hostArguments[0].bytes));
+        if (callbackSelector != 0U) {
+            std::string callbackName;
+            status = objcRuntime_->selectorName(callbackSelector, callbackName);
+            if (!status)
+                return status;
+            const size_t objectArguments =
+                static_cast<size_t>(std::count(callbackName.begin(), callbackName.end(), ':'));
+            if (objectArguments > 1U) {
+                return unsupported("performSelector callback has more than one object argument: " +
+                                   callbackName);
+            }
+            status = objcRuntime_->installGuestCallback(hostReceiver, callbackName, objectArguments);
+            if (!status)
+                return status;
+        }
     }
 
     ObjC32HostResult hostResult;

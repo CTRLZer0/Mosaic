@@ -716,7 +716,8 @@ void testTimeAndPthreadRecipes() {
     assert(state.r[0] == 0U);
     state.r[0] = mutex;
     status = runtime.invoke(contract, state, {});
-    assert(!status && status.code == mosaic::core::StatusCode::InvalidArgument);
+    assert(status);
+    assert(state.r[0] == 0U);
 
     constexpr uint32_t recursiveAttributes = kDataBase + 0x800U;
     constexpr uint32_t recursiveMutex = kDataBase + 0x840U;
@@ -743,6 +744,27 @@ void testTimeAndPthreadRecipes() {
     state.r[0] = recursiveMutex;
     assert(runtime.invoke(contract, state, {}));
     assert(!runtime.pthreadRuntime().mutexLocked(recursiveMutex));
+    state.r[0] = recursiveMutex;
+    assert(runtime.invoke(contract, state, {}));
+    assert(static_cast<int32_t>(state.r[0]) == EPERM);
+
+    constexpr uint32_t errorcheckAttributes = kDataBase + 0x880U;
+    constexpr uint32_t errorcheckMutex = kDataBase + 0x8c0U;
+    contract.recipe = "pthread-mutexattr-init";
+    state.r[0] = errorcheckAttributes;
+    assert(runtime.invoke(contract, state, {}));
+    contract.recipe = "pthread-mutexattr-settype";
+    state.r[0] = errorcheckAttributes;
+    state.r[1] = 1U;
+    assert(runtime.invoke(contract, state, {}));
+    contract.recipe = "pthread-mutex-init";
+    state.r[0] = errorcheckMutex;
+    state.r[1] = errorcheckAttributes;
+    assert(runtime.invoke(contract, state, {}));
+    contract.recipe = "pthread-mutex-unlock";
+    state.r[0] = errorcheckMutex;
+    assert(runtime.invoke(contract, state, {}));
+    assert(static_cast<int32_t>(state.r[0]) == EPERM);
 }
 
 void testStdlibComparatorAlgorithms() {

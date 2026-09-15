@@ -103,8 +103,17 @@ core::Status Legacy32PthreadRuntime::unlockMutex(uint32_t guestMutex, int32_t& r
     if (!status) return status;
     if (owner == 0U) owner = 1U;
     if (!lockedMutexes_.contains(guestMutex)) {
-        return core::Status::error(core::StatusCode::InvalidArgument,
-                                   "pthread_mutex_unlock received an unlocked guest mutex");
+        const int32_t type = mutexTypes_.contains(guestMutex) ? mutexTypes_.at(guestMutex) : 0;
+        // POSIX leaves unlocking an unlocked NORMAL/default mutex undefined.
+        // Historical Darwin libpthread was permissive here, and old iOS apps
+        // rely on that behavior. Keep ERRORCHECK/RECURSIVE ownership checks
+        // strict while allowing NORMAL/default mutexes to remain unchanged.
+        if (type == 1 || type == 2) {
+            result = EPERM;
+            return core::Status::ok();
+        }
+        result = 0;
+        return core::Status::ok();
     }
     const uint32_t currentOwner = mutexOwners_.contains(guestMutex) ? mutexOwners_.at(guestMutex) : 0U;
     if (currentOwner != 0U && currentOwner != owner) {
