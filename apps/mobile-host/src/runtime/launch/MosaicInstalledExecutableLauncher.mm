@@ -14,6 +14,7 @@
 #import <mach-o/loader.h>
 
 #import "MosaicLaunch.h"
+#import "MosaicControlPlaneIO.h"
 #import "MosaicLocalization.h"
 #import "MosaicMachO.h"
 #import "MosaicRunnerTransport.h"
@@ -225,17 +226,6 @@ struct BrokerOutputCollector {
     std::string stderrText;
 };
 
-bool SafeControlToken(NSString* value) {
-    if (value.length == 0 || [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 128) return false;
-    const char* bytes = value.UTF8String;
-    if (bytes == nullptr || bytes[0] == '\0') return false;
-    for (const unsigned char* cursor = reinterpret_cast<const unsigned char*>(bytes); *cursor != 0; ++cursor) {
-        const unsigned char c = *cursor;
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
-    }
-    return true;
-}
 
 int CollectBrokerOutput(void* opaque, MosaicBrokerStream stream,
                         const void* bytes, size_t length) {
@@ -255,15 +245,21 @@ void ProcessCommandBrokerRequests(NSURL* requestDirectory,
     NSFileManager* fm = NSFileManager.defaultManager;
     NSURL* directory = [requestDirectory URLByAppendingPathComponent:@"commands" isDirectory:YES];
     if (![fm createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil]) return;
-    NSArray<NSURL*>* entries = [fm contentsOfDirectoryAtURL:directory
-                                 includingPropertiesForKeys:nil
-                                                    options:NSDirectoryEnumerationSkipsHiddenFiles
-                                                      error:nil];
-    if (entries.count == 0) return;
+    NSDirectoryEnumerator<NSURL*>* entries = [fm enumeratorAtURL:directory
+        includingPropertiesForKeys:nil
+        options:(NSDirectoryEnumerationSkipsHiddenFiles | NSDirectoryEnumerationSkipsSubdirectoryDescendants)
+        errorHandler:nil];
+    if (entries == nil) return;
     MosaicCommandBrokerV1 abi = broker->cABI();
+    NSUInteger scannedEntries = 0;
+    NSUInteger processedRequests = 0;
     for (NSURL* url in entries) {
-        if (![url.lastPathComponent hasSuffix:@".request.plist"]) continue;
-        NSDictionary* request = [NSDictionary dictionaryWithContentsOfURL:url];
+        if (++scannedEntries > 256 || processedRequests >= 64) break;
+        NSString* fileName = url.lastPathComponent;
+        if (![fileName hasSuffix:@".request.plist"]) continue;
+        ++processedRequests;
+        NSDictionary* request = MOSAICReadControlPlist(directory, fileName, 24 * 1024 * 1024);
+        if (request == nil) { [fm removeItemAtURL:url error:nil]; continue; }
         NSString* requestTransport = [request[@"transportID"] isKindOfClass:NSString.class]
             ? request[@"transportID"] : nil;
         NSString* nonce = [request[@"nonce"] isKindOfClass:NSString.class] ? request[@"nonce"] : nil;
@@ -273,8 +269,9 @@ void ProcessCommandBrokerRequests(NSURL* requestDirectory,
         NSData* stdinData = [request[@"stdin"] isKindOfClass:NSData.class] ? request[@"stdin"] : [NSData data];
         NSNumber* protocol = [request[@"protocol"] isKindOfClass:NSNumber.class] ? request[@"protocol"] : nil;
         if (protocol.unsignedIntegerValue != 1 || ![requestTransport isEqualToString:transportID] ||
-            !SafeControlToken(nonce) || rawArgv.count == 0 || rawArgv.count > 512 ||
-            rawEnv.count > 4096 || stdinData.length > 16 * 1024 * 1024) {
+            !MOSAICControlTokenIsSafe(nonce) || rawArgv.count == 0 || rawArgv.count > 512 ||
+            rawEnv.count > 4096 || stdinData.length > 16 * 1024 * 1024 ||
+            [cwd lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 64 * 1024) {
             [fm removeItemAtURL:url error:nil];
             continue;
         }
@@ -317,7 +314,6 @@ void ProcessCommandBrokerRequests(NSURL* requestDirectory,
         const int exitCode = abi.run != nullptr ? abi.run(abi.context, &bridge) : 126;
 
         NSString* responseName = [NSString stringWithFormat:@"%@.response.plist", nonce];
-        NSURL* responseURL = [directory URLByAppendingPathComponent:responseName];
         NSDictionary* response = @{
             @"protocol": @1,
             @"transportID": transportID,
@@ -326,7 +322,7 @@ void ProcessCommandBrokerRequests(NSURL* requestDirectory,
             @"stdout": [NSData dataWithBytes:output.stdoutText.data() length:output.stdoutText.size()],
             @"stderr": [NSData dataWithBytes:output.stderrText.data() length:output.stderrText.size()],
         };
-        [response writeToURL:responseURL atomically:YES];
+        (void)MOSAICWriteControlPlist(directory, responseName, response, 24 * 1024 * 1024);
         [fm removeItemAtURL:url error:nil];
     }
 }

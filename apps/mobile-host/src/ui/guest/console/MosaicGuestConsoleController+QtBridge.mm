@@ -11,6 +11,7 @@
 
 #import "MosaicGuestInputView.h"
 #import "MosaicBrowserService.h"
+#import "MosaicControlPlaneIO.h"
 #import "MosaicInputTransport.h"
 #import "MosaicKeyboardAccessoryView.h"
 #import "MosaicKeyboardPreferences.h"
@@ -54,12 +55,12 @@ static IMP MosaicOriginalGuestInputViewInsertText = NULL;
 - (void)mosaic_qt_setGuestInputKey:(nullable NSString*)inputKey;
 @end
 
-static NSString* MosaicQtNotificationName(NSString* channel, NSString* inputKey) {
+static NSString* _Nullable MosaicQtNotificationName(NSString* channel, NSString* inputKey) {
     if (channel.length == 0 || inputKey.length == 0) return nil;
     return [NSString stringWithFormat:@"dev.mosaic.qt.%@.%@", channel, inputKey];
 }
 
-static UIView* MosaicQtGuestInputViewInputView(id self, SEL selector) {
+static UIView* _Nullable MosaicQtGuestInputViewInputView(id self, SEL selector) {
     NSNumber* enabled = objc_getAssociatedObject(self, kMosaicQtSoftwareKeyboardEnabledKey);
     if (enabled.boolValue) return nil;  // UIKit supplies the normal software keyboard.
     return MosaicOriginalGuestInputViewInputView != NULL
@@ -148,21 +149,15 @@ static void MosaicQtWriteFileDialogResponse(NSURL* directory,
                                             NSString* requestID,
                                             NSArray<NSString*>* paths,
                                             BOOL accepted) {
-    if (directory == nil || requestID.length == 0) return;
+    if (directory == nil || !MOSAICControlTokenIsSafe(requestID)) return;
     NSDictionary* response = @{
         @"schema" : @1,
         @"requestID" : requestID,
         @"accepted" : @(accepted),
         @"paths" : paths ?: @[],
     };
-    NSURL* destination = [[directory URLByAppendingPathComponent:requestID]
-        URLByAppendingPathExtension:@"response.plist"];
-    NSURL* temporary = [destination URLByAppendingPathExtension:@"tmp"];
-    NSError* error = nil;
-    if (![response writeToURL:temporary error:&error]) return;
-    [NSFileManager.defaultManager removeItemAtURL:destination error:nil];
-    if (![NSFileManager.defaultManager moveItemAtURL:temporary toURL:destination error:&error])
-        [NSFileManager.defaultManager removeItemAtURL:temporary error:nil];
+    NSString* fileName = [requestID stringByAppendingString:@".response.plist"];
+    (void)MOSAICWriteControlPlist(directory, fileName, response, 1024 * 1024);
 }
 
 static NSString* MosaicQtVFSInitialPath(NSString* rawPath) {
@@ -191,7 +186,7 @@ static void MosaicQtPresentFileDialog(MosaicGuestConsoleController* controller,
                                       NSURL* serviceDirectory) {
     NSString* requestID = [request[@"requestID"] isKindOfClass:NSString.class] ? request[@"requestID"] : nil;
     NSString* mode = [request[@"mode"] isKindOfClass:NSString.class] ? request[@"mode"] : @"open-file";
-    if (requestID.length == 0) return;
+    if (!MOSAICControlTokenIsSafe(requestID)) return;
 
     UINavigationController* previous = objc_getAssociatedObject(controller, kMosaicQtActiveFileDialogKey);
     NSString* previousRequestID = objc_getAssociatedObject(controller, kMosaicQtActiveFileDialogRequestKey);
@@ -204,7 +199,17 @@ static void MosaicQtPresentFileDialog(MosaicGuestConsoleController* controller,
     NSString* title = [request[@"title"] isKindOfClass:NSString.class] ? request[@"title"] : nil;
     NSString* directory = [request[@"directory"] isKindOfClass:NSString.class] ? request[@"directory"] : @"/Files";
     NSString* suggestedName = [request[@"suggestedName"] isKindOfClass:NSString.class] ? request[@"suggestedName"] : nil;
-    NSArray<NSString*>* nameFilters = [request[@"nameFilters"] isKindOfClass:NSArray.class] ? request[@"nameFilters"] : @[];
+    NSArray* rawNameFilters = [request[@"nameFilters"] isKindOfClass:NSArray.class] ? request[@"nameFilters"] : @[];
+    if ([title lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 4096 ||
+        [directory lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 64 * 1024 ||
+        [suggestedName lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 4096 || rawNameFilters.count > 128) return;
+    NSMutableArray<NSString*>* validatedNameFilters = [NSMutableArray arrayWithCapacity:rawNameFilters.count];
+    for (id filter in rawNameFilters) {
+        if (![filter isKindOfClass:NSString.class] ||
+            [(NSString*)filter lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 4096) return;
+        [validatedNameFilters addObject:(NSString*)filter];
+    }
+    NSArray<NSString*>* nameFilters = validatedNameFilters;
 
     __weak MosaicGuestConsoleController* weakController = controller;
     __block UINavigationController* navigation = nil;
@@ -246,7 +251,7 @@ static void MosaicQtCancelFileDialog(MosaicGuestConsoleController* controller,
                                      NSURL* serviceDirectory) {
     NSString* target = [request[@"targetRequestID"] isKindOfClass:NSString.class] ? request[@"targetRequestID"] : nil;
     NSString* active = objc_getAssociatedObject(controller, kMosaicQtActiveFileDialogRequestKey);
-    if (target.length == 0 || ![active isEqualToString:target]) return;
+    if (target == nil || !MOSAICControlTokenIsSafe(target) || ![active isEqualToString:target]) return;
     UINavigationController* navigation = objc_getAssociatedObject(controller, kMosaicQtActiveFileDialogKey);
     [navigation dismissViewControllerAnimated:YES completion:nil];
     MosaicQtWriteFileDialogResponse(serviceDirectory, target, @[], NO);
@@ -302,18 +307,25 @@ static void MosaicQtDrainServiceRequests(MosaicGuestConsoleController* controlle
     NSURL* directory = [[[root URLByAppendingPathComponent:@"MosaicRunner/qt-services"
                                                 isDirectory:YES]
         URLByAppendingPathComponent:inputKey isDirectory:YES] URLByStandardizingPath];
-    NSArray<NSURL*>* files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:directory
-                                                         includingPropertiesForKeys:nil
-                                                                            options:0
-                                                                              error:nil] ?: @[];
-    files = [files sortedArrayUsingComparator:^NSComparisonResult(NSURL* left, NSURL* right) {
+    NSDirectoryEnumerator<NSURL*>* enumerator = [NSFileManager.defaultManager enumeratorAtURL:directory
+        includingPropertiesForKeys:nil
+        options:(NSDirectoryEnumerationSkipsHiddenFiles | NSDirectoryEnumerationSkipsSubdirectoryDescendants)
+        errorHandler:nil];
+    NSMutableArray<NSURL*>* files = [NSMutableArray array];
+    for (NSURL* file in enumerator) {
+        if (files.count >= 128) break;
+        if ([file.pathExtension.lowercaseString isEqualToString:@"plist"] &&
+            MOSAICControlFileNameIsSafe(file.lastPathComponent)) [files addObject:file];
+    }
+    [files sortUsingComparator:^NSComparisonResult(NSURL* left, NSURL* right) {
         return [left.lastPathComponent compare:right.lastPathComponent];
     }];
+    NSUInteger processed = 0;
     for (NSURL* file in files) {
-        if (![file.pathExtension.lowercaseString isEqualToString:@"plist"]) continue;
-        NSDictionary* request = [NSDictionary dictionaryWithContentsOfURL:file];
+        if (processed++ >= 64) break;
+        NSDictionary* request = MOSAICReadControlPlist(directory, file.lastPathComponent, 1024 * 1024);
         [NSFileManager.defaultManager removeItemAtURL:file error:nil];
-        if ([request isKindOfClass:NSDictionary.class]) MosaicQtOpenHostRequest(controller, request, directory);
+        if (request != nil) MosaicQtOpenHostRequest(controller, request, directory);
     }
 }
 

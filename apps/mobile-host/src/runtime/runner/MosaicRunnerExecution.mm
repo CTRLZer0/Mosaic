@@ -16,6 +16,7 @@
 
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRunnerTransport.h"
+#import "MosaicControlPlaneIO.h"
 #import "MosaicLocalization.h"
 #import "MosaicSandboxPermissionBroker.h"
 #import "MosaicSandboxPermissions.h"
@@ -267,8 +268,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     NSURL* permissionDirectory = [requestDirectory
         URLByAppendingPathComponent:@"permissions" isDirectory:YES];
     NSURL* responseDirectory = [groupURL URLByAppendingPathComponent:@"MosaicRunner/responses" isDirectory:YES];
-    NSURL* responseURL = [responseDirectory
-        URLByAppendingPathComponent:[requestID stringByAppendingString:@".plist"]];
+    NSString* responseFileName = [requestID stringByAppendingString:@".plist"];
+    NSURL* responseURL = [responseDirectory URLByAppendingPathComponent:responseFileName];
     NSURL* outputURL = [[[groupURL URLByAppendingPathComponent:@"MosaicRunner/output" isDirectory:YES]
         URLByAppendingPathComponent:requestID] URLByAppendingPathExtension:@"log"];
     void (^commandBrokerPollHandler)(NSURL*, NSString*) = nil;
@@ -413,7 +414,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
         }
         NSData* output = [NSData dataWithContentsOfURL:outputURL];
         AppendOutputDelta(output, &outputOffset, outputCarry, &sawFatalSignal, outputHandler);
-        response = [NSDictionary dictionaryWithContentsOfURL:responseURL];
+        response = MOSAICReadControlPlist(responseDirectory, responseFileName, 1024 * 1024);
 
         if (sawFatalSignal && (response == nil || [response[@"state"] isEqualToString:@"progress"])) {
             result.inputKey = requestID;
@@ -497,7 +498,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                         }
                         NSData* delta = tail != nil ? [tail readDataToEndOfFile] : nil;
                         if (delta.length > 0) DeliverCompleteOutputLines(delta, outputCarry, nullptr, outputHandler);
-                        NSDictionary* state = [NSDictionary dictionaryWithContentsOfURL:responseURL];
+                        NSDictionary* state = MOSAICReadControlPlist(responseDirectory, responseFileName, 1024 * 1024);
                         if (state != nil && ![state[@"state"] isEqualToString:@"progress"]) {
                             NSNumber* terminalSlot = state[@"runnerSlot"];
                             NSNumber* terminalGeneration = state[@"runnerGeneration"];
@@ -587,7 +588,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                                 DeliverCompleteOutputLines(delta, outputCarry, nullptr, outputHandler);
                             }
 
-                            NSDictionary* state = [NSDictionary dictionaryWithContentsOfURL:responseURL];
+                            NSDictionary* state = MOSAICReadControlPlist(responseDirectory, responseFileName, 1024 * 1024);
                             if (state != nil && ![state[@"state"] isEqualToString:@"progress"]) {
                                 NSNumber* terminalSlot = state[@"runnerSlot"];
                                 NSNumber* terminalGeneration = state[@"runnerGeneration"];

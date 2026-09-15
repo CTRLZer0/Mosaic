@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 #import "MosaicSandboxPermissionBroker.h"
+#import "MosaicControlPlaneIO.h"
 #import "MosaicSandboxPermissions.h"
 #import "MosaicVirtualFileSystem.h"
 
@@ -92,8 +93,11 @@
 }
 
 - (nullable NSDictionary*)parseRequestAtURL:(NSURL*)url {
-    NSString* text = [NSString stringWithContentsOfURL:url
-                                              encoding:NSUTF8StringEncoding error:nil];
+    if (url == nil || !MOSAICControlFileNameIsSafe(url.lastPathComponent)) return nil;
+    NSData* data = MOSAICReadControlData(url.URLByDeletingLastPathComponent,
+                                         url.lastPathComponent, 20000);
+    if (data.length == 0) return nil;
+    NSString* text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     if (text.length == 0 || text.length > 20000) return nil;
     NSMutableDictionary* fields = [NSMutableDictionary dictionary];
     for (NSString* line in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
@@ -224,15 +228,16 @@
               request:(NSDictionary*)request
             directory:(NSURL*)directory {
     NSURL* responseURL = [self responseURLForRequest:request directory:directory];
+    NSString* responseName = responseURL.lastPathComponent;
     NSString* body = [NSString stringWithFormat:
         @"version=1\nrequest_id=%@\ntransport_id=%@\nrunner_slot=%@\nrunner_generation=%@\n"
          "decision=%@\nscope=%@\n",
         request[@"requestID"], request[@"transportID"], request[@"runnerSlot"],
         request[@"runnerGeneration"], allowed ? @"allow" : @"deny", scope ?: @"once"];
-    NSError* error = nil;
-    if (![body writeToURL:responseURL atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
-        NSLog(@"[MosaicSandboxBroker] cannot publish response %@: %@",
-              request[@"requestID"], error.localizedDescription);
+    NSData* bodyData = [body dataUsingEncoding:NSUTF8StringEncoding];
+    if (!MOSAICWriteControlData(directory, responseName, bodyData, 2048)) {
+        NSLog(@"[MosaicSandboxBroker] cannot publish response %@ securely",
+              request[@"requestID"]);
     }
     NSString* pendingKey = [self pendingKeyForRequest:request];
     dispatch_async(self.stateQueue, ^{
@@ -364,11 +369,18 @@
                          runnerSlot:(NSUInteger)runnerSlot
                    runnerGeneration:(uint64_t)runnerGeneration {
     if (directory == nil || bundleIdentifier.length == 0 || transportID.length == 0) return;
-    NSArray<NSURL*>* files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:directory
-        includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
+    NSDirectoryEnumerator<NSURL*>* files = [NSFileManager.defaultManager enumeratorAtURL:directory
+        includingPropertiesForKeys:nil
+        options:(NSDirectoryEnumerationSkipsHiddenFiles | NSDirectoryEnumerationSkipsSubdirectoryDescendants)
+        errorHandler:nil];
+    NSUInteger scanned = 0;
+    NSUInteger processed = 0;
     for (NSURL* url in files) {
+        if (++scanned > 256 || processed >= 64) break;
         if (![url.lastPathComponent hasPrefix:@"permission."] ||
-            ![url.pathExtension isEqualToString:@"request"]) continue;
+            ![url.pathExtension isEqualToString:@"request"] ||
+            !MOSAICControlFileNameIsSafe(url.lastPathComponent)) continue;
+        ++processed;
         NSDictionary* request = [self parseRequestAtURL:url];
         if (request == nil) continue;
         if ([NSFileManager.defaultManager fileExistsAtPath:
