@@ -19,6 +19,8 @@ class Darwin32SyscallDispatcher;
 class AOT32MemoryArena;
 
 struct DynarmicA32RunConfig {
+    // Watchdog budget for guest work executed without reaching a syscall or
+    // platform boundary. It is renewed after observable forward progress.
     uint64_t tickBudget = 50'000'000;
     AOT32ExternalRuntime* externalRuntime = nullptr;
 };

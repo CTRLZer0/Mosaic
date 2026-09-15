@@ -41,11 +41,13 @@ public:
 
     mosaic::core::Status invoke(uint32_t address, Arm32State& state) override {
         invoked = address;
+        ++invocationCount;
         state.r[0] = 7U;
         return mosaic::core::Status::ok();
     }
 
     uint32_t invoked = 0;
+    uint32_t invocationCount = 0;
 };
 
 bool runExitSmoke() {
@@ -92,11 +94,60 @@ bool runConsecutiveTokenBoundary() {
            require(result.exited && result.exitCode == 7, "token guest must resume at LR and exit");
 }
 
+bool runBoundaryWatchdogRefresh() {
+    GuestAddressSpace sparse;
+    const auto rwx = MemoryAccess::Read | MemoryAccess::Write | MemoryAccess::Execute;
+    if (!requireStatus(sparse.map(0x3000U, GuestAddressSpace::kPageSize, rwx), "map watchdog code")) return false;
+    // ldr r4,[pc,#24] ; mov r5,#0 ; loop: blx r4 ; add r5,#1 ; cmp r5,#50 ;
+    // blt loop ; mov r12,#1 ; svc #0x80 ; .word firstToken
+    constexpr std::array<uint32_t, 9> words = {
+        0xE59F4018U, 0xE3A05000U, 0xE12FFF34U, 0xE2855001U, 0xE3550032U,
+        0xBAFFFFFBU, 0xE3A0C001U, 0xEF000080U, ConsecutiveTokenRuntime::kFirst,
+    };
+    const auto bytes = std::as_bytes(std::span(words));
+    if (!requireStatus(sparse.write(0x3000U, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())), "write watchdog code")) return false;
+    if (!requireStatus(sparse.protect(0x3000U, GuestAddressSpace::kPageSize, MemoryAccess::Read | MemoryAccess::Execute), "protect watchdog code")) return false;
+    AOT32MemoryArena arena;
+    if (!requireStatus(arena.populate(sparse), "populate watchdog arena")) return false;
+    mosaic::vfs::VirtualFileSystem vfs;
+    Darwin32SyscallDispatcher syscalls(arena, vfs);
+    ConsecutiveTokenRuntime runtime;
+    Arm32State state; state.pc = 0x3000U;
+    DynarmicA32RunConfig config; config.tickBudget = 16U; config.externalRuntime = &runtime;
+    DynarmicA32RunResult result;
+    if (!requireStatus(DynarmicA32Backend::run(state, arena, syscalls, config, result), "run watchdog refresh guest")) return false;
+    return require(runtime.invocationCount == 50U, "watchdog guest must cross all platform boundaries") &&
+           require(result.exited && result.exitCode == 7, "watchdog guest must exit normally") &&
+           require(result.ticksExecuted > config.tickBudget, "cumulative ticks must exceed one watchdog slice");
+}
+
+bool runNoBoundaryWatchdog() {
+    GuestAddressSpace sparse;
+    const auto rwx = MemoryAccess::Read | MemoryAccess::Write | MemoryAccess::Execute;
+    if (!requireStatus(sparse.map(0x4000U, GuestAddressSpace::kPageSize, rwx), "map spin code")) return false;
+    constexpr std::array<uint32_t, 1> words = {0xEAFFFFFEU}; // b .
+    const auto bytes = std::as_bytes(std::span(words));
+    if (!requireStatus(sparse.write(0x4000U, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())), "write spin code")) return false;
+    if (!requireStatus(sparse.protect(0x4000U, GuestAddressSpace::kPageSize, MemoryAccess::Read | MemoryAccess::Execute), "protect spin code")) return false;
+    AOT32MemoryArena arena;
+    if (!requireStatus(arena.populate(sparse), "populate spin arena")) return false;
+    mosaic::vfs::VirtualFileSystem vfs;
+    Darwin32SyscallDispatcher syscalls(arena, vfs);
+    Arm32State state; state.pc = 0x4000U;
+    DynarmicA32RunConfig config; config.tickBudget = 32U;
+    DynarmicA32RunResult result;
+    const auto status = DynarmicA32Backend::run(state, arena, syscalls, config, result);
+    return require(!status && status.code == mosaic::core::StatusCode::ResourceExhausted,
+                   "boundary-free loop must trip watchdog");
+}
+
 }  // namespace
 
 int main() {
     if (!require(DynarmicA32Backend::available(), "Dynarmic A32 backend unavailable")) return 1;
     if (!runExitSmoke()) return 1;
     if (!runConsecutiveTokenBoundary()) return 1;
+    if (!runBoundaryWatchdogRefresh()) return 1;
+    if (!runNoBoundaryWatchdog()) return 1;
     return 0;
 }

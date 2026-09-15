@@ -128,8 +128,10 @@ public:
 
     void attach(Dynarmic::A32::Jit& cpu) { cpu_ = &cpu; }
     void clearBoundary() { boundary_ = {}; }
+    void resetSliceBudget() { sliceTicks_ = 0; }
     const Boundary& boundary() const { return boundary_; }
-    uint64_t ticks() const { return ticks_; }
+    uint64_t ticks() const { return totalTicks_; }
+    uint64_t sliceTicks() const { return sliceTicks_; }
 
     bool IsReadOnlyMemory(uint32_t) override { return false; }
 
@@ -200,15 +202,17 @@ public:
     }
 
     void AddTicks(uint64_t ticks) override {
-        const uint64_t room = std::numeric_limits<uint64_t>::max() - ticks_;
-        ticks_ += std::min(ticks, room);
-        if (ticks_ >= tickBudget_ && cpu_ != nullptr) {
+        const uint64_t totalRoom = std::numeric_limits<uint64_t>::max() - totalTicks_;
+        totalTicks_ += std::min(ticks, totalRoom);
+        const uint64_t sliceRoom = std::numeric_limits<uint64_t>::max() - sliceTicks_;
+        sliceTicks_ += std::min(ticks, sliceRoom);
+        if (sliceTicks_ >= tickBudget_ && cpu_ != nullptr) {
             cpu_->HaltExecution(Dynarmic::HaltReason::UserDefined3);
         }
     }
 
     uint64_t GetTicksRemaining() override {
-        return ticks_ >= tickBudget_ ? 0 : tickBudget_ - ticks_;
+        return sliceTicks_ >= tickBudget_ ? 0 : tickBudget_ - sliceTicks_;
     }
 
 private:
@@ -270,7 +274,8 @@ private:
     AOT32ExternalRuntime* external_ = nullptr;
     Dynarmic::A32::Jit* cpu_ = nullptr;
     uint64_t tickBudget_ = 0;
-    uint64_t ticks_ = 0;
+    uint64_t totalTicks_ = 0;
+    uint64_t sliceTicks_ = 0;
     Boundary boundary_;
 };
 
@@ -373,13 +378,6 @@ core::Status DynarmicA32Backend::run(Arm32State& state,
                                        result.diagnostic);
         }
 
-        if (Dynarmic::Has(halt, Dynarmic::HaltReason::UserDefined3) ||
-            callbacks.ticks() >= config.tickBudget) {
-            result.diagnostic = "ARM32 guest exhausted the Dynarmic execution budget";
-            return core::Status::error(core::StatusCode::ResourceExhausted,
-                                       result.diagnostic);
-        }
-
         if (boundary.kind == Boundary::Kind::SVC) {
             if (boundary.immediate == kSyntheticPlatformSVC &&
                 config.externalRuntime != nullptr) {
@@ -422,8 +420,19 @@ core::Status DynarmicA32Backend::run(Arm32State& state,
                     return core::Status::ok();
                 }
             }
+            // A successfully handled syscall/platform import is observable
+            // forward progress. Renew the watchdog slice while preserving the
+            // cumulative tick count for diagnostics and profiling.
+            callbacks.resetSliceBudget();
             loadState(state, cpu);
             continue;
+        }
+
+        if (Dynarmic::Has(halt, Dynarmic::HaltReason::UserDefined3) ||
+            callbacks.sliceTicks() >= config.tickBudget) {
+            result.diagnostic = "ARM32 guest exhausted the Dynarmic no-boundary watchdog budget";
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       result.diagnostic);
         }
 
         if (!halt) {

@@ -24,6 +24,7 @@ struct Legacy32ApplicationRunConfig {
     std::string cAbiCatalogPath;
     std::vector<std::string> arguments;
     std::vector<std::string> environment;
+    // Maximum Dynarmic work allowed between observable runtime boundaries.
     uint64_t tickBudget = 1'000'000'000;
 };
 
