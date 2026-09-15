@@ -45,6 +45,7 @@ public:
     virtual void restore(void*) {}
     virtual void setZoomed(void*, bool) {}
     virtual void setFullScreen(void*, bool) {}
+    virtual void pumpEvents() {}
     virtual void runEventLoop() {}
     virtual void setHostScene(void* scene) = 0;
     virtual PlatformWindowBackend backend() const = 0;

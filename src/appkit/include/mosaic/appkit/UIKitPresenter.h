@@ -44,6 +44,9 @@ void MosaicUIKitPresenterSetLabelAlignment(MosaicUIKitHandle label, uint64_t ali
 void MosaicUIKitPresenterSetTitle(MosaicUIKitHandle window, const char* utf8Title);
 void MosaicUIKitPresenterPresent(MosaicUIKitHandle window);
 void MosaicUIKitPresenterHide(MosaicUIKitHandle window);
+/// Processes currently pending host UI events without blocking. Guest runtimes
+/// call this only at cooperative runtime boundaries so host UI stays responsive.
+void MosaicUIKitPresenterPumpEvents(void);
 void MosaicUIKitPresenterRunEventLoop(void);
 
 MosaicUIKitObjectKind MosaicUIKitPresenterObjectKind(MosaicUIKitHandle object);

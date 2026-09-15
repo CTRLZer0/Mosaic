@@ -191,6 +191,26 @@ public:
         if (current != fullScreen) [nativeWindow toggleFullScreen:nil];
     }
 
+    void pumpEvents() override {
+        if (!applicationReady_) return;
+        NSApplication* app = NSApplication.sharedApplication;
+        @autoreleasepool {
+            // Drain only events already queued. Never block guest execution at
+            // a cooperative runtime boundary. A hard cap prevents a hostile or
+            // noisy host event source from starving the guest indefinitely.
+            constexpr size_t kMaximumEventsPerPump = 64U;
+            for (size_t index = 0; index < kMaximumEventsPerPump; ++index) {
+                NSEvent* event = [app nextEventMatchingMask:NSEventMaskAny
+                                                  untilDate:[NSDate distantPast]
+                                                     inMode:NSDefaultRunLoopMode
+                                                    dequeue:YES];
+                if (event == nil) break;
+                [app sendEvent:event];
+            }
+            [app updateWindows];
+        }
+    }
+
     void runEventLoop() override {
         NSApplication* app = NSApplication.sharedApplication;
         while (hasVisibleWindow()) {

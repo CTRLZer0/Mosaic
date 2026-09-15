@@ -5,12 +5,19 @@
 #include "PlatformWindowPresenter.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 
 namespace mosaic::appkit::detail {
 namespace {
+
+bool presenterTraceEnabled() {
+    const char* value = std::getenv("MOSAIC_UIKIT_TRACE");
+    return value != nullptr && value[0] != '\0' && value[0] != '0';
+}
 
 struct UIKitObjectState {
     MosaicUIKitObjectKind kind = MOSAIC_UIKIT_OBJECT_INVALID;
@@ -37,7 +44,11 @@ public:
     MosaicUIKitHandle createWindow(const MosaicUIKitRect& rect) {
         std::scoped_lock lock(mutex_);
         void* host = platformWindowPresenter().createWindow(toPlatformRect(rect));
-        return insert(MOSAIC_UIKIT_OBJECT_WINDOW, rect, host);
+        const MosaicUIKitHandle handle = insert(MOSAIC_UIKIT_OBJECT_WINDOW, rect, host);
+        if (presenterTraceEnabled())
+            std::fprintf(stderr, "[uikit-presenter] create-window handle=%llu host=%p %.0fx%.0f\n",
+                         static_cast<unsigned long long>(handle), host, rect.width, rect.height);
+        return handle;
     }
 
     MosaicUIKitHandle createView(const MosaicUIKitRect& rect) {
@@ -122,10 +133,19 @@ public:
     void present(MosaicUIKitHandle window) {
         std::scoped_lock lock(mutex_);
         auto* state = find(window);
-        if (state == nullptr || state->kind != MOSAIC_UIKIT_OBJECT_WINDOW) return;
+        if (state == nullptr || state->kind != MOSAIC_UIKIT_OBJECT_WINDOW) {
+            if (presenterTraceEnabled())
+                std::fprintf(stderr, "[uikit-presenter] present-rejected handle=%llu\n",
+                             static_cast<unsigned long long>(window));
+            return;
+        }
         platformWindowPresenter().present(state->hostObject);
         if (!state->visible) ++presentedWindowCount_;
         state->visible = true;
+        if (presenterTraceEnabled())
+            std::fprintf(stderr, "[uikit-presenter] present handle=%llu host=%p count=%zu\n",
+                         static_cast<unsigned long long>(window), state->hostObject,
+                         presentedWindowCount_);
     }
 
     void hide(MosaicUIKitHandle window) {
@@ -269,6 +289,10 @@ void MosaicUIKitPresenterPresent(MosaicUIKitHandle window) {
 
 void MosaicUIKitPresenterHide(MosaicUIKitHandle window) {
     mosaic::appkit::detail::UIKitPresenter::shared().hide(window);
+}
+
+void MosaicUIKitPresenterPumpEvents(void) {
+    mosaic::appkit::detail::platformWindowPresenter().pumpEvents();
 }
 
 void MosaicUIKitPresenterRunEventLoop(void) {

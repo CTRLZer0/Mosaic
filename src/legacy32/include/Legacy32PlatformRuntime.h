@@ -118,6 +118,7 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     std::unordered_map<uintptr_t, uint32_t> opaquePointersByHost_;
     std::optional<AOT32GuestTransfer> pendingGuestTransfer_;
     std::optional<int32_t> pendingProcessExit_;
+    uint64_t nextHostUIPumpMicros_ = 0U;
     uint32_t guestUncaughtExceptionHandler_ = 0;
     std::unordered_set<uint32_t> sjljFrames_;
     std::unordered_set<uint32_t> platformDataPages_;

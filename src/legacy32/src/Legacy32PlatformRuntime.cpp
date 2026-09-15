@@ -10,6 +10,7 @@
 #include <ObjCTypeEncoding.h>
 
 #include <mosaic/core/Log.h>
+#include <mosaic/appkit/UIKitPresenter.h>
 
 #include <algorithm>
 #include <array>
@@ -853,6 +854,15 @@ core::Status Legacy32PlatformRuntime::invoke(uint32_t guestAddress, Arm32State& 
         status = invokeLibSystem(symbol, state);
     }
     if (status) {
+        // Keep host presentation responsive while long-running guests remain inside
+        // the cooperative runtime. Pumping is bounded and rate-limited so UI work
+        // cannot starve the emulated CPU or turn every import into an AppKit call.
+        const uint64_t now = monotonicMicros();
+        if (now >= nextHostUIPumpMicros_) {
+            MosaicUIKitPresenterPumpEvents();
+            nextHostUIPumpMicros_ = now + 8000U;
+        }
+
         // Host asynchronous services never execute ARM32 directly. Opportunistically
         // deliver completed work only at an already-safe guest/runtime boundary.
         if (!pendingGuestTransfer_.has_value()) {
