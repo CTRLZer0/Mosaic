@@ -137,6 +137,19 @@ int main() {
         archive::AppleArchiveUnpacker::extractXarMember(nested, "x", root / "nested.out", options);
     assert(!status && status.code == archive::ErrorCode::LimitExceeded);
 
+    // A full-size parent path followed by another component must not underflow
+    // the path-budget subtraction and silently exceed the 64 KiB safety cap.
+    const std::string hugeName(64U * 1024U, 'a');
+    const std::string longPathXml =
+        "<xar><toc><file><name>" + hugeName +
+        "</name><type>directory</type><file><name>Content</name><type>file</type><data>"
+        "<offset>0</offset><length>5</length><size>5</size></data></file></file></toc></xar>";
+    const auto longPath = root / "long-path.xar";
+    write(longPath, xar(longPathXml, "hello"));
+    status = archive::AppleArchiveUnpacker::extractXarMember(
+        longPath, "Content", root / "long-path.out");
+    assert(!status && status.code == archive::ErrorCode::LimitExceeded);
+
     std::filesystem::remove_all(root, ec);
     std::cout << "XAR security contracts passed\n";
 }

@@ -332,7 +332,9 @@ struct PendingEntry {
             if (entry.name.empty())
                 continue;
             const std::size_t separator = fullPath.empty() ? 0U : 1U;
-            if (entry.name.size() > kMaxXarPathBytes - fullPath.size() - separator)
+            if (fullPath.size() > kMaxXarPathBytes ||
+                separator > kMaxXarPathBytes - fullPath.size() ||
+                entry.name.size() > kMaxXarPathBytes - fullPath.size() - separator)
                 return fail(ErrorCode::LimitExceeded, "XAR member path exceeds safety limit");
             if (separator != 0U)
                 fullPath.push_back('/');

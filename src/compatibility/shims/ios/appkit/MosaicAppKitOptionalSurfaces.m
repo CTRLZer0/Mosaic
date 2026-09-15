@@ -236,6 +236,7 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
     CGFloat _green;
     CGFloat _blue;
     CGFloat _alpha;
+    CGColorRef _mosaicCGColor;
 }
 + (instancetype)colorWithCalibratedRed:(CGFloat)red
                                   green:(CGFloat)green
@@ -326,8 +327,13 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
         _green = fmax(0.0, fmin(1.0, green));
         _blue = fmax(0.0, fmin(1.0, blue));
         _alpha = fmax(0.0, fmin(1.0, alpha));
+        _mosaicCGColor = CGColorCreateGenericRGB(_red, _green, _blue, _alpha);
     }
     return self;
+}
+
+- (void)dealloc {
+    if (_mosaicCGColor != NULL) CGColorRelease(_mosaicCGColor);
 }
 
 + (instancetype)colorWithCalibratedRed:(CGFloat)red
@@ -422,9 +428,7 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
     if (white != NULL) *white = (_red + _green + _blue) / 3.0;
     if (alpha != NULL) *alpha = _alpha;
 }
-- (CGColorRef)CGColor {
-    return CGColorCreateGenericRGB(_red, _green, _blue, _alpha);
-}
+- (CGColorRef)CGColor { return _mosaicCGColor; }
 - (instancetype)colorUsingType:(NSInteger)type {
     (void)type;
     return self;
@@ -479,8 +483,9 @@ MOSAIC_APPKIT_STUB(NSColorSampler)
     static NSColorSpace* value;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        value = [[self alloc] initWithCGColorSpace:CGColorSpaceCreateDeviceRGB()
-                                     componentCount:3];
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        value = [[self alloc] initWithCGColorSpace:space componentCount:3];
+        if (space != NULL) CGColorSpaceRelease(space);
     });
     return value;
 }
@@ -489,8 +494,9 @@ MOSAIC_APPKIT_STUB(NSColorSampler)
     static NSColorSpace* value;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        value = [[self alloc] initWithCGColorSpace:CGColorSpaceCreateDeviceRGB()
-                                     componentCount:3];
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        value = [[self alloc] initWithCGColorSpace:space componentCount:3];
+        if (space != NULL) CGColorSpaceRelease(space);
     });
     return value;
 }
@@ -499,8 +505,9 @@ MOSAIC_APPKIT_STUB(NSColorSampler)
     static NSColorSpace* value;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        value = [[self alloc] initWithCGColorSpace:CGColorSpaceCreateDeviceGray()
-                                     componentCount:1];
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceGray();
+        value = [[self alloc] initWithCGColorSpace:space componentCount:1];
+        if (space != NULL) CGColorSpaceRelease(space);
     });
     return value;
 }

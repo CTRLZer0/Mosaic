@@ -592,9 +592,18 @@ static char* MosaicReplaceAllOwned(char* source, const char* needle, const char*
     if (count == 0) return source;
 
     const size_t sourceLength = strlen(source);
-    const size_t resultLength =
-        sourceLength + count * replacementLength - count * needleLength;
-    char* result = (char*)malloc(resultLength + 1);
+    size_t resultLength = sourceLength;
+    if (replacementLength >= needleLength) {
+        const size_t growth = replacementLength - needleLength;
+        if (growth != 0 && count > (SIZE_MAX - sourceLength - 1U) / growth) return source;
+        resultLength += count * growth;
+    } else {
+        const size_t shrink = needleLength - replacementLength;
+        if (shrink != 0 && count > sourceLength / shrink) return source;
+        resultLength -= count * shrink;
+    }
+    if (resultLength == SIZE_MAX) return source;
+    char* result = (char*)malloc(resultLength + 1U);
     if (result == NULL) return source;
 
     const char* input = source;
