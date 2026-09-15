@@ -94,23 +94,34 @@ static inline const char* mosaicSandboxFastPathDarwinAlias(const char* path) {
     if (path == NULL) return NULL;
     static const char* const aliases[] = {"/private/var", "/private/tmp", "/private/etc"};
     for (size_t index = 0; index < sizeof(aliases) / sizeof(aliases[0]); ++index) {
-        const size_t length = strlen(aliases[index]);
-        if (strncmp(path, aliases[index], length) == 0 &&
-            (path[length] == '\0' || path[length] == '/')) return path + 8;
+        const char* alias = aliases[index];
+        const size_t length = strlen(alias);
+        if (strcmp(path, alias) == 0) return path + 8;
+        char prefix[32];
+        if (length + 2 > sizeof(prefix)) continue;
+        memcpy(prefix, alias, length);
+        prefix[length] = '/';
+        prefix[length + 1] = '\0';
+        if (strncmp(path, prefix, length + 1) == 0) return path + 8;
     }
     return path;
 }
 
 static inline int mosaicSandboxFastPathWithin(const char* path, const char* root) {
     if (path == NULL || root == NULL || path[0] == '\0' || root[0] == '\0') return 0;
-    // Alias only Darwin's known /private namespaces. Arbitrary /private/X and
-    // /X are not assumed to identify the same security object.
     path = mosaicSandboxFastPathDarwinAlias(path);
     root = mosaicSandboxFastPathDarwinAlias(root);
-    const size_t rootLength = strlen(root);
-    if (strncmp(path, root, rootLength) != 0) return 0;
-    if (rootLength == 1 && root[0] == '/') return 1;
-    return path[rootLength] == '\0' || path[rootLength] == '/';
+    if (strcmp(path, root) == 0) return 1;
+
+    size_t rootLength = strlen(root);
+    while (rootLength > 1 && root[rootLength - 1] == '/') --rootLength;
+    if (rootLength == 1 && root[0] == '/') return strncmp(path, "/", 1) == 0;
+    if (rootLength + 2 > PATH_MAX) return 0;
+    char prefix[PATH_MAX];
+    memcpy(prefix, root, rootLength);
+    prefix[rootLength] = '/';
+    prefix[rootLength + 1] = '\0';
+    return strncmp(path, prefix, rootLength + 1) == 0;
 }
 
 typedef char* (*MosaicSandboxNativeRealpathFn)(const char*, char*);

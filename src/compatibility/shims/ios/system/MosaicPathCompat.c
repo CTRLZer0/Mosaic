@@ -33,6 +33,14 @@
 #include "MosaicSandboxFastPath.h"
 #include "MosaicSandboxPermissionGate.h"
 
+#ifdef MOSAIC_PATH_COMPAT_TESTING
+extern void mosaicPathCompatTestAfterAuthorization(const char* path);
+#define MOSAIC_PATH_COMPAT_AFTER_AUTHORIZATION(path) \
+    mosaicPathCompatTestAfterAuthorization(path)
+#else
+#define MOSAIC_PATH_COMPAT_AFTER_AUTHORIZATION(path) ((void)(path))
+#endif
+
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
@@ -394,6 +402,208 @@ static const char* mosaicOpenAtPolicyPath(int directoryFD, const char* path,
     return storage;
 }
 
+static int mosaicOpenIdentityMatches(const struct stat* expected, const struct stat* actual) {
+    return expected != NULL && actual != NULL &&
+           expected->st_dev == actual->st_dev && expected->st_ino == actual->st_ino;
+}
+
+static int mosaicSplitAbsolutePath(const char* path,
+                                   char* parent, size_t parentCapacity,
+                                   char* leaf, size_t leafCapacity) {
+    if (path == NULL || path[0] != '/' || parent == NULL || leaf == NULL) {
+        errno = EINVAL;
+        return 0;
+    }
+    const size_t length = strnlen(path, PATH_MAX);
+    if (length == 0 || length >= PATH_MAX) { errno = ENAMETOOLONG; return 0; }
+    char copy[PATH_MAX];
+    memcpy(copy, path, length + 1);
+    while (length > 1 && copy[strlen(copy) - 1] == '/') copy[strlen(copy) - 1] = '\0';
+    char* slash = strrchr(copy, '/');
+    if (slash == NULL || slash[1] == '\0') { errno = EINVAL; return 0; }
+    const char* leafValue = slash + 1;
+    if (strcmp(leafValue, ".") == 0 || strcmp(leafValue, "..") == 0) {
+        errno = EINVAL;
+        return 0;
+    }
+    const size_t leafLength = strlen(leafValue);
+    if (leafLength + 1 > leafCapacity) { errno = ENAMETOOLONG; return 0; }
+    memcpy(leaf, leafValue, leafLength + 1);
+    if (slash == copy) slash[1] = '\0'; else *slash = '\0';
+    const size_t parentLength = strlen(copy);
+    if (parentLength + 1 > parentCapacity) { errno = ENAMETOOLONG; return 0; }
+    memcpy(parent, copy, parentLength + 1);
+    return 1;
+}
+
+static int mosaicOpenCanonicalDirectory(const char* canonicalPath) {
+    MosaicOpenFn nativeOpen = mosaic_native_open();
+    MosaicOpenAtFn nativeOpenAt = mosaic_native_openat();
+    if (nativeOpen == NULL || nativeOpenAt == NULL || canonicalPath == NULL || canonicalPath[0] != '/') {
+        errno = ENOSYS;
+        return -1;
+    }
+    int directoryFD = nativeOpen("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directoryFD < 0) return -1;
+    if (strcmp(canonicalPath, "/") == 0) return directoryFD;
+
+    char path[PATH_MAX];
+    const size_t length = strnlen(canonicalPath, sizeof(path));
+    if (length == 0 || length >= sizeof(path)) {
+        close(directoryFD);
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    memcpy(path, canonicalPath, length + 1);
+    char* save = NULL;
+    for (char* component = strtok_r(path + 1, "/", &save);
+         component != NULL;
+         component = strtok_r(NULL, "/", &save)) {
+        if (component[0] == '\0' || strcmp(component, ".") == 0 || strcmp(component, "..") == 0) {
+            close(directoryFD);
+            errno = EINVAL;
+            return -1;
+        }
+        int nextFD = nativeOpenAt(directoryFD, component,
+                                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        const int savedErrno = errno;
+        close(directoryFD);
+        if (nextFD < 0) { errno = savedErrno; return -1; }
+        struct stat status;
+        if (fstat(nextFD, &status) != 0) {
+            const int failure = errno;
+            close(nextFD);
+            errno = failure;
+            return -1;
+        }
+        if (!S_ISDIR(status.st_mode)) {
+            close(nextFD);
+            errno = ENOTDIR;
+            return -1;
+        }
+        directoryFD = nextFD;
+    }
+    return directoryFD;
+}
+
+static int mosaicSecureAuthorizedOpen(const char* policyPath,
+                                      int flags, mode_t mode, int hasMode) {
+    MosaicOpenAtFn nativeOpenAt = mosaic_native_openat();
+    MosaicFstatatFn nativeFstatAt = mosaic_native_fstatat();
+    MosaicSandboxNativeRealpathFn nativeRealpath = mosaicSandboxFastPathNativeRealpath();
+    if (nativeOpenAt == NULL || nativeFstatAt == NULL || nativeRealpath == NULL ||
+        policyPath == NULL || policyPath[0] != '/') {
+        errno = EPERM;
+        return -1;
+    }
+
+    const int creates = (flags & O_CREAT) != 0;
+    const int writes = (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND)) != 0;
+    char canonicalTarget[PATH_MAX];
+    char canonicalParent[PATH_MAX];
+    char leaf[PATH_MAX];
+    struct stat expected;
+    int targetExists = 0;
+
+    struct stat unresolvedLeaf;
+    if ((flags & O_NOFOLLOW) != 0 &&
+        nativeFstatAt(AT_FDCWD, policyPath, &unresolvedLeaf, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISLNK(unresolvedLeaf.st_mode)) {
+        errno = ELOOP;
+        return -1;
+    }
+
+    if (nativeRealpath(policyPath, canonicalTarget) != NULL) {
+        targetExists = 1;
+        if (!mosaicSplitAbsolutePath(canonicalTarget, canonicalParent, sizeof(canonicalParent),
+                                     leaf, sizeof(leaf))) return -1;
+    } else {
+        const int resolveError = errno;
+        if (!creates) { errno = resolveError; return -1; }
+        char rawParent[PATH_MAX];
+        if (!mosaicSplitAbsolutePath(policyPath, rawParent, sizeof(rawParent),
+                                     leaf, sizeof(leaf))) return -1;
+        if (nativeRealpath(rawParent, canonicalParent) == NULL) return -1;
+        const int count = snprintf(canonicalTarget, sizeof(canonicalTarget), "%s%s%s",
+                                   canonicalParent,
+                                   strcmp(canonicalParent, "/") == 0 ? "" : "/",
+                                   leaf);
+        if (count <= 0 || (size_t)count >= sizeof(canonicalTarget)) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+    }
+
+    int parentFD = mosaicOpenCanonicalDirectory(canonicalParent);
+    if (parentFD < 0) return -1;
+
+    if (targetExists) {
+        if (nativeFstatAt(parentFD, leaf, &expected, AT_SYMLINK_NOFOLLOW) != 0) {
+            const int savedErrno = errno;
+            close(parentFD);
+            errno = savedErrno;
+            return -1;
+        }
+        if (S_ISLNK(expected.st_mode)) {
+            close(parentFD);
+            errno = ESTALE;
+            return -1;
+        }
+    }
+
+    if (creates && !mosaicSandboxAuthorizeFilesystem("create", canonicalTarget)) {
+        close(parentFD);
+        return -1;
+    }
+    if (!mosaicSandboxAuthorizeFilesystem(writes ? "write" : "read", canonicalTarget)) {
+        close(parentFD);
+        return -1;
+    }
+    MOSAIC_PATH_COMPAT_AFTER_AUTHORIZATION(policyPath);
+
+    if (targetExists && creates && (flags & O_EXCL) != 0) {
+        close(parentFD);
+        errno = EEXIST;
+        return -1;
+    }
+
+    int secureFlags = flags | O_NOFOLLOW;
+    secureFlags &= ~O_TRUNC;
+    if (targetExists) secureFlags &= ~(O_CREAT | O_EXCL);
+    else secureFlags |= O_CREAT | O_EXCL;
+
+    int fd = hasMode
+        ? nativeOpenAt(parentFD, leaf, secureFlags, mode)
+        : nativeOpenAt(parentFD, leaf, secureFlags);
+    int savedErrno = fd < 0 ? errno : 0;
+    if (fd < 0 && !targetExists && savedErrno == EEXIST && (flags & O_EXCL) == 0) {
+        close(parentFD);
+        return mosaicSecureAuthorizedOpen(policyPath, flags & ~O_CREAT, mode, 0);
+    }
+    close(parentFD);
+    if (fd < 0) { errno = savedErrno; return -1; }
+
+    struct stat opened;
+    if (fstat(fd, &opened) != 0) {
+        savedErrno = errno;
+        close(fd);
+        errno = savedErrno;
+        return -1;
+    }
+    if (targetExists && !mosaicOpenIdentityMatches(&expected, &opened)) {
+        close(fd);
+        errno = ESTALE;
+        return -1;
+    }
+    if ((flags & O_TRUNC) != 0 && ftruncate(fd, 0) != 0) {
+        savedErrno = errno;
+        close(fd);
+        errno = savedErrno;
+        return -1;
+    }
+    return fd;
+}
+
 __attribute__((used, visibility("default")))
 int open(const char* path, int flags, ...) {
     MosaicOpenFn native = mosaic_native_open();
@@ -401,18 +611,24 @@ int open(const char* path, int flags, ...) {
     char translated[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, translated, sizeof(translated));
     if (actual == NULL) return -1;
-    const int creates = (flags & O_CREAT) != 0;
-    const int writes = (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND)) != 0;
-    if (creates && !mosaicSandboxAuthorizeFilesystem("create", actual)) return -1;
-    if (!mosaicSandboxAuthorizeFilesystem(writes ? "write" : "read", actual)) return -1;
-    if ((flags & O_CREAT) != 0) {
+
+    mode_t mode = 0;
+    const int hasMode = (flags & O_CREAT) != 0;
+    if (hasMode) {
         va_list args;
         va_start(args, flags);
-        const mode_t mode = (mode_t)va_arg(args, int);
+        mode = (mode_t)va_arg(args, int);
         va_end(args);
-        return native(actual, flags, mode);
     }
-    return native(actual, flags);
+    if (mosaicSandboxFastPathDisabled())
+        return hasMode ? native(actual, flags, mode) : native(actual, flags);
+
+    char policyStorage[PATH_MAX];
+    const char* policyPath = path != NULL && path[0] == '/'
+        ? actual
+        : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
+    if (policyPath == NULL) { errno = EPERM; return -1; }
+    return mosaicSecureAuthorizedOpen(policyPath, flags, mode, hasMode);
 }
 
 __attribute__((used, visibility("default")))
@@ -423,24 +639,55 @@ int openat(int directoryFD, const char* path, int flags, ...) {
     const char* actual = path != NULL && path[0] == '/'
         ? mosaicTranslatePath(path, translated, sizeof(translated)) : path;
     if (actual == NULL) return -1;
+
+    mode_t mode = 0;
+    const int hasMode = (flags & O_CREAT) != 0;
+    if (hasMode) {
+        va_list args;
+        va_start(args, flags);
+        mode = (mode_t)va_arg(args, int);
+        va_end(args);
+    }
+    if (mosaicSandboxFastPathDisabled())
+        return hasMode ? native(directoryFD, actual, flags, mode) : native(directoryFD, actual, flags);
+
     char policyStorage[PATH_MAX];
     const char* policyPath = mosaicOpenAtPolicyPath(directoryFD, path,
         policyStorage, sizeof(policyStorage));
-    const int creates = (flags & O_CREAT) != 0;
-    const int writes = (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND)) != 0;
-    if (!mosaicSandboxFastPathDisabled() && policyPath == NULL) { errno = EPERM; return -1; }
-    if (policyPath != NULL && creates &&
-        !mosaicSandboxAuthorizeFilesystem("create", policyPath)) return -1;
-    if (policyPath != NULL &&
-        !mosaicSandboxAuthorizeFilesystem(writes ? "write" : "read", policyPath)) return -1;
-    if ((flags & O_CREAT) != 0) {
-        va_list args;
-        va_start(args, flags);
-        const mode_t mode = (mode_t)va_arg(args, int);
-        va_end(args);
-        return native(directoryFD, actual, flags, mode);
+    if (policyPath == NULL) { errno = EPERM; return -1; }
+    return mosaicSecureAuthorizedOpen(policyPath, flags, mode, hasMode);
+}
+
+static int mosaicFopenFlags(const char* mode, int* flagsOut) {
+    if (mode == NULL || mode[0] == '\0' || flagsOut == NULL) { errno = EINVAL; return 0; }
+    int flags = 0;
+    switch (mode[0]) {
+        case 'r': flags = O_RDONLY; break;
+        case 'w': flags = O_WRONLY | O_CREAT | O_TRUNC; break;
+        case 'a': flags = O_WRONLY | O_CREAT | O_APPEND; break;
+        default: errno = EINVAL; return 0;
     }
-    return native(directoryFD, actual, flags);
+    int plus = 0;
+    for (const char* cursor = mode + 1; *cursor != '\0'; ++cursor) {
+        switch (*cursor) {
+            case '+': plus = 1; break;
+            case 'b': break;
+            case 'x':
+                if ((flags & O_CREAT) == 0) { errno = EINVAL; return 0; }
+                flags |= O_EXCL;
+                break;
+#ifdef O_CLOEXEC
+            case 'e': flags |= O_CLOEXEC; break;
+#endif
+            default: errno = EINVAL; return 0;
+        }
+    }
+    if (plus) {
+        flags &= ~O_ACCMODE;
+        flags |= O_RDWR;
+    }
+    *flagsOut = flags;
+    return 1;
 }
 
 __attribute__((used, visibility("default")))
@@ -450,12 +697,25 @@ FILE* fopen(const char* path, const char* mode) {
     char translated[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, translated, sizeof(translated));
     if (actual == NULL) return NULL;
-    const int creates = mode != NULL &&
-        (strchr(mode, 'w') != NULL || strchr(mode, 'a') != NULL);
-    const int writes = creates || (mode != NULL && strchr(mode, '+') != NULL);
-    if (creates && !mosaicSandboxAuthorizeFilesystem("create", actual)) return NULL;
-    if (!mosaicSandboxAuthorizeFilesystem(writes ? "write" : "read", actual)) return NULL;
-    return native(actual, mode);
+    if (mosaicSandboxFastPathDisabled()) return native(actual, mode);
+
+    int flags = 0;
+    if (!mosaicFopenFlags(mode, &flags)) return NULL;
+    char policyStorage[PATH_MAX];
+    const char* policyPath = path != NULL && path[0] == '/'
+        ? actual
+        : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
+    if (policyPath == NULL) { errno = EPERM; return NULL; }
+    int fd = mosaicSecureAuthorizedOpen(policyPath, flags, 0666, (flags & O_CREAT) != 0);
+    if (fd < 0) return NULL;
+    FILE* stream = fdopen(fd, mode);
+    if (stream == NULL) {
+        const int savedErrno = errno;
+        close(fd);
+        errno = savedErrno;
+        return NULL;
+    }
+    return stream;
 }
 
 __attribute__((used, visibility("default")))
@@ -464,8 +724,24 @@ DIR* opendir(const char* path) {
     if (native == NULL) { errno = ENOSYS; return NULL; }
     char translated[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, translated, sizeof(translated));
-    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("read", actual)) return NULL;
-    return native(actual);
+    if (actual == NULL) return NULL;
+    if (mosaicSandboxFastPathDisabled()) return native(actual);
+
+    char policyStorage[PATH_MAX];
+    const char* policyPath = path != NULL && path[0] == '/'
+        ? actual
+        : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
+    if (policyPath == NULL) { errno = EPERM; return NULL; }
+    int fd = mosaicSecureAuthorizedOpen(policyPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0);
+    if (fd < 0) return NULL;
+    DIR* directory = fdopendir(fd);
+    if (directory == NULL) {
+        const int savedErrno = errno;
+        close(fd);
+        errno = savedErrno;
+        return NULL;
+    }
+    return directory;
 }
 
 #define MOSAIC_ONE_PATH_WRAPPER(name, type, args, callargs, permissionOperation) \
@@ -774,8 +1050,23 @@ int truncate(const char* path, off_t length) {
     if (native == NULL) { errno = ENOSYS; return -1; }
     char storage[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
-    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("write", actual)) return -1;
-    return native(actual, length);
+    if (actual == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(actual, length);
+
+    char policyStorage[PATH_MAX];
+    const char* policyPath = path != NULL && path[0] == '/'
+        ? actual
+        : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
+    if (policyPath == NULL) { errno = EPERM; return -1; }
+    int fd = mosaicSecureAuthorizedOpen(policyPath, O_WRONLY, 0, 0);
+    if (fd < 0) return -1;
+    if (ftruncate(fd, length) != 0) {
+        const int savedErrno = errno;
+        close(fd);
+        errno = savedErrno;
+        return -1;
+    }
+    return close(fd);
 }
 
 __attribute__((used, visibility("default")))

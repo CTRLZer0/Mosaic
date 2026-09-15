@@ -72,6 +72,43 @@ if(APPLE)
         COMMAND mosaic_mobile_archive_extraction_security_test)
     set_tests_properties(mobile_archive_extraction_security_contracts PROPERTIES
         LABELS "security;packaging;mobile;unit;host")
+    add_executable(mosaic_path_compat_toctou_security_test
+        path_compat_toctou_security_test.c
+        "${PROJECT_SOURCE_DIR}/src/compatibility/shims/ios/system/MosaicPathCompat.c")
+    target_include_directories(mosaic_path_compat_toctou_security_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/compatibility/shims/ios/system")
+    target_compile_definitions(mosaic_path_compat_toctou_security_test PRIVATE
+        MOSAIC_PATH_COMPAT_TESTING=1)
+    add_test(NAME path_compat_toctou_read_contract
+        COMMAND mosaic_path_compat_toctou_security_test read)
+    add_test(NAME path_compat_toctou_write_contract
+        COMMAND mosaic_path_compat_toctou_security_test write)
+    add_test(NAME path_compat_toctou_openat_read_contract
+        COMMAND mosaic_path_compat_toctou_security_test openat-read)
+    add_test(NAME path_compat_toctou_openat_write_contract
+        COMMAND mosaic_path_compat_toctou_security_test openat-write)
+    add_test(NAME path_compat_toctou_openat_create_contract
+        COMMAND mosaic_path_compat_toctou_security_test openat-create)
+    add_test(NAME path_compat_toctou_fread_contract
+        COMMAND mosaic_path_compat_toctou_security_test fread)
+    add_test(NAME path_compat_toctou_fwrite_contract
+        COMMAND mosaic_path_compat_toctou_security_test fwrite)
+    add_test(NAME path_compat_toctou_truncate_contract
+        COMMAND mosaic_path_compat_toctou_security_test truncate)
+    add_test(NAME path_compat_toctou_create_contract
+        COMMAND mosaic_path_compat_toctou_security_test create)
+    set_tests_properties(
+        path_compat_toctou_read_contract
+        path_compat_toctou_write_contract
+        path_compat_toctou_openat_read_contract
+        path_compat_toctou_openat_write_contract
+        path_compat_toctou_openat_create_contract
+        path_compat_toctou_fread_contract
+        path_compat_toctou_fwrite_contract
+        path_compat_toctou_truncate_contract
+        path_compat_toctou_create_contract
+        PROPERTIES LABELS "security;sandbox;filesystem;unit;host")
+
     find_package(LibArchive QUIET)
     if(LibArchive_FOUND)
         add_executable(mosaic_archive_provider_test archive_provider_test.cpp)

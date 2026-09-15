@@ -1,0 +1,183 @@
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static char g_target[4096], g_hook_target[4096], g_backup[4096], g_victim[4096], g_safe_dir[4096];
+static int g_hooked, g_arm, g_parent_swap;
+
+const char* mosaicSandboxConfigValue(const char* key) { return getenv(key); }
+int mosaicSandboxEnvironmentFrozen(void) { return 1; }
+int mosaicSandboxFreezeEnvironment(void) { return 1; }
+int mosaicSandboxPermissionGate(const char* op, const char* resource) {
+    (void)op; (void)resource; return 1;
+}
+
+static const char* logical_alias(const char* path) {
+    if (path == NULL) return NULL;
+    if (strncmp(path, "/private/tmp", 12) == 0 &&
+        (path[12] == '\0' || path[12] == '/')) return path + 8;
+    if (strncmp(path, "/private/var", 12) == 0 &&
+        (path[12] == '\0' || path[12] == '/')) return path + 8;
+    return path;
+}
+
+void mosaicPathCompatTestAfterAuthorization(const char* path) {
+    if (!g_arm || g_hooked || path == NULL) return;
+    if (strcmp(logical_alias(path), logical_alias(g_target)) != 0) return;
+    g_hooked = 1;
+    setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
+    if (g_parent_swap) {
+        if (rename(g_safe_dir, g_backup) != 0) perror("rename parent hook");
+        if (symlink(g_victim, g_safe_dir) != 0) perror("symlink parent hook");
+    } else {
+        unlink(g_backup);
+        if (rename(g_target, g_backup) != 0) perror("rename leaf hook");
+        if (symlink(g_victim, g_target) != 0) perror("symlink leaf hook");
+    }
+    setenv("MOSAIC_SANDBOX_ENABLED", "1", 1);
+}
+
+
+static int raw_write(const char* path, const char* text) {
+    setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
+    int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    if (fd < 0) return 0;
+    size_t n = strlen(text); int ok = write(fd, text, n) == (ssize_t)n; close(fd); return ok;
+}
+static int raw_read(const char* path, char* out, size_t cap) {
+    setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
+    int fd = open(path, O_RDONLY); if (fd < 0) return 0;
+    ssize_t n = read(fd, out, cap - 1); close(fd); if (n < 0) return 0; out[n] = 0; return 1;
+}
+static int exists_raw(const char* path) {
+    setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
+    return access(path, F_OK) == 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc != 2) return 64;
+    setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
+    char root[] = "/tmp/mosaic-path-race.XXXXXX";
+    if (!mkdtemp(root)) return 2;
+    snprintf(g_safe_dir, sizeof(g_safe_dir), "%s/safe", root);
+    if (mkdir(g_safe_dir, 0700) != 0) return 3;
+
+    char victimDir[4096]; snprintf(victimDir, sizeof(victimDir), "%s/victim-dir", root);
+    if (mkdir(victimDir, 0700) != 0) return 4;
+
+    if (strstr(argv[1], "create") != NULL) {
+        g_parent_swap = 1;
+        snprintf(g_target, sizeof(g_target), "%s/new.txt", g_safe_dir);
+        snprintf(g_backup, sizeof(g_backup), "%s/safe.old", root);
+        snprintf(g_victim, sizeof(g_victim), "%s", victimDir);
+    } else {
+        snprintf(g_target, sizeof(g_target), "%s/file", g_safe_dir);
+        snprintf(g_backup, sizeof(g_backup), "%s/file.old", g_safe_dir);
+        snprintf(g_victim, sizeof(g_victim), "%s/victim", root);
+        if (!raw_write(g_target, "SAFE") || !raw_write(g_victim, "HOST-SECRET")) return 5;
+    }
+
+    if (g_parent_swap) {
+        char canonicalSafe[4096];
+        if (realpath(g_safe_dir, canonicalSafe) == NULL) return 6;
+        snprintf(g_hook_target, sizeof(g_hook_target), "%s/new.txt", canonicalSafe);
+    } else if (realpath(g_target, g_hook_target) == NULL) {
+        return 6;
+    }
+
+    setenv("MOSAIC_SANDBOX_ENABLED", "1", 1);
+    setenv("MOSAIC_SANDBOX_MODE", "strict", 1);
+    setenv("MOSAIC_SANDBOX_USER_READ_ROOTS", g_safe_dir, 1);
+    setenv("MOSAIC_SANDBOX_USER_WRITE_ROOTS", g_safe_dir, 1);
+    errno = 0;
+    if (strcmp(argv[1], "read") == 0) {
+        g_arm = 1;
+        int fd = open(g_target, O_RDONLY);
+        int e = errno;
+        char data[64] = {0};
+        if (fd >= 0) { ssize_t n = read(fd, data, sizeof(data)-1); if (n > 0) data[n]=0; close(fd); }
+        printf("read fd=%d errno=%d hooked=%d data=%s\n", fd, e, g_hooked, data);
+        return (fd < 0 && g_hooked) ? 0 : 10;
+    }
+    if (strcmp(argv[1], "openat-read") == 0) {
+        int dirfd = open(g_safe_dir, O_RDONLY | O_DIRECTORY);
+        g_arm = 1;
+        int fd = dirfd >= 0 ? openat(dirfd, "file", O_RDONLY) : -1;
+        int e = errno;
+        char data[64] = {0};
+        if (fd >= 0) { ssize_t n = read(fd, data, sizeof(data)-1); if (n > 0) data[n]=0; close(fd); }
+        if (dirfd >= 0) close(dirfd);
+        printf("openat-read fd=%d errno=%d hooked=%d data=%s\n", fd, e, g_hooked, data);
+        return (fd < 0 && g_hooked) ? 0 : 16;
+    }
+    if (strcmp(argv[1], "fread") == 0) {
+        g_arm = 1;
+        FILE* stream = fopen(g_target, "rb");
+        int e = errno;
+        char data[64] = {0};
+        if (stream != NULL) { fread(data, 1, sizeof(data)-1, stream); fclose(stream); }
+        printf("fread stream=%p errno=%d hooked=%d data=%s\n", (void*)stream, e, g_hooked, data);
+        return (stream == NULL && g_hooked) ? 0 : 13;
+    }
+    if (strcmp(argv[1], "write") == 0) {
+        g_arm = 1;
+        int fd = open(g_target, O_WRONLY | O_TRUNC);
+        int e = errno; if (fd >= 0) close(fd);
+        char victim[64] = {0}; raw_read(g_victim, victim, sizeof(victim));
+        printf("write fd=%d errno=%d hooked=%d victim=%s\n", fd, e, g_hooked, victim);
+        return (fd < 0 && g_hooked && strcmp(victim,"HOST-SECRET")==0) ? 0 : 11;
+    }
+    if (strcmp(argv[1], "openat-write") == 0) {
+        int dirfd = open(g_safe_dir, O_RDONLY | O_DIRECTORY);
+        g_arm = 1;
+        int fd = dirfd >= 0 ? openat(dirfd, "file", O_WRONLY | O_TRUNC) : -1;
+        int e = errno; if (fd >= 0) close(fd); if (dirfd >= 0) close(dirfd);
+        char victim[64] = {0}; raw_read(g_victim, victim, sizeof(victim));
+        printf("openat-write fd=%d errno=%d hooked=%d victim=%s\n", fd, e, g_hooked, victim);
+        return (fd < 0 && g_hooked && strcmp(victim,"HOST-SECRET")==0) ? 0 : 17;
+    }
+    if (strcmp(argv[1], "fwrite") == 0) {
+        g_arm = 1;
+        FILE* stream = fopen(g_target, "wb");
+        int e = errno; if (stream != NULL) fclose(stream);
+        char victim[64] = {0}; raw_read(g_victim, victim, sizeof(victim));
+        printf("fwrite stream=%p errno=%d hooked=%d victim=%s\n", (void*)stream, e, g_hooked, victim);
+        return (stream == NULL && g_hooked && strcmp(victim,"HOST-SECRET")==0) ? 0 : 14;
+    }
+    if (strcmp(argv[1], "truncate") == 0) {
+        g_arm = 1;
+        int rc = truncate(g_target, 0);
+        int e = errno;
+        char victim[64] = {0}; raw_read(g_victim, victim, sizeof(victim));
+        printf("truncate rc=%d errno=%d hooked=%d victim=%s\n", rc, e, g_hooked, victim);
+        return (rc < 0 && g_hooked && strcmp(victim,"HOST-SECRET")==0) ? 0 : 15;
+    }
+    if (strcmp(argv[1], "openat-create") == 0) {
+        int dirfd = open(g_safe_dir, O_RDONLY | O_DIRECTORY);
+        g_arm = 1;
+        int fd = dirfd >= 0 ? openat(dirfd, "new.txt", O_CREAT | O_WRONLY, 0600) : -1;
+        int e = errno; if (fd >= 0) { write(fd,"SAFE",4); close(fd); } if (dirfd >= 0) close(dirfd);
+        char escaped[4096], anchored[4096];
+        snprintf(escaped,sizeof(escaped),"%s/new.txt",victimDir);
+        snprintf(anchored,sizeof(anchored),"%s/new.txt",g_backup);
+        int escapedExists=exists_raw(escaped), anchoredExists=exists_raw(anchored);
+        printf("openat-create fd=%d errno=%d hooked=%d escaped=%d anchored=%d\n",fd,e,g_hooked,escapedExists,anchoredExists);
+        return (g_hooked && !escapedExists && (fd < 0 || anchoredExists)) ? 0 : 18;
+    }
+    if (strcmp(argv[1], "create") == 0) {
+        g_arm = 1;
+        int fd = open(g_target, O_CREAT | O_WRONLY, 0600);
+        int e = errno; if (fd >= 0) { write(fd,"SAFE",4); close(fd); }
+        char escaped[4096], anchored[4096];
+        snprintf(escaped,sizeof(escaped),"%s/new.txt",victimDir);
+        snprintf(anchored,sizeof(anchored),"%s/new.txt",g_backup);
+        int escapedExists=exists_raw(escaped), anchoredExists=exists_raw(anchored);
+        printf("create fd=%d errno=%d hooked=%d escaped=%d anchored=%d\n",fd,e,g_hooked,escapedExists,anchoredExists);
+        return (g_hooked && !escapedExists && (fd < 0 || anchoredExists)) ? 0 : 12;
+    }
+    return 65;
+}
