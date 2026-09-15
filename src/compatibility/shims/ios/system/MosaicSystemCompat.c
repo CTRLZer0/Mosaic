@@ -135,7 +135,12 @@ static int mosaicPublishHostedProcessExit(int status) {
     // Never route these operations through Mosaic's interposed POSIX surface.
     MosaicNativeFileAPI nativeFile;
     if (!mosaicResolveNativeFileAPI(&nativeFile)) return 0;
-    int fd = nativeFile.open(temporaryPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    (void)nativeFile.unlink(temporaryPath);
+    int temporaryFlags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+    temporaryFlags |= O_NOFOLLOW;
+#endif
+    int fd = nativeFile.open(temporaryPath, temporaryFlags, 0600);
     if (fd < 0) return 0;
     size_t offset = 0;
     while (offset < (size_t)plistLength) {

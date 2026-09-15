@@ -261,7 +261,9 @@ static char** mosaicCopyVector(char* const source[], size_t maximum, int* countO
     if (source == NULL) return NULL;
     size_t count = 0;
     while (count < maximum && source[count] != NULL) ++count;
-    if (count == maximum && source[count] != NULL) return NULL;
+    // Reaching the budget is ambiguous without dereferencing source[maximum].
+    // Fail closed instead of probing one pointer beyond the bounded vector.
+    if (count == maximum) return NULL;
     char** copy = calloc(count + 1, sizeof(char*));
     if (copy == NULL) return NULL;
     for (size_t index = 0; index < count; ++index) {
@@ -277,13 +279,18 @@ static char** mosaicCopyVector(char* const source[], size_t maximum, int* countO
 
 static int mosaicReplaceFD(int* slot, int source) {
     if (slot == NULL) return EINVAL;
-    if (*slot >= 0) close(*slot);
     if (source < 0) {
+        if (*slot >= 0) close(*slot);
         *slot = -1;
         return 0;
     }
-    *slot = dup(source);
-    return *slot >= 0 ? 0 : errno;
+    // dup2(fd, fd) is a no-op. Closing first would turn the source into EBADF.
+    if (*slot == source) return 0;
+    const int replacement = dup(source);
+    if (replacement < 0) return errno;
+    if (*slot >= 0) close(*slot);
+    *slot = replacement;
+    return 0;
 }
 
 static int mosaicSourceFD(int source, const int mapped[3]) {
@@ -460,6 +467,7 @@ static int mosaicVirtualSpawn(pid_t* pid, const char* path,
     int mapped[3] = {-1, child->stdoutFD, child->stderrFD};
     const int actionStatus = mosaicApplyActions(actions, mapped, &child->cwd);
     if (actionStatus != 0) {
+        child->stdinFD = mapped[0];
         child->stdoutFD = mapped[1];
         child->stderrFD = mapped[2];
         mosaicSpawnTrace("apply-actions", path, actionStatus);

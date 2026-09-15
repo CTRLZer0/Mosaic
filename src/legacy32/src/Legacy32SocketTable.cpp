@@ -210,9 +210,12 @@ core::Status Legacy32SocketTable::setOption(int32_t guestDescriptor, int level, 
         if (!status)
             return status;
     }
-    result =
-        ::setsockopt(host, level, option, valueLength == 0U ? nullptr : memory_.base() + guestValue,
-                     static_cast<socklen_t>(valueLength));
+    const uint8_t emptyOption = 0;
+    const void* optionValue = valueLength == 0U
+        ? static_cast<const void*>(&emptyOption)
+        : static_cast<const void*>(memory_.base() + guestValue);
+    result = ::setsockopt(host, level, option, optionValue,
+                          static_cast<socklen_t>(valueLength));
     lastErrno_ = result < 0 ? errno : 0;
     return core::Status::ok();
 #endif
