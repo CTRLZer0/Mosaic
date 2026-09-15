@@ -7,12 +7,14 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -72,14 +74,28 @@ core::Status CAbi32RecipeRuntime::invoke(const CAbi32Record& contract, Arm32Stat
         return invokeGuestString(contract.recipe, state);
     if (contract.recipe == "math-f32-unary")
         return invokeMathF32Unary(contract, state);
+    if (contract.recipe == "math-f64-unary")
+        return invokeMathF64Unary(contract, state);
+    if (contract.recipe == "math-f64-binary")
+        return invokeMathF64Binary(contract, state);
+    if (contract.recipe == "math-f64-ldexp")
+        return invokeMathF64Ldexp(state);
+    if (contract.recipe == "math-f32-lround")
+        return invokeMathF32Lround(state);
     if (contract.recipe == "stdlib-atoi" || contract.recipe == "stdlib-strtol")
         return invokeStdlibParse(contract.recipe, state);
+    if (contract.recipe == "scanf-string")
+        return invokeScanfString(state);
+    if (contract.recipe.starts_with("ctype-"))
+        return invokeCType(contract.recipe, state);
     if (contract.recipe == "guest-memory-copy-checked")
         return invokeCheckedMemoryCopy(state);
     if (contract.recipe == "guest-memory-set-checked")
         return invokeCheckedMemorySet(state);
     if (contract.recipe == "time-seconds")
         return invokeTimeSeconds(state);
+    if (contract.recipe == "sleep-microseconds")
+        return invokeSleepMicroseconds(state);
     if (contract.recipe == "random-u32")
         return invokeRandomU32(state);
     if (contract.recipe == "random-uniform-u32")
@@ -102,12 +118,16 @@ core::Status CAbi32RecipeRuntime::invoke(const CAbi32Record& contract, Arm32Stat
         return invokeSocketReceive(state);
     if (contract.recipe == "socket-set-option")
         return invokeSocketSetOption(state);
+    if (contract.recipe == "errno-location")
+        return invokeErrnoLocation(state);
+    if (contract.recipe == "errno-string")
+        return invokeErrnoString(state);
+    if (contract.recipe == "fd-open")
+        return invokeFdOpen(state);
     if (contract.recipe == "fd-close")
         return invokeFdClose(state);
-    if (contract.recipe == "pthread-mutex-lock")
-        return invokePthreadMutexLock(state);
-    if (contract.recipe == "pthread-mutex-unlock")
-        return invokePthreadMutexUnlock(state);
+    if (contract.recipe.starts_with("pthread-"))
+        return invokePthread(contract.recipe, state);
     if (contract.recipe.starts_with("sqlite-"))
         return sqlite_.invoke(contract.recipe, state);
     if (contract.recipe == "block-object-assign")
@@ -211,7 +231,13 @@ core::Status CAbi32RecipeRuntime::invokeVfsChdir(Arm32State& state) {
     status = files_->changeWorkingDirectory(path, errorNumber);
     if (!status)
         return status;
-    state.r[0] = errorNumber == 0 ? 0U : std::numeric_limits<uint32_t>::max();
+    if (errorNumber != 0) {
+        status = setGuestErrno(errorNumber);
+        if (!status) return status;
+        state.r[0] = std::numeric_limits<uint32_t>::max();
+    } else {
+        state.r[0] = 0U;
+    }
     return core::Status::ok();
 }
 
@@ -226,7 +252,13 @@ core::Status CAbi32RecipeRuntime::invokeVfsMkdir(Arm32State& state) {
     status = files_->makeDirectory(path, state.r[1], errorNumber);
     if (!status)
         return status;
-    state.r[0] = errorNumber == 0 ? 0U : std::numeric_limits<uint32_t>::max();
+    if (errorNumber != 0) {
+        status = setGuestErrno(errorNumber);
+        if (!status) return status;
+        state.r[0] = std::numeric_limits<uint32_t>::max();
+    } else {
+        state.r[0] = 0U;
+    }
     return core::Status::ok();
 }
 
@@ -467,12 +499,92 @@ core::Status CAbi32RecipeRuntime::invokeMathF32Unary(const CAbi32Record& contrac
     float output = input;
     if (symbol == "cosf") output = std::cos(input);
     else if (symbol == "sinf") output = std::sin(input);
+    else if (symbol == "atanf") output = std::atan(input);
     else if (symbol == "floorf") output = std::floor(input);
     else if (symbol == "ceilf") output = std::ceil(input);
     else if (symbol == "roundf") output = std::round(input);
     else return unsupported("math-f32-unary symbol is unknown");
     std::memcpy(&state.ext[0], &output, sizeof(output));
     std::memcpy(&state.r[0], &output, sizeof(output));
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeMathF64Unary(const CAbi32Record& contract,
+                                                     Arm32State& state) {
+    uint64_t rawInput = static_cast<uint64_t>(state.ext[0]) |
+                        (static_cast<uint64_t>(state.ext[1]) << 32U);
+    double input = 0.0;
+    std::memcpy(&input, &rawInput, sizeof(input));
+    std::string_view symbol = contract.symbol;
+    while (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1U);
+    double output = input;
+    if (symbol == "asin") output = std::asin(input);
+    else if (symbol == "atan") output = std::atan(input);
+    else if (symbol == "ceil") output = std::ceil(input);
+    else if (symbol == "cos") output = std::cos(input);
+    else if (symbol == "exp") output = std::exp(input);
+    else if (symbol == "exp2") output = std::exp2(input);
+    else if (symbol == "floor") output = std::floor(input);
+    else if (symbol == "log") output = std::log(input);
+    else if (symbol == "log10") output = std::log10(input);
+    else if (symbol == "logb") output = std::logb(input);
+    else if (symbol == "sin") output = std::sin(input);
+    else if (symbol == "tan") output = std::tan(input);
+    else return unsupported("math-f64-unary symbol is unknown");
+    uint64_t rawOutput = 0U;
+    std::memcpy(&rawOutput, &output, sizeof(output));
+    state.ext[0] = static_cast<uint32_t>(rawOutput);
+    state.ext[1] = static_cast<uint32_t>(rawOutput >> 32U);
+    state.r[0] = state.ext[0];
+    state.r[1] = state.ext[1];
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeMathF64Binary(const CAbi32Record& contract,
+                                                      Arm32State& state) {
+    const uint64_t rawLeft = static_cast<uint64_t>(state.ext[0]) |
+                             (static_cast<uint64_t>(state.ext[1]) << 32U);
+    const uint64_t rawRight = static_cast<uint64_t>(state.ext[2]) |
+                              (static_cast<uint64_t>(state.ext[3]) << 32U);
+    double left = 0.0, right = 0.0;
+    std::memcpy(&left, &rawLeft, sizeof(left));
+    std::memcpy(&right, &rawRight, sizeof(right));
+    std::string_view symbol = contract.symbol;
+    while (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1U);
+    double output = 0.0;
+    if (symbol == "atan2") output = std::atan2(left, right);
+    else if (symbol == "fmod") output = std::fmod(left, right);
+    else if (symbol == "pow") output = std::pow(left, right);
+    else return unsupported("math-f64-binary symbol is unknown");
+    uint64_t rawOutput = 0U;
+    std::memcpy(&rawOutput, &output, sizeof(output));
+    state.ext[0] = static_cast<uint32_t>(rawOutput);
+    state.ext[1] = static_cast<uint32_t>(rawOutput >> 32U);
+    state.r[0] = state.ext[0];
+    state.r[1] = state.ext[1];
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeMathF64Ldexp(Arm32State& state) {
+    const uint64_t rawInput = static_cast<uint64_t>(state.ext[0]) |
+                              (static_cast<uint64_t>(state.ext[1]) << 32U);
+    double input = 0.0;
+    std::memcpy(&input, &rawInput, sizeof(input));
+    const double output = std::ldexp(input, static_cast<int32_t>(state.r[0]));
+    uint64_t rawOutput = 0U;
+    std::memcpy(&rawOutput, &output, sizeof(output));
+    state.ext[0] = static_cast<uint32_t>(rawOutput);
+    state.ext[1] = static_cast<uint32_t>(rawOutput >> 32U);
+    state.r[0] = state.ext[0];
+    state.r[1] = state.ext[1];
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeMathF32Lround(Arm32State& state) {
+    float input = 0.0f;
+    std::memcpy(&input, &state.ext[0], sizeof(input));
+    const long result = std::lround(input);
+    state.r[0] = static_cast<uint32_t>(static_cast<int32_t>(result));
     return core::Status::ok();
 }
 
@@ -505,6 +617,306 @@ core::Status CAbi32RecipeRuntime::invokeStdlibParse(std::string_view recipe,
         const auto clamped = std::clamp<long long>(parsed,
             std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max());
         state.r[0] = static_cast<uint32_t>(static_cast<int32_t>(clamped));
+        return core::Status::ok();
+    }
+    return unsupported(recipe);
+}
+
+core::Status CAbi32RecipeRuntime::invokeScanfString(Arm32State& state) {
+    std::string input;
+    auto status = memory_.readCString(state.r[0], kMaximumFormatBytes, input);
+    if (!status) return status;
+    std::string format;
+    status = memory_.readCString(state.r[1], kMaximumFormatBytes, format);
+    if (!status) return status;
+
+    uint32_t argumentWord = 2U;
+    auto nextPointer = [&](uint32_t& pointer) -> core::Status {
+        if (argumentWord < 4U) {
+            pointer = state.registerValue(argumentWord++);
+            return core::Status::ok();
+        }
+        const uint32_t stackAddress = state.sp + (argumentWord - 4U) * sizeof(uint32_t);
+        std::array<uint8_t, 4> bytes{};
+        auto readStatus = memory_.read(stackAddress, bytes);
+        if (!readStatus) return readStatus;
+        pointer = decodeU32(bytes);
+        ++argumentWord;
+        return core::Status::ok();
+    };
+    auto writeInteger = [&](uint32_t address, uint64_t value, size_t size) -> core::Status {
+        if (address == 0U) {
+            return core::Status::error(core::StatusCode::InvalidArgument,
+                                       "scanf-string received a null destination");
+        }
+        auto writeStatus = memory_.validate(address, size, MemoryAccess::Write);
+        if (!writeStatus) return writeStatus;
+        std::array<uint8_t, 8> bytes{};
+        for (size_t index = 0; index < size; ++index)
+            bytes[index] = static_cast<uint8_t>(value >> (index * 8U));
+        return memory_.write(address, std::span<const uint8_t>(bytes.data(), size));
+    };
+    auto integerSize = [](std::string_view length) -> size_t {
+        if (length == "hh") return 1U;
+        if (length == "h") return 2U;
+        if (length == "ll" || length == "j") return 8U;
+        // ARMv7 Darwin long, size_t and ptrdiff_t are 32-bit.
+        return 4U;
+    };
+
+    size_t inputIndex = 0U;
+    size_t formatIndex = 0U;
+    int32_t assignments = 0;
+    bool inputFailure = false;
+    while (formatIndex < format.size()) {
+        const unsigned char formatByte = static_cast<unsigned char>(format[formatIndex]);
+        if (std::isspace(formatByte)) {
+            while (formatIndex < format.size() &&
+                   std::isspace(static_cast<unsigned char>(format[formatIndex]))) ++formatIndex;
+            while (inputIndex < input.size() &&
+                   std::isspace(static_cast<unsigned char>(input[inputIndex]))) ++inputIndex;
+            continue;
+        }
+        if (format[formatIndex] != '%') {
+            if (inputIndex >= input.size()) { inputFailure = true; break; }
+            if (input[inputIndex] != format[formatIndex]) break;
+            ++inputIndex;
+            ++formatIndex;
+            continue;
+        }
+        ++formatIndex;
+        if (formatIndex < format.size() && format[formatIndex] == '%') {
+            if (inputIndex >= input.size()) { inputFailure = true; break; }
+            if (input[inputIndex] != '%') break;
+            ++inputIndex;
+            ++formatIndex;
+            continue;
+        }
+
+        bool suppress = false;
+        if (formatIndex < format.size() && format[formatIndex] == '*') {
+            suppress = true;
+            ++formatIndex;
+        }
+        size_t width = 0U;
+        while (formatIndex < format.size() &&
+               std::isdigit(static_cast<unsigned char>(format[formatIndex]))) {
+            const unsigned digit = static_cast<unsigned>(format[formatIndex++] - '0');
+            if (width > (kMaximumFormatBytes - digit) / 10U)
+                width = kMaximumFormatBytes;
+            else
+                width = width * 10U + digit;
+        }
+        std::string length;
+        if (formatIndex < format.size() &&
+            std::string_view("hljztL").find(format[formatIndex]) != std::string_view::npos) {
+            length.push_back(format[formatIndex++]);
+            if (formatIndex < format.size() &&
+                ((length == "h" && format[formatIndex] == 'h') ||
+                 (length == "l" && format[formatIndex] == 'l'))) {
+                length.push_back(format[formatIndex++]);
+            }
+        }
+        if (formatIndex >= format.size()) {
+            return core::Status::error(core::StatusCode::InvalidArgument,
+                                       "scanf-string format ends inside conversion");
+        }
+        const char conversion = format[formatIndex++];
+        if (conversion != 'c' && conversion != '[' && conversion != 'n') {
+            while (inputIndex < input.size() &&
+                   std::isspace(static_cast<unsigned char>(input[inputIndex]))) ++inputIndex;
+        }
+
+        uint32_t destination = 0U;
+        if (!suppress) {
+            status = nextPointer(destination);
+            if (!status) return status;
+        }
+        const size_t remaining = input.size() - inputIndex;
+        const size_t limit = width == 0U ? remaining : std::min(width, remaining);
+
+        if (conversion == 'n') {
+            if (!suppress) {
+                status = writeInteger(destination, inputIndex, integerSize(length));
+                if (!status) return status;
+            }
+            continue;
+        }
+        if (conversion == 'c') {
+            const size_t count = width == 0U ? 1U : width;
+            if (remaining < count) { inputFailure = true; break; }
+            if (!suppress) {
+                status = memory_.validate(destination, count, MemoryAccess::Write);
+                if (!status) return status;
+                status = memory_.write(destination, std::span<const uint8_t>(
+                    reinterpret_cast<const uint8_t*>(input.data() + inputIndex), count));
+                if (!status) return status;
+                ++assignments;
+            }
+            inputIndex += count;
+            continue;
+        }
+        if (conversion == 's') {
+            size_t count = 0U;
+            while (count < limit &&
+                   !std::isspace(static_cast<unsigned char>(input[inputIndex + count]))) ++count;
+            if (count == 0U) { inputFailure = remaining == 0U; break; }
+            if (!suppress) {
+                status = memory_.validate(destination, count + 1U, MemoryAccess::Write);
+                if (!status) return status;
+                std::vector<uint8_t> bytes(count + 1U, 0U);
+                std::memcpy(bytes.data(), input.data() + inputIndex, count);
+                status = memory_.write(destination, bytes);
+                if (!status) return status;
+                ++assignments;
+            }
+            inputIndex += count;
+            continue;
+        }
+        if (conversion == '[') {
+            bool invert = false;
+            if (formatIndex < format.size() && format[formatIndex] == '^') {
+                invert = true;
+                ++formatIndex;
+            }
+            std::array<bool, 256> accepted{};
+            bool first = true;
+            unsigned char previous = 0U;
+            if (formatIndex < format.size() && format[formatIndex] == ']') {
+                accepted[static_cast<unsigned char>(']')] = true;
+                previous = static_cast<unsigned char>(']');
+                ++formatIndex;
+                first = false;
+            }
+            while (formatIndex < format.size() && format[formatIndex] != ']') {
+                const unsigned char current = static_cast<unsigned char>(format[formatIndex++]);
+                if (current == '-' && !first && formatIndex < format.size() &&
+                    format[formatIndex] != ']') {
+                    const unsigned char end = static_cast<unsigned char>(format[formatIndex++]);
+                    if (previous <= end) {
+                        for (unsigned value = previous; value <= end; ++value)
+                            accepted[value] = true;
+                    }
+                    previous = end;
+                    continue;
+                }
+                accepted[current] = true;
+                previous = current;
+                first = false;
+            }
+            if (formatIndex >= format.size() || format[formatIndex] != ']') {
+                return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "scanf-string has an unterminated scanset");
+            }
+            ++formatIndex;
+            size_t count = 0U;
+            while (count < limit) {
+                const bool member = accepted[static_cast<unsigned char>(input[inputIndex + count])];
+                if (member == invert) break;
+                ++count;
+            }
+            if (count == 0U) { inputFailure = remaining == 0U; break; }
+            if (!suppress) {
+                status = memory_.validate(destination, count + 1U, MemoryAccess::Write);
+                if (!status) return status;
+                std::vector<uint8_t> bytes(count + 1U, 0U);
+                std::memcpy(bytes.data(), input.data() + inputIndex, count);
+                status = memory_.write(destination, bytes);
+                if (!status) return status;
+                ++assignments;
+            }
+            inputIndex += count;
+            continue;
+        }
+
+        if (limit == 0U) { inputFailure = true; break; }
+        const std::string field = input.substr(inputIndex, limit);
+        char* end = nullptr;
+        size_t consumed = 0U;
+        if (std::string_view("diuoxXp").find(conversion) != std::string_view::npos) {
+            int base = 10;
+            const bool signedValue = conversion == 'd' || conversion == 'i';
+            if (conversion == 'i') base = 0;
+            else if (conversion == 'o') base = 8;
+            else if (conversion == 'x' || conversion == 'X' || conversion == 'p') base = 16;
+            uint64_t value = 0U;
+            if (signedValue) {
+                const long long parsed = std::strtoll(field.c_str(), &end, base);
+                value = static_cast<uint64_t>(parsed);
+            } else {
+                value = std::strtoull(field.c_str(), &end, base);
+            }
+            consumed = end != nullptr ? static_cast<size_t>(end - field.c_str()) : 0U;
+            if (consumed == 0U) break;
+            if (!suppress) {
+                const size_t size = conversion == 'p' ? 4U : integerSize(length);
+                status = writeInteger(destination, value, size);
+                if (!status) return status;
+                ++assignments;
+            }
+        } else if (std::string_view("fFeEgGaA").find(conversion) != std::string_view::npos) {
+            const double parsed = std::strtod(field.c_str(), &end);
+            consumed = end != nullptr ? static_cast<size_t>(end - field.c_str()) : 0U;
+            if (consumed == 0U) break;
+            if (!suppress) {
+                if (length == "l") {
+                    uint64_t raw = 0U;
+                    std::memcpy(&raw, &parsed, sizeof(raw));
+                    status = writeInteger(destination, raw, sizeof(raw));
+                } else if (length == "L") {
+                    return unsupported("scanf-string long double conversion");
+                } else {
+                    const float value = static_cast<float>(parsed);
+                    uint32_t raw = 0U;
+                    std::memcpy(&raw, &value, sizeof(raw));
+                    status = writeInteger(destination, raw, sizeof(raw));
+                }
+                if (!status) return status;
+                ++assignments;
+            }
+        } else {
+            return unsupported(std::string("scanf-string conversion: ") + conversion);
+        }
+        inputIndex += consumed;
+    }
+
+    state.r[0] = assignments == 0 && inputFailure
+        ? std::numeric_limits<uint32_t>::max()
+        : static_cast<uint32_t>(assignments);
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeCType(std::string_view recipe, Arm32State& state) {
+    const int32_t rune = static_cast<int32_t>(state.r[0]);
+    if (recipe == "ctype-tolower" || recipe == "ctype-toupper") {
+        if (rune < 0 || rune > 0xff) {
+            state.r[0] = static_cast<uint32_t>(rune);
+            return core::Status::ok();
+        }
+        const unsigned char value = static_cast<unsigned char>(rune);
+        const int converted = recipe == "ctype-tolower" ? std::tolower(value) : std::toupper(value);
+        state.r[0] = static_cast<uint32_t>(converted);
+        return core::Status::ok();
+    }
+    if (recipe == "ctype-maskrune") {
+        if (rune < 0 || rune > 0xff) {
+            state.r[0] = 0U;
+            return core::Status::ok();
+        }
+        const unsigned char value = static_cast<unsigned char>(rune);
+        uint32_t mask = 0U;
+        if (std::isalpha(value)) mask |= 0x00000100U;
+        if (std::iscntrl(value)) mask |= 0x00000200U;
+        if (std::isdigit(value)) mask |= 0x00000400U;
+        if (std::isgraph(value)) mask |= 0x00000800U;
+        if (std::islower(value)) mask |= 0x00001000U;
+        if (std::ispunct(value)) mask |= 0x00002000U;
+        if (std::isspace(value)) mask |= 0x00004000U;
+        if (std::isupper(value)) mask |= 0x00008000U;
+        if (std::isxdigit(value)) mask |= 0x00010000U;
+        if (std::isblank(value)) mask |= 0x00020000U;
+        if (std::isprint(value)) mask |= 0x00040000U;
+        state.r[0] = mask & state.r[1];
         return core::Status::ok();
     }
     return unsupported(recipe);
@@ -556,6 +968,18 @@ core::Status CAbi32RecipeRuntime::invokeCheckedMemorySet(Arm32State& state) {
         std::memset(memory_.base() + destination, static_cast<int>(byte), length);
     }
     state.r[0] = destination;
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeSleepMicroseconds(Arm32State& state) {
+    // usleep is an observable scheduling boundary for many legacy games. Keep
+    // the delay bounded to the API's historical sub-second use case so a guest
+    // cannot stall Mosaic indefinitely through an accidental/corrupt argument.
+    constexpr uint32_t kMaximumSleepMicros = 999999U;
+    const uint32_t delay = std::min(state.r[0], kMaximumSleepMicros);
+    if (delay != 0U)
+        std::this_thread::sleep_for(std::chrono::microseconds(delay));
+    state.r[0] = 0U;
     return core::Status::ok();
 }
 
@@ -951,15 +1375,88 @@ core::Status CAbi32RecipeRuntime::invokeSocketSetOption(Arm32State& state) {
     return core::Status::ok();
 }
 
+core::Status CAbi32RecipeRuntime::setGuestErrno(int errorNumber) {
+    if (errnoAddress_ == 0U) {
+        auto status = heap_.allocateZeroed(1U, sizeof(uint32_t), errnoAddress_);
+        if (!status) return status;
+    }
+    std::array<uint8_t, 4> bytes{};
+    encodeU32(static_cast<uint32_t>(errorNumber), bytes);
+    return memory_.write(errnoAddress_, bytes);
+}
+
+core::Status CAbi32RecipeRuntime::invokeErrnoLocation(Arm32State& state) {
+    auto status = setGuestErrno(errnoAddress_ == 0U ? 0 : [&] {
+        std::array<uint8_t, 4> bytes{};
+        if (!memory_.read(errnoAddress_, bytes)) return 0;
+        return static_cast<int>(decodeU32(bytes));
+    }());
+    if (!status) return status;
+    state.r[0] = errnoAddress_;
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeErrnoString(Arm32State& state) {
+    const int32_t errorNumber = static_cast<int32_t>(state.r[0]);
+    if (const auto found = errnoStrings_.find(errorNumber); found != errnoStrings_.end()) {
+        state.r[0] = found->second;
+        return core::Status::ok();
+    }
+    const char* hostText = std::strerror(errorNumber);
+    const std::string text = hostText != nullptr ? hostText : "Unknown error";
+    uint32_t address = 0U;
+    auto status = heap_.allocate(text.size() + 1U, address);
+    if (!status) return status;
+    std::vector<uint8_t> bytes(text.begin(), text.end());
+    bytes.push_back(0U);
+    status = memory_.write(address, bytes);
+    if (!status) return status;
+    errnoStrings_.emplace(errorNumber, address);
+    state.r[0] = address;
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeFdOpen(Arm32State& state) {
+    if (files_ == nullptr)
+        return unsupported("fd-open requires the guest file service");
+    std::string path;
+    auto status = memory_.readCString(state.r[0], kMaximumFormatBytes, path);
+    if (!status) return status;
+    int guestFd = -1;
+    int errorNumber = 0;
+    status = files_->openFile(path, state.r[1], state.r[2], guestFd, errorNumber);
+    if (!status) return status;
+    if (errorNumber != 0) {
+        status = setGuestErrno(errorNumber);
+        if (!status) return status;
+        state.r[0] = std::numeric_limits<uint32_t>::max();
+    } else {
+        state.r[0] = static_cast<uint32_t>(guestFd);
+    }
+    return core::Status::ok();
+}
+
 core::Status CAbi32RecipeRuntime::invokeFdClose(Arm32State& state) {
     const int32_t descriptor = static_cast<int32_t>(state.r[0]);
-    if (!sockets_.owns(descriptor))
-        return unsupported("fd-close for non-socket descriptor");
-    int32_t result = -1;
-    auto status = sockets_.close(descriptor, result);
-    if (!status)
-        return status;
-    state.r[0] = static_cast<uint32_t>(result);
+    if (sockets_.owns(descriptor)) {
+        int32_t result = -1;
+        auto status = sockets_.close(descriptor, result);
+        if (!status) return status;
+        state.r[0] = static_cast<uint32_t>(result);
+        return core::Status::ok();
+    }
+    if (files_ == nullptr)
+        return unsupported("fd-close requires the guest file service");
+    int errorNumber = 0;
+    auto status = files_->closeFile(descriptor, errorNumber);
+    if (!status) return status;
+    if (errorNumber != 0) {
+        status = setGuestErrno(errorNumber);
+        if (!status) return status;
+        state.r[0] = std::numeric_limits<uint32_t>::max();
+    } else {
+        state.r[0] = 0U;
+    }
     return core::Status::ok();
 }
 
@@ -996,22 +1493,30 @@ GuestRectF registerRect(const Arm32State& state) {
 }
 } // namespace
 
-core::Status CAbi32RecipeRuntime::invokePthreadMutexLock(Arm32State& state) {
-    int32_t result = -1;
-    auto status = pthreads_.lockMutex(state.r[0], result);
-    if (!status)
-        return status;
+core::Status CAbi32RecipeRuntime::invokePthread(std::string_view recipe,
+                                                     Arm32State& state) {
+    int32_t result = 0;
+    core::Status status;
+    if (recipe == "pthread-mutex-init")
+        status = pthreads_.initializeMutex(state.r[0], state.r[1], result);
+    else if (recipe == "pthread-mutex-destroy")
+        status = pthreads_.destroyMutex(state.r[0], result);
+    else if (recipe == "pthread-mutex-lock")
+        status = pthreads_.lockMutex(state.r[0], result);
+    else if (recipe == "pthread-mutex-unlock")
+        status = pthreads_.unlockMutex(state.r[0], result);
+    else if (recipe == "pthread-mutexattr-init")
+        status = pthreads_.initializeMutexAttributes(state.r[0], result);
+    else if (recipe == "pthread-mutexattr-settype")
+        status = pthreads_.setMutexAttributeType(state.r[0], static_cast<int32_t>(state.r[1]), result);
+    else if (recipe == "pthread-cond-signal")
+        status = pthreads_.signalCondition(state.r[0], result);
+    else if (recipe == "pthread-cond-wait")
+        status = pthreads_.waitCondition(state.r[0], state.r[1], result);
+    else
+        return unsupported(recipe);
     state.r[0] = static_cast<uint32_t>(result);
-    return core::Status::ok();
-}
-
-core::Status CAbi32RecipeRuntime::invokePthreadMutexUnlock(Arm32State& state) {
-    int32_t result = -1;
-    auto status = pthreads_.unlockMutex(state.r[0], result);
-    if (!status)
-        return status;
-    state.r[0] = static_cast<uint32_t>(result);
-    return core::Status::ok();
+    return status;
 }
 
 core::Status CAbi32RecipeRuntime::invokeCGRectInset(Arm32State& state) {

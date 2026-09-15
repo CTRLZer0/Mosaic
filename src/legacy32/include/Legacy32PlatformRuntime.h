@@ -1,8 +1,10 @@
 #pragma once
 
 #include <array>
+#include <deque>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -43,6 +45,12 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     bool consumeGuestTransfer(AOT32GuestTransfer& transfer) override;
     bool consumeProcessExit(AOT32ProcessExit& processExit) override;
 
+    // Runs materialized Mach-O __mod_init_func entries before the saved process entry state.
+    // Targets use architectural bit 0 for Thumb, matching dyld function pointers.
+    core::Status beginModuleInitializers(Arm32State& state,
+                                         std::span<const uint32_t> encodedTargets,
+                                         const std::array<uint32_t, 4>& arguments);
+
     [[nodiscard]] size_t proxyCount() const { return proxies_.size(); }
     [[nodiscard]] uint32_t guestUncaughtExceptionHandler() const {
         return guestUncaughtExceptionHandler_;
@@ -56,6 +64,12 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     core::Status invokeMessageSend(bool structureReturn, Arm32State& state);
     core::Status invokeMessageSendSuper2(Arm32State& state);
     core::Status invokeLibSystem(std::string_view symbol, Arm32State& state);
+    core::Status invokePthreadCreate(Arm32State& state);
+    core::Status invokePthreadSetSchedParam(Arm32State& state);
+    core::Status invokeScheduledPthread(std::string_view symbol, Arm32State& state, bool& handled);
+    core::Status switchToNextGuestThread(Arm32State& state, bool& switched);
+    core::Status finishCurrentGuestThread(Arm32State& state);
+    void wakeGuestThreadWaiters(uint32_t mutex);
 
     core::Status resolveReceiver(uint32_t guestValue, uintptr_t& hostValue, ObjC32ProxyKind& kind);
     core::Status resolveSelectorName(uint32_t guestValue, std::string& name);
@@ -126,6 +140,35 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     std::vector<DeferredDispatchBlock> deferredDispatchBlocks_;
     uint32_t nextDispatchSemaphoreHandle_ = 0xf0ffd000U;
     std::unordered_map<uint32_t, int64_t> dispatchSemaphores_;
+    enum class GuestThreadRunState : uint8_t { Ready, Running, Sleeping, WaitingCondition, WaitingMutex, Exited };
+    struct GuestThreadContext {
+        uint32_t handle = 0;
+        Arm32State state{};
+        uint32_t stackBase = 0;
+        uint32_t stackSize = 0;
+        GuestThreadRunState runState = GuestThreadRunState::Ready;
+        uint64_t wakeDeadlineMicros = 0;
+        uint32_t waitObject = 0;
+        uint32_t waitMutex = 0;
+        bool conditionSignaled = false;
+    };
+    std::vector<GuestThreadContext> guestThreads_;
+    std::deque<size_t> readyGuestThreads_;
+    std::optional<size_t> currentGuestThread_;
+    uint32_t nextGuestThreadHandle_ = 0xf0ff6000U;
+    struct ExitCallback {
+        uint32_t function = 0U;
+        uint32_t argument = 0U;
+    };
+    std::vector<ExitCallback> exitCallbacks_;
+    std::optional<int32_t> exitSequenceCode_;
+    struct ModuleInitializerContext {
+        Arm32State processEntryState{};
+        std::array<uint32_t, 4> arguments{};
+        std::vector<uint32_t> encodedTargets;
+        size_t nextIndex = 0U;
+    };
+    std::optional<ModuleInitializerContext> moduleInitializerContext_;
     struct UIKitLifecycleCallbackContext {
         uint32_t returnAddress = 0;
         uint32_t resultR0 = 0;

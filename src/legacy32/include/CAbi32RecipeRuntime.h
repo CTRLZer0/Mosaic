@@ -32,6 +32,7 @@ class CAbi32RecipeRuntime final {
 
     core::Status invoke(const CAbi32Record& contract, Arm32State& state,
                         const CAbi32VariadicFormatter& formatter);
+    Legacy32PthreadRuntime& pthreadRuntime() noexcept { return pthreads_; }
 
   private:
     core::Status invokePrintfBuffer(Arm32State& state, const CAbi32VariadicFormatter& formatter);
@@ -45,10 +46,17 @@ class CAbi32RecipeRuntime final {
     core::Status invokeGuestMemory(std::string_view recipe, Arm32State& state);
     core::Status invokeGuestString(std::string_view recipe, Arm32State& state);
     core::Status invokeMathF32Unary(const CAbi32Record& contract, Arm32State& state);
+    core::Status invokeMathF64Unary(const CAbi32Record& contract, Arm32State& state);
+    core::Status invokeMathF64Binary(const CAbi32Record& contract, Arm32State& state);
+    core::Status invokeMathF64Ldexp(Arm32State& state);
+    core::Status invokeMathF32Lround(Arm32State& state);
     core::Status invokeStdlibParse(std::string_view recipe, Arm32State& state);
+    core::Status invokeScanfString(Arm32State& state);
+    core::Status invokeCType(std::string_view recipe, Arm32State& state);
     core::Status invokeCheckedMemoryCopy(Arm32State& state);
     core::Status invokeCheckedMemorySet(Arm32State& state);
     core::Status invokeTimeSeconds(Arm32State& state);
+    core::Status invokeSleepMicroseconds(Arm32State& state);
     core::Status invokeRandomU32(Arm32State& state);
     core::Status invokeRandomUniformU32(Arm32State& state);
     core::Status invokeCompilerIntegerArithmetic(std::string_view recipe, Arm32State& state);
@@ -60,9 +68,12 @@ class CAbi32RecipeRuntime final {
     core::Status invokeSocketSend(Arm32State& state);
     core::Status invokeSocketReceive(Arm32State& state);
     core::Status invokeSocketSetOption(Arm32State& state);
+    core::Status invokeErrnoLocation(Arm32State& state);
+    core::Status invokeErrnoString(Arm32State& state);
+    core::Status setGuestErrno(int errorNumber);
+    core::Status invokeFdOpen(Arm32State& state);
     core::Status invokeFdClose(Arm32State& state);
-    core::Status invokePthreadMutexLock(Arm32State& state);
-    core::Status invokePthreadMutexUnlock(Arm32State& state);
+    core::Status invokePthread(std::string_view recipe, Arm32State& state);
     core::Status invokeCGRectInset(Arm32State& state);
     core::Status invokeCGRectScalar(std::string_view recipe, Arm32State& state);
     core::Status invokeCGRectContainsPoint(Arm32State& state);
@@ -78,6 +89,8 @@ class CAbi32RecipeRuntime final {
     std::unordered_map<uint32_t, std::vector<uint32_t>> addrinfoAllocations_;
     std::unordered_map<int32_t, uint32_t> gaiStrings_;
     uint32_t strtokNext_ = 0U;
+    uint32_t errnoAddress_ = 0U;
+    std::unordered_map<int32_t, uint32_t> errnoStrings_;
 };
 
 } // namespace mosaic::legacy32

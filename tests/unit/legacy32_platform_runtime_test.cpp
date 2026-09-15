@@ -458,6 +458,47 @@ int main() {
     Legacy32PlatformRuntime runtime(imports, arena, std::move(fakeHost), std::move(catalog));
     assert(runtime.ownsTarget(msgSend));
 
+    // Mach-O module initializers execute before the process entry point and each
+    // returns through an owned runtime continuation. Verify ARM/Thumb identity,
+    // Darwin bootstrap arguments, and exact restoration of the saved entry state.
+    Arm32State initializerState{};
+    initializerState.pc = 0x7000U;
+    initializerState.sp = 0x1f00U;
+    initializerState.lr = 0x12345678U;
+    initializerState.r[0] = 0xaaaaaaaaU;
+    initializerState.r[4] = 0x44444444U;
+    initializerState.setThumb(true);
+    const Arm32State savedProcessEntry = initializerState;
+    const std::array<uint32_t, 2> moduleInitializerTargets{0x5001U, 0x6000U};
+    const std::array<uint32_t, 4> initializerArguments{3U, 0x1800U, 0x1810U, 0x1820U};
+    assert(runtime.beginModuleInitializers(initializerState, moduleInitializerTargets,
+                                           initializerArguments));
+    assert(initializerState.pc == 0x5000U && initializerState.thumb());
+    assert(initializerState.r[0] == initializerArguments[0]);
+    assert(initializerState.r[3] == initializerArguments[3]);
+    assert(initializerState.r[4] == savedProcessEntry.r[4]);
+    const uint32_t initializerContinuation = initializerState.lr;
+    assert(runtime.ownsTarget(initializerContinuation));
+
+    initializerState.r[0] = 0xfeedfaceU;
+    assert(runtime.invoke(initializerContinuation, initializerState));
+    AOT32GuestTransfer initializerTransfer{};
+    assert(runtime.consumeGuestTransfer(initializerTransfer));
+    assert(initializerTransfer.targetAddress == 0x6000U);
+    assert(initializerState.r[0] == initializerArguments[0]);
+    assert(initializerState.sp == savedProcessEntry.sp);
+    assert(initializerState.lr == initializerContinuation);
+
+    initializerState.r[0] = 0xbad00badU;
+    assert(runtime.invoke(initializerContinuation, initializerState));
+    assert(runtime.consumeGuestTransfer(initializerTransfer));
+    assert(initializerTransfer.targetAddress == 0x7001U);
+    assert(initializerState.pc == savedProcessEntry.pc);
+    assert(initializerState.sp == savedProcessEntry.sp);
+    assert(initializerState.lr == savedProcessEntry.lr);
+    assert(initializerState.r[0] == savedProcessEntry.r[0]);
+    assert(initializerState.r[4] == savedProcessEntry.r[4]);
+
     Arm32State state;
     state.r[0] = 0x1600U;
     state.r[1] = 0x1400U;

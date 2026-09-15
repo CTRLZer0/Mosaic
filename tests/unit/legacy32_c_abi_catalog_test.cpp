@@ -7,9 +7,12 @@
 
 #include <array>
 #include <cassert>
+#include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <span>
 #include <string>
 #include <vector>
@@ -178,8 +181,182 @@ void testVfsChdirRecipe() {
     const auto relative = files.resolveGuestPath("game.dat");
     assert(relative.has_value() && *relative == (nested / "game.dat").string());
 
+    const std::string relativeName = "game.dat";
+    assert(memory.write(kDataBase + 0x380U, std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(relativeName.c_str()), relativeName.size() + 1U)));
+    contract.recipe = "fd-open";
+    state = {};
+    state.r[0] = kDataBase + 0x380U;
+    state.r[1] = 0U;
+    assert(runtime.invoke(contract, state, {}));
+    const uint32_t openedFd = state.r[0];
+    assert(openedFd >= 3U && openedFd != std::numeric_limits<uint32_t>::max());
+    contract.recipe = "fd-close";
+    state.r[0] = openedFd;
+    assert(runtime.invoke(contract, state, {}));
+    assert(state.r[0] == 0U);
+
+    const std::string missingName = "missing.dat";
+    assert(memory.write(kDataBase + 0x3c0U, std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(missingName.c_str()), missingName.size() + 1U)));
+    contract.recipe = "fd-open";
+    state = {};
+    state.r[0] = kDataBase + 0x3c0U;
+    assert(runtime.invoke(contract, state, {}));
+    assert(state.r[0] == std::numeric_limits<uint32_t>::max());
+    contract.recipe = "errno-location";
+    assert(runtime.invoke(contract, state, {}));
+    const uint32_t errnoPointer = state.r[0];
+    std::array<uint8_t, 4> errnoBytes{};
+    assert(memory.read(errnoPointer, errnoBytes));
+    const uint32_t guestErrno = static_cast<uint32_t>(errnoBytes[0]) |
+        (static_cast<uint32_t>(errnoBytes[1]) << 8U) |
+        (static_cast<uint32_t>(errnoBytes[2]) << 16U) |
+        (static_cast<uint32_t>(errnoBytes[3]) << 24U);
+    assert(guestErrno != 0U);
+    contract.recipe = "errno-string";
+    state.r[0] = guestErrno;
+    assert(runtime.invoke(contract, state, {}));
+    std::string errorText;
+    assert(memory.readCString(state.r[0], 1024U, errorText));
+    assert(!errorText.empty());
+
     std::error_code ignored;
     std::filesystem::remove_all(root, ignored);
+}
+
+void testMath64Recipes() {
+    AOT32MemoryArena memory;
+    assert(memory.reserve());
+    Legacy32GuestHeap heap(memory);
+    CAbi32RecipeRuntime runtime(memory, heap);
+    CAbi32Record contract;
+    contract.kind = CAbi32SymbolKind::Function;
+
+    auto storeDouble = [](Arm32State& state, size_t word, double value) {
+        uint64_t raw = 0U;
+        std::memcpy(&raw, &value, sizeof(raw));
+        state.ext[word] = static_cast<uint32_t>(raw);
+        state.ext[word + 1U] = static_cast<uint32_t>(raw >> 32U);
+    };
+    auto loadDouble = [](const Arm32State& state) {
+        const uint64_t raw = static_cast<uint64_t>(state.ext[0]) |
+                             (static_cast<uint64_t>(state.ext[1]) << 32U);
+        double value = 0.0;
+        std::memcpy(&value, &raw, sizeof(value));
+        return value;
+    };
+
+    Arm32State state{};
+    contract.recipe = "math-f64-binary";
+    contract.symbol = "_pow";
+    storeDouble(state, 0U, 3.0);
+    storeDouble(state, 2U, 4.0);
+    assert(runtime.invoke(contract, state, {}));
+    assert(std::abs(loadDouble(state) - 81.0) < 0.0000001);
+
+    contract.recipe = "math-f64-unary";
+    contract.symbol = "_floor";
+    storeDouble(state, 0U, 3.75);
+    assert(runtime.invoke(contract, state, {}));
+    assert(loadDouble(state) == 3.0);
+
+    contract.recipe = "math-f64-ldexp";
+    storeDouble(state, 0U, 1.5);
+    state.r[0] = 3U;
+    assert(runtime.invoke(contract, state, {}));
+    assert(loadDouble(state) == 12.0);
+}
+
+void testScanfStringRecipe() {
+    AOT32MemoryArena memory;
+    assert(memory.reserve());
+    assert(memory.mapDataRegion(kDataBase, kPageSize, MemoryAccess::Read | MemoryAccess::Write));
+    Legacy32GuestHeap heap(memory);
+    CAbi32RecipeRuntime runtime(memory, heap);
+
+    const std::string input = "12 0x2a 3.5 hello Z";
+    const std::string format = "%d %x %f %5s %c";
+    assert(memory.write(kDataBase + 0x400U, std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(input.c_str()), input.size() + 1U)));
+    assert(memory.write(kDataBase + 0x480U, std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(format.c_str()), format.size() + 1U)));
+
+    constexpr uint32_t integerOut = kDataBase + 0x600U;
+    constexpr uint32_t hexOut = kDataBase + 0x604U;
+    constexpr uint32_t floatOut = kDataBase + 0x608U;
+    constexpr uint32_t stringOut = kDataBase + 0x610U;
+    constexpr uint32_t charOut = kDataBase + 0x620U;
+    constexpr uint32_t stack = kDataBase + 0x1000U;
+    std::array<uint8_t, 12> stackArgs{};
+    auto put32 = [&](size_t offset, uint32_t value) {
+        stackArgs[offset] = static_cast<uint8_t>(value);
+        stackArgs[offset + 1U] = static_cast<uint8_t>(value >> 8U);
+        stackArgs[offset + 2U] = static_cast<uint8_t>(value >> 16U);
+        stackArgs[offset + 3U] = static_cast<uint8_t>(value >> 24U);
+    };
+    put32(0U, floatOut);
+    put32(4U, stringOut);
+    put32(8U, charOut);
+    assert(memory.write(stack, stackArgs));
+
+    CAbi32Record contract;
+    contract.kind = CAbi32SymbolKind::Function;
+    contract.recipe = "scanf-string";
+    Arm32State state{};
+    state.r[0] = kDataBase + 0x400U;
+    state.r[1] = kDataBase + 0x480U;
+    state.r[2] = integerOut;
+    state.r[3] = hexOut;
+    state.sp = stack;
+    assert(runtime.invoke(contract, state, {}));
+    assert(state.r[0] == 5U);
+
+    auto load32 = [](const std::array<uint8_t, 4>& value) {
+        return static_cast<uint32_t>(value[0]) | (static_cast<uint32_t>(value[1]) << 8U) |
+               (static_cast<uint32_t>(value[2]) << 16U) |
+               (static_cast<uint32_t>(value[3]) << 24U);
+    };
+    std::array<uint8_t, 4> bytes{};
+    assert(memory.read(integerOut, bytes));
+    assert(static_cast<int32_t>(load32(bytes)) == 12);
+    assert(memory.read(hexOut, bytes));
+    assert(load32(bytes) == 0x2aU);
+    assert(memory.read(floatOut, bytes));
+    uint32_t floatRaw = load32(bytes);
+    float floatValue = 0.0f;
+    std::memcpy(&floatValue, &floatRaw, sizeof(floatValue));
+    assert(std::abs(floatValue - 3.5f) < 0.0001f);
+    std::array<uint8_t, 6> stringBytes{};
+    assert(memory.read(stringOut, stringBytes));
+    assert(std::string(reinterpret_cast<const char*>(stringBytes.data())) == "hello");
+    std::array<uint8_t, 1> charBytes{};
+    assert(memory.read(charOut, charBytes));
+    assert(charBytes[0] == 'Z');
+}
+
+void testCTypeRecipes() {
+    AOT32MemoryArena memory;
+    assert(memory.reserve());
+    Legacy32GuestHeap heap(memory);
+    CAbi32RecipeRuntime runtime(memory, heap);
+    CAbi32Record contract;
+    contract.kind = CAbi32SymbolKind::Function;
+    Arm32State state{};
+
+    contract.recipe = "ctype-tolower";
+    state.r[0] = 'Q';
+    assert(runtime.invoke(contract, state, {}));
+    assert(state.r[0] == 'q');
+    contract.recipe = "ctype-toupper";
+    state.r[0] = 'm';
+    assert(runtime.invoke(contract, state, {}));
+    assert(state.r[0] == 'M');
+    contract.recipe = "ctype-maskrune";
+    state.r[0] = 'F';
+    state.r[1] = 0x00010000U;
+    assert(runtime.invoke(contract, state, {}));
+    assert(state.r[0] == 0x00010000U);
 }
 
 void testFortifiedMemoryRecipes() {
@@ -317,6 +494,32 @@ void testTimeAndPthreadRecipes() {
     state.r[0] = mutex;
     status = runtime.invoke(contract, state, {});
     assert(!status && status.code == mosaic::core::StatusCode::InvalidArgument);
+
+    constexpr uint32_t recursiveAttributes = kDataBase + 0x800U;
+    constexpr uint32_t recursiveMutex = kDataBase + 0x840U;
+    contract.recipe = "pthread-mutexattr-init";
+    state.r[0] = recursiveAttributes;
+    assert(runtime.invoke(contract, state, {}));
+    contract.recipe = "pthread-mutexattr-settype";
+    state.r[0] = recursiveAttributes;
+    state.r[1] = 2U;
+    assert(runtime.invoke(contract, state, {}));
+    contract.recipe = "pthread-mutex-init";
+    state.r[0] = recursiveMutex;
+    state.r[1] = recursiveAttributes;
+    assert(runtime.invoke(contract, state, {}));
+    contract.recipe = "pthread-mutex-lock";
+    state.r[0] = recursiveMutex;
+    assert(runtime.invoke(contract, state, {}));
+    state.r[0] = recursiveMutex;
+    assert(runtime.invoke(contract, state, {}));
+    contract.recipe = "pthread-mutex-unlock";
+    state.r[0] = recursiveMutex;
+    assert(runtime.invoke(contract, state, {}));
+    assert(runtime.pthreadRuntime().mutexLocked(recursiveMutex));
+    state.r[0] = recursiveMutex;
+    assert(runtime.invoke(contract, state, {}));
+    assert(!runtime.pthreadRuntime().mutexLocked(recursiveMutex));
 }
 
 void testSocketRecipeOwnership() {
@@ -407,6 +610,9 @@ int main() {
     testPrintfBufferRecipe();
     testFortifiedPrintfBufferRecipe();
     testVfsChdirRecipe();
+    testScanfStringRecipe();
+    testMath64Recipes();
+    testCTypeRecipes();
     testFortifiedMemoryRecipes();
     testCompilerArithmeticRecipes();
     testRandomRecipes();

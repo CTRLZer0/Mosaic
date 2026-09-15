@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +23,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -41,6 +43,9 @@ constexpr uint32_t kDispatchOnceContinuation = 0xf0fff004U;
 constexpr uint32_t kDispatchBlockContinuation = 0xf0fff008U;
 constexpr uint32_t kUIKitHostLifecycleContinuation = 0xf0fff00cU;
 constexpr uint32_t kUIKitTableContinuation = 0xf0fff010U;
+constexpr uint32_t kPthreadThreadExitContinuation = 0xf0fff014U;
+constexpr uint32_t kModuleInitializerContinuation = 0xf0fff018U;
+constexpr uint32_t kExitCallbackContinuation = 0xf0fff01cU;
 constexpr uint32_t kDispatchMainQueueHandle = 0xf0ffe100U;
 constexpr uint32_t kDispatchGlobalQueueHandle = 0xf0ffe104U;
 constexpr uint8_t kUILifecycleIdle = 0U;
@@ -53,6 +58,11 @@ core::Status invalid(std::string_view message) {
 }
 core::Status unsupported(std::string_view message) {
     return core::Status::error(core::StatusCode::Unsupported, message);
+}
+
+uint64_t monotonicMicros() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
 std::string_view canonicalSymbol(std::string_view symbol) {
@@ -490,7 +500,10 @@ bool Legacy32PlatformRuntime::ownsTarget(uint32_t guestAddress) const {
            guestAddress == kDispatchOnceContinuation ||
            guestAddress == kDispatchBlockContinuation ||
            guestAddress == kUIKitHostLifecycleContinuation ||
-           guestAddress == kUIKitTableContinuation;
+           guestAddress == kUIKitTableContinuation ||
+           guestAddress == kPthreadThreadExitContinuation ||
+           guestAddress == kModuleInitializerContinuation ||
+           guestAddress == kExitCallbackContinuation;
 }
 
 core::Status Legacy32PlatformRuntime::ensurePlatformDataPage(uint32_t guestAddress) {
@@ -763,12 +776,46 @@ bool Legacy32PlatformRuntime::consumeProcessExit(AOT32ProcessExit& processExit) 
     return true;
 }
 
+core::Status Legacy32PlatformRuntime::beginModuleInitializers(
+    Arm32State& state, std::span<const uint32_t> encodedTargets,
+    const std::array<uint32_t, 4>& arguments) {
+    if (moduleInitializerContext_.has_value()) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 module initializer sequence is already active");
+    }
+    if (encodedTargets.empty()) return core::Status::ok();
+    for (const uint32_t target : encodedTargets) {
+        if ((target & ~uint32_t{1U}) == 0U) {
+            return invalid("Legacy32 module initializer sequence contains a null target");
+        }
+    }
+
+    ModuleInitializerContext context;
+    context.processEntryState = state;
+    context.arguments = arguments;
+    context.encodedTargets.assign(encodedTargets.begin(), encodedTargets.end());
+    context.nextIndex = 1U;
+    moduleInitializerContext_ = std::move(context);
+
+    const uint32_t first = moduleInitializerContext_->encodedTargets.front();
+    state = moduleInitializerContext_->processEntryState;
+    for (size_t index = 0; index < arguments.size(); ++index)
+        state.r[index] = arguments[index];
+    state.lr = kModuleInitializerContinuation;
+    state.pc = first & ~uint32_t{1U};
+    state.setThumb((first & 1U) != 0U);
+    return core::Status::ok();
+}
+
 core::Status Legacy32PlatformRuntime::invoke(uint32_t guestAddress, Arm32State& state) {
     pendingGuestTransfer_.reset();
     if (guestAddress == kUIKitLifecycleContinuation || guestAddress == kDispatchOnceContinuation ||
         guestAddress == kDispatchBlockContinuation ||
         guestAddress == kUIKitHostLifecycleContinuation ||
-        guestAddress == kUIKitTableContinuation) {
+        guestAddress == kUIKitTableContinuation ||
+        guestAddress == kPthreadThreadExitContinuation ||
+        guestAddress == kModuleInitializerContinuation ||
+        guestAddress == kExitCallbackContinuation) {
         return invokeRuntimeContinuation(guestAddress, state);
     }
     const auto* entry = imports_.find(guestAddress);
@@ -1766,6 +1813,52 @@ core::Status Legacy32PlatformRuntime::invokeUIKit(std::string_view symbol, Arm32
 
 core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAddress,
                                                                 Arm32State& state) {
+    if (guestAddress == kExitCallbackContinuation) {
+        if (!exitSequenceCode_.has_value()) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "Legacy32 exit callback continuation has no active sequence");
+        }
+        if (!exitCallbacks_.empty()) {
+            const ExitCallback callback = exitCallbacks_.back();
+            exitCallbacks_.pop_back();
+            state.r[0] = callback.argument;
+            state.r[1] = state.r[2] = state.r[3] = 0U;
+            state.lr = kExitCallbackContinuation;
+            pendingGuestTransfer_ = AOT32GuestTransfer{callback.function};
+            return core::Status::ok();
+        }
+        pendingProcessExit_ = *exitSequenceCode_;
+        exitSequenceCode_.reset();
+        state.r[0] = 0U;
+        return core::Status::ok();
+    }
+    if (guestAddress == kModuleInitializerContinuation) {
+        if (!moduleInitializerContext_.has_value()) {
+            return core::Status::error(
+                core::StatusCode::IntegrityFailure,
+                "Legacy32 module initializer continuation has no active context");
+        }
+        auto& context = *moduleInitializerContext_;
+        if (context.nextIndex < context.encodedTargets.size()) {
+            const uint32_t target = context.encodedTargets[context.nextIndex++];
+            state = context.processEntryState;
+            for (size_t index = 0; index < context.arguments.size(); ++index)
+                state.r[index] = context.arguments[index];
+            state.lr = kModuleInitializerContinuation;
+            pendingGuestTransfer_ = AOT32GuestTransfer{target};
+            return core::Status::ok();
+        }
+
+        const Arm32State processEntryState = context.processEntryState;
+        const uint32_t encodedEntry = processEntryState.pc |
+            (processEntryState.thumb() ? uint32_t{1U} : uint32_t{0U});
+        moduleInitializerContext_.reset();
+        state = processEntryState;
+        pendingGuestTransfer_ = AOT32GuestTransfer{encodedEntry};
+        return core::Status::ok();
+    }
+    if (guestAddress == kPthreadThreadExitContinuation)
+        return finishCurrentGuestThread(state);
     if (guestAddress == kUIKitTableContinuation) {
         if (uikitTableReloadStack_.empty()) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
@@ -2799,9 +2892,352 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
     return scheduleUIKitCallbacks();
 }
 
+core::Status Legacy32PlatformRuntime::switchToNextGuestThread(Arm32State& state,
+                                                                   bool& switched) {
+    switched = false;
+    auto makeReady = [&](size_t index) {
+        auto& thread = guestThreads_[index];
+        if (thread.runState == GuestThreadRunState::Ready ||
+            thread.runState == GuestThreadRunState::Running ||
+            thread.runState == GuestThreadRunState::Exited)
+            return;
+        thread.runState = GuestThreadRunState::Ready;
+        readyGuestThreads_.push_back(index);
+    };
+    auto wakeSleeping = [&] {
+        const uint64_t now = monotonicMicros();
+        for (size_t index = 0; index < guestThreads_.size(); ++index) {
+            auto& thread = guestThreads_[index];
+            if (thread.runState == GuestThreadRunState::Sleeping &&
+                thread.wakeDeadlineMicros <= now)
+                makeReady(index);
+        }
+    };
+
+    wakeSleeping();
+    while (readyGuestThreads_.empty()) {
+        uint64_t earliest = std::numeric_limits<uint64_t>::max();
+        for (const auto& thread : guestThreads_) {
+            if (thread.runState == GuestThreadRunState::Sleeping)
+                earliest = std::min(earliest, thread.wakeDeadlineMicros);
+        }
+        if (earliest == std::numeric_limits<uint64_t>::max())
+            return unsupported("Legacy32 guest threads are deadlocked with no runnable context");
+        const uint64_t now = monotonicMicros();
+        if (earliest > now)
+            std::this_thread::sleep_for(std::chrono::microseconds(earliest - now));
+        wakeSleeping();
+    }
+
+    size_t next = std::numeric_limits<size_t>::max();
+    while (!readyGuestThreads_.empty()) {
+        const size_t candidate = readyGuestThreads_.front();
+        readyGuestThreads_.pop_front();
+        if (candidate < guestThreads_.size() &&
+            guestThreads_[candidate].runState == GuestThreadRunState::Ready) {
+            next = candidate;
+            break;
+        }
+    }
+    if (next == std::numeric_limits<size_t>::max())
+        return switchToNextGuestThread(state, switched);
+
+    auto& thread = guestThreads_[next];
+    thread.runState = GuestThreadRunState::Running;
+    currentGuestThread_ = next;
+    state = thread.state;
+    const uint32_t target = state.pc | (state.thumb() ? 1U : 0U);
+    if (target == 0U)
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 scheduler selected a null guest PC");
+    pendingGuestTransfer_ = AOT32GuestTransfer{target};
+    switched = true;
+    if (const char* trace = std::getenv("MOSAIC_LEGACY32_TRACE");
+        trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+        std::fprintf(stderr, "[legacy32-thread] switch handle=%08x pc=%08x sp=%08x\n",
+                     thread.handle, target, state.sp);
+    }
+    return core::Status::ok();
+}
+
+void Legacy32PlatformRuntime::wakeGuestThreadWaiters(uint32_t mutex) {
+    if (cAbiRecipes_.pthreadRuntime().mutexLocked(mutex))
+        return;
+    for (size_t index = 0; index < guestThreads_.size(); ++index) {
+        auto& thread = guestThreads_[index];
+        const bool mutexWait = thread.runState == GuestThreadRunState::WaitingMutex &&
+                               thread.waitObject == mutex;
+        const bool conditionWait = thread.runState == GuestThreadRunState::WaitingCondition &&
+                                   thread.conditionSignaled && thread.waitMutex == mutex;
+        if (!mutexWait && !conditionWait)
+            continue;
+        int32_t result = 0;
+        auto status = cAbiRecipes_.pthreadRuntime().lockMutex(mutex, result, thread.handle);
+        if (!status || result != 0)
+            return;
+        thread.state.r[0] = 0U;
+        thread.waitObject = 0U;
+        thread.waitMutex = 0U;
+        thread.conditionSignaled = false;
+        thread.runState = GuestThreadRunState::Ready;
+        readyGuestThreads_.push_back(index);
+        return;
+    }
+}
+
+core::Status Legacy32PlatformRuntime::invokePthreadCreate(Arm32State& state) {
+    constexpr uint32_t kThreadStackSize = 1024U * 1024U;
+    constexpr size_t kMaximumGuestThreads = 64U;
+    const uint32_t threadOut = state.r[0];
+    const uint32_t startRoutine = state.r[2];
+    const uint32_t argument = state.r[3];
+    if (startRoutine == 0U ||
+        !memory_.validate(startRoutine & ~uint32_t{1U}, 2U, MemoryAccess::Execute)) {
+        state.r[0] = EINVAL;
+        return core::Status::ok();
+    }
+    if (guestThreads_.size() >= kMaximumGuestThreads || nextGuestThreadHandle_ < 0xf0ff5000U) {
+        state.r[0] = EAGAIN;
+        return core::Status::ok();
+    }
+
+    if (!currentGuestThread_.has_value()) {
+        GuestThreadContext mainThread;
+        mainThread.handle = nextGuestThreadHandle_;
+        nextGuestThreadHandle_ -= 4U;
+        mainThread.state = state;
+        mainThread.runState = GuestThreadRunState::Running;
+        guestThreads_.push_back(mainThread);
+        currentGuestThread_ = 0U;
+    }
+
+    uint32_t stackBase = 0U;
+    auto status = heap_.allocateZeroed(1U, kThreadStackSize, stackBase);
+    if (!status) {
+        state.r[0] = EAGAIN;
+        return core::Status::ok();
+    }
+    const uint32_t handle = nextGuestThreadHandle_;
+    nextGuestThreadHandle_ -= 4U;
+    if (threadOut != 0U) {
+        status = writeGuestU32(memory_, threadOut, handle);
+        if (!status) {
+            (void)heap_.deallocate(stackBase);
+            return status;
+        }
+    }
+
+    const size_t parentIndex = *currentGuestThread_;
+    state.r[0] = 0U;
+    Arm32State parentState = state;
+    const uint32_t parentReturn = state.lr;
+    parentState.pc = parentReturn & ~uint32_t{1U};
+    parentState.setThumb((parentReturn & 1U) != 0U);
+    auto& parent = guestThreads_[parentIndex];
+    parent.state = parentState;
+    parent.runState = GuestThreadRunState::Ready;
+    // Run the newly created context immediately, but keep its direct creator at
+    // the front of the queue. Nested pthread_create therefore returns to the
+    // creating guest thread before unrelated older contexts.
+    readyGuestThreads_.push_front(parentIndex);
+
+    GuestThreadContext child;
+    child.handle = handle;
+    child.stackBase = stackBase;
+    child.stackSize = kThreadStackSize;
+    child.runState = GuestThreadRunState::Running;
+    child.state = state;
+    child.state.r.fill(0U);
+    child.state.ext.fill(0U);
+    child.state.r[0] = argument;
+    child.state.sp = (stackBase + kThreadStackSize - 16U) & ~uint32_t{0xfU};
+    child.state.lr = kPthreadThreadExitContinuation;
+    child.state.pc = startRoutine & ~uint32_t{1U};
+    child.state.setThumb((startRoutine & 1U) != 0U);
+    child.state.fpscr = 0U;
+    guestThreads_.push_back(child);
+    currentGuestThread_ = guestThreads_.size() - 1U;
+    state = child.state;
+    pendingGuestTransfer_ = AOT32GuestTransfer{startRoutine};
+
+    if (const char* trace = std::getenv("MOSAIC_LEGACY32_TRACE");
+        trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+        std::fprintf(stderr,
+                     "[legacy32-thread] create handle=%08x start=%08x arg=%08x stack=%08x-%08x\n",
+                     handle, startRoutine, argument, stackBase, stackBase + kThreadStackSize);
+    }
+    return core::Status::ok();
+}
+
+core::Status Legacy32PlatformRuntime::invokePthreadSetSchedParam(Arm32State& state) {
+    const uint32_t handle = state.r[0];
+    const bool known = std::any_of(guestThreads_.begin(), guestThreads_.end(),
+                                   [&](const GuestThreadContext& thread) {
+                                       return thread.handle == handle &&
+                                              thread.runState != GuestThreadRunState::Exited;
+                                   });
+    state.r[0] = known || guestThreads_.empty() ? 0U : static_cast<uint32_t>(ESRCH);
+    return core::Status::ok();
+}
+
+core::Status Legacy32PlatformRuntime::finishCurrentGuestThread(Arm32State& state) {
+    if (!currentGuestThread_.has_value() || *currentGuestThread_ >= guestThreads_.size())
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 pthread exit has no current guest thread");
+    auto& current = guestThreads_[*currentGuestThread_];
+    current.runState = GuestThreadRunState::Exited;
+    if (current.stackBase != 0U) {
+        (void)heap_.deallocate(current.stackBase);
+        current.stackBase = 0U;
+    }
+    bool switched = false;
+    auto status = switchToNextGuestThread(state, switched);
+    if (!status)
+        return status;
+    if (!switched)
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 pthread exit did not select a runnable thread");
+    return core::Status::ok();
+}
+
+core::Status Legacy32PlatformRuntime::invokeScheduledPthread(std::string_view symbol,
+                                                             Arm32State& state,
+                                                             bool& handled) {
+    handled = true;
+    if (symbol == "pthread_create")
+        return invokePthreadCreate(state);
+    if (symbol == "pthread_setschedparam")
+        return invokePthreadSetSchedParam(state);
+
+    auto saveCurrentReturn = [&](GuestThreadRunState runState, uint32_t waitObject,
+                                 uint32_t waitMutex, uint64_t wakeDeadline) -> core::Status {
+        if (!currentGuestThread_.has_value() || *currentGuestThread_ >= guestThreads_.size())
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "Legacy32 scheduler lost the current guest thread");
+        Arm32State saved = state;
+        const uint32_t rawReturn = state.lr;
+        saved.pc = rawReturn & ~uint32_t{1U};
+        saved.setThumb((rawReturn & 1U) != 0U);
+        auto& thread = guestThreads_[*currentGuestThread_];
+        thread.state = saved;
+        thread.runState = runState;
+        thread.waitObject = waitObject;
+        thread.waitMutex = waitMutex;
+        thread.wakeDeadlineMicros = wakeDeadline;
+        return core::Status::ok();
+    };
+
+    if (symbol == "usleep") {
+        if (guestThreads_.size() <= 1U) {
+            handled = false;
+            return core::Status::ok();
+        }
+        const uint32_t delay = std::min(state.r[0], 999999U);
+        state.r[0] = 0U;
+        auto status = saveCurrentReturn(GuestThreadRunState::Sleeping, 0U, 0U,
+                                        monotonicMicros() + delay);
+        if (!status) return status;
+        bool switched = false;
+        return switchToNextGuestThread(state, switched);
+    }
+
+    if (symbol == "pthread_cond_signal") {
+        const uint32_t condition = state.r[0];
+        int32_t result = 0;
+        auto status = cAbiRecipes_.pthreadRuntime().signalCondition(condition, result);
+        state.r[0] = static_cast<uint32_t>(result);
+        if (!status) return status;
+        for (auto& thread : guestThreads_) {
+            if (thread.runState == GuestThreadRunState::WaitingCondition &&
+                thread.waitObject == condition) {
+                thread.conditionSignaled = true;
+                wakeGuestThreadWaiters(thread.waitMutex);
+                break;
+            }
+        }
+        return core::Status::ok();
+    }
+
+    if (symbol == "pthread_cond_wait") {
+        if (guestThreads_.size() <= 1U) {
+            handled = false;
+            return core::Status::ok();
+        }
+        const uint32_t condition = state.r[0];
+        const uint32_t mutex = state.r[1];
+        int32_t result = 0;
+        const uint32_t owner = currentGuestThread_.has_value()
+            ? guestThreads_[*currentGuestThread_].handle : 1U;
+        auto status = cAbiRecipes_.pthreadRuntime().beginConditionWait(condition, mutex, result, owner);
+        if (!status) return status;
+        state.r[0] = static_cast<uint32_t>(result);
+        status = saveCurrentReturn(GuestThreadRunState::WaitingCondition, condition, mutex, 0U);
+        if (!status) return status;
+        bool switched = false;
+        return switchToNextGuestThread(state, switched);
+    }
+
+    if (symbol == "pthread_mutex_lock") {
+        const uint32_t mutex = state.r[0];
+        int32_t result = 0;
+        const uint32_t owner = currentGuestThread_.has_value()
+            ? guestThreads_[*currentGuestThread_].handle : 1U;
+        auto status = cAbiRecipes_.pthreadRuntime().lockMutex(mutex, result, owner);
+        if (status) {
+            state.r[0] = static_cast<uint32_t>(result);
+            return status;
+        }
+        if (status.code != core::StatusCode::Unsupported || guestThreads_.size() <= 1U)
+            return status;
+        state.r[0] = 0U;
+        status = saveCurrentReturn(GuestThreadRunState::WaitingMutex, mutex, 0U, 0U);
+        if (!status) return status;
+        bool switched = false;
+        return switchToNextGuestThread(state, switched);
+    }
+
+    if (symbol == "pthread_mutex_unlock") {
+        const uint32_t mutex = state.r[0];
+        int32_t result = 0;
+        const uint32_t owner = currentGuestThread_.has_value()
+            ? guestThreads_[*currentGuestThread_].handle : 1U;
+        auto status = cAbiRecipes_.pthreadRuntime().unlockMutex(mutex, result, owner);
+        state.r[0] = static_cast<uint32_t>(result);
+        if (!status) return status;
+        wakeGuestThreadWaiters(mutex);
+        return core::Status::ok();
+    }
+
+    handled = false;
+    return core::Status::ok();
+}
+
 core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, Arm32State& state) {
+    bool pthreadHandled = false;
+    auto pthreadStatus = invokeScheduledPthread(symbol, state, pthreadHandled);
+    if (pthreadHandled)
+        return pthreadStatus;
     if (const auto* contract = cAbiCatalog_.find(symbol);
         contract != nullptr && !contract->recipe.empty()) {
+        if (contract->recipe == "cxx-atexit-register" ||
+            contract->recipe == "c-atexit-register") {
+            const uint32_t function = state.r[0];
+            if (function == 0U) {
+                state.r[0] = static_cast<uint32_t>(EINVAL);
+                return core::Status::ok();
+            }
+            const uint32_t pc = function & ~uint32_t{1U};
+            if (!memory_.validate(pc, 2U, MemoryAccess::Execute) &&
+                !imports_.ownsCallable(pc)) {
+                return invalid("Legacy32 atexit registered a non-executable guest callback");
+            }
+            ExitCallback callback;
+            callback.function = function;
+            callback.argument = contract->recipe == "cxx-atexit-register" ? state.r[1] : 0U;
+            exitCallbacks_.push_back(callback);
+            state.r[0] = 0U;
+            return core::Status::ok();
+        }
         if (contract->recipe == "cf-uuid-create" || contract->recipe == "cf-uuid-create-string") {
             if (!objcRuntime_)
                 return unsupported("Legacy32 CoreFoundation UUID bridge requires Foundation");
@@ -2865,7 +3301,20 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
         return core::Status::ok();
     }
     if (symbol == "exit" || symbol == "_exit") {
-        pendingProcessExit_ = static_cast<int32_t>(state.r[0]);
+        const int32_t exitCode = static_cast<int32_t>(state.r[0]);
+        // _exit is the immediate POSIX termination primitive; exit runs registered
+        // C/C++ callbacks in reverse registration order before terminating.
+        if (symbol == "_exit" || exitCallbacks_.empty()) {
+            pendingProcessExit_ = exitCode;
+            return core::Status::ok();
+        }
+        exitSequenceCode_ = exitCode;
+        const ExitCallback callback = exitCallbacks_.back();
+        exitCallbacks_.pop_back();
+        state.r[0] = callback.argument;
+        state.r[1] = state.r[2] = state.r[3] = 0U;
+        state.lr = kExitCallbackContinuation;
+        pendingGuestTransfer_ = AOT32GuestTransfer{callback.function};
         return core::Status::ok();
     }
     if (symbol.starts_with("CGContext")) {

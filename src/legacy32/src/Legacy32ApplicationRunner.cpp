@@ -6,6 +6,7 @@
 #include <Legacy32ApplicationRunner.h>
 
 #include <AOT32MemoryArena.h>
+#include <AOT32SeedDiscovery.h>
 #include <AppleObjC32HostRuntime.h>
 #include <CAbi32Catalog.h>
 #include <Darwin32ProcessBootstrap.h>
@@ -19,9 +20,12 @@
 #include "host/Legacy32HostServices.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <memory>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -91,6 +95,66 @@ core::Status initialStateFor(const Dyld32LoadedImageSet& loaded, Arm32State& sta
     state = {};
     state.pc = loaded.entryAddress;
     state.setThumb(found->thumb);
+    return core::Status::ok();
+}
+
+core::Status collectModuleInitializers(const GuestAddressSpace& memory,
+                                       const Dyld32LoadedImageSet& loaded,
+                                       std::vector<uint32_t>& targets) {
+    targets.clear();
+    if (loaded.images.size() != loaded.graph.nodes.size() ||
+        loaded.layouts.size() != loaded.graph.nodes.size()) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 image graph/layout cardinality is inconsistent");
+    }
+
+    std::vector<uint8_t> marks(loaded.graph.nodes.size(), 0U);
+    std::vector<size_t> order;
+    order.reserve(loaded.graph.nodes.size());
+    std::function<core::Status(size_t)> visit = [&](size_t nodeIndex) -> core::Status {
+        if (nodeIndex >= loaded.graph.nodes.size()) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "Legacy32 dependency edge targets an invalid initializer node");
+        }
+        if (marks[nodeIndex] == 2U) return core::Status::ok();
+        if (marks[nodeIndex] == 1U) return core::Status::ok(); // dyld cycle: initialize once.
+        marks[nodeIndex] = 1U;
+        for (const auto& dependency : loaded.graph.nodes[nodeIndex].dependencies) {
+            if (dependency.platform || dependency.missingWeak ||
+                dependency.targetNode == std::numeric_limits<size_t>::max()) continue;
+            auto status = visit(dependency.targetNode);
+            if (!status) return status;
+        }
+        marks[nodeIndex] = 2U;
+        order.push_back(nodeIndex);
+        return core::Status::ok();
+    };
+
+    auto status = visit(loaded.graph.mainNode);
+    if (!status) return status;
+    for (size_t nodeIndex = 0; nodeIndex < loaded.graph.nodes.size(); ++nodeIndex) {
+        if (marks[nodeIndex] == 0U) {
+            status = visit(nodeIndex);
+            if (!status) return status;
+        }
+    }
+
+    std::vector<AOT32BlockKey> seeds;
+    for (const size_t nodeIndex : order) {
+        seeds.clear();
+        status = AOT32SeedDiscovery::appendModuleInitializers(
+            memory, loaded.images[nodeIndex].image, loaded.layouts[nodeIndex].slide, seeds);
+        if (!status) return status;
+        if (seeds.size() > std::numeric_limits<size_t>::max() - targets.size()) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "Legacy32 module initializer target count overflows");
+        }
+        targets.reserve(targets.size() + seeds.size());
+        for (const auto& seed : seeds) {
+            targets.push_back(seed.guestPC |
+                (seed.mode == AOT32BlockMode::Thumb ? uint32_t{1U} : uint32_t{0U}));
+        }
+    }
     return core::Status::ok();
 }
 
@@ -218,6 +282,11 @@ core::Status Legacy32ApplicationRunner::run(const Legacy32ApplicationRunConfig& 
         return status;
     state.sp = bootstrap.stackPointer;
 
+    std::vector<uint32_t> moduleInitializers;
+    status = collectModuleInitializers(preparationMemory, loaded, moduleInitializers);
+    if (!status)
+        return status;
+
     ObjC32ABICatalog objcCatalog;
     status = buildLegacy32ObjCCatalog(preparationMemory, loaded, objcCatalog);
     if (!status)
@@ -278,6 +347,11 @@ core::Status Legacy32ApplicationRunner::run(const Legacy32ApplicationRunConfig& 
                                             std::move(objcCatalog), &syscalls,
                                             std::move(cAbiCatalog), config.guestBundlePath);
     status = platformRuntime.initializePlatformData();
+    if (!status)
+        return status;
+    const std::array<uint32_t, 4> initializerArguments{
+        bootstrap.argc, bootstrap.argvAddress, bootstrap.envpAddress, bootstrap.appleAddress};
+    status = platformRuntime.beginModuleInitializers(state, moduleInitializers, initializerArguments);
     if (!status)
         return status;
 

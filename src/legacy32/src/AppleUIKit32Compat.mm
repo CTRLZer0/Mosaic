@@ -34,6 +34,7 @@ char gSuperviewKey;
 char gSubviewsKey;
 char gHiddenKey;
 char gOpaqueKey;
+char gClearsContextBeforeDrawingKey;
 char gAlphaKey;
 char gBackgroundColorKey;
 char gTextKey;
@@ -79,6 +80,11 @@ char gScrollEnabledKey;
 char gShowsHorizontalScrollIndicatorKey;
 char gShowsVerticalScrollIndicatorKey;
 char gUserInteractionEnabledKey;
+char gMultipleTouchEnabledKey;
+char gExclusiveTouchKey;
+char gClipsToBoundsKey;
+char gContentModeKey;
+char gAutoresizesSubviewsKey;
 char gTextAlignmentKey;
 char gTextColorKey;
 char gFontKey;
@@ -246,6 +252,16 @@ BOOL viewIsOpaque(id self, SEL) {
     return value != nil ? value.boolValue : YES;
 }
 
+void viewSetClearsContextBeforeDrawing(id self, SEL, BOOL clears) {
+    objc_setAssociatedObject(self, &gClearsContextBeforeDrawingKey, @(clears),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+BOOL viewClearsContextBeforeDrawing(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gClearsContextBeforeDrawingKey);
+    return value != nil ? value.boolValue : YES;
+}
+
 void viewSetAlpha(id self, SEL, double alpha) {
     objc_setAssociatedObject(self, &gAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -286,6 +302,41 @@ void viewSetUserInteractionEnabled(id self, SEL, BOOL enabled) {
 }
 BOOL viewUserInteractionEnabled(id self, SEL) {
     NSNumber* value = objc_getAssociatedObject(self, &gUserInteractionEnabledKey);
+    return value == nil ? YES : value.boolValue;
+}
+void viewSetMultipleTouchEnabled(id self, SEL, BOOL enabled) {
+    objc_setAssociatedObject(self, &gMultipleTouchEnabledKey, @(enabled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+BOOL viewMultipleTouchEnabled(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gMultipleTouchEnabledKey);
+    return value != nil ? value.boolValue : NO;
+}
+void viewSetExclusiveTouch(id self, SEL, BOOL enabled) {
+    objc_setAssociatedObject(self, &gExclusiveTouchKey, @(enabled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+BOOL viewExclusiveTouch(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gExclusiveTouchKey);
+    return value != nil ? value.boolValue : NO;
+}
+void viewSetClipsToBounds(id self, SEL, BOOL enabled) {
+    objc_setAssociatedObject(self, &gClipsToBoundsKey, @(enabled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+BOOL viewClipsToBounds(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gClipsToBoundsKey);
+    return value != nil ? value.boolValue : NO;
+}
+void viewSetContentMode(id self, SEL, int32_t mode) {
+    objc_setAssociatedObject(self, &gContentModeKey, @(mode), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+int32_t viewContentMode(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gContentModeKey);
+    return value != nil ? value.intValue : 0;
+}
+void viewSetAutoresizesSubviews(id self, SEL, BOOL enabled) {
+    objc_setAssociatedObject(self, &gAutoresizesSubviewsKey, @(enabled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+BOOL viewAutoresizesSubviews(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gAutoresizesSubviewsKey);
     return value == nil ? YES : value.boolValue;
 }
 void viewAddGestureRecognizer(id, SEL, id) {
@@ -482,6 +533,33 @@ void controllerSetTitle(id self, SEL, id title) {
 
 id controllerTitle(id self, SEL) {
     return objc_getAssociatedObject(self, &gTitleKey);
+}
+
+int32_t controllerInterfaceOrientation(id, SEL) {
+    if (gSharedApplication != nil) {
+        NSNumber* value = objc_getAssociatedObject(gSharedApplication, &gStatusBarOrientationKey);
+        if (value != nil)
+            return value.intValue;
+    }
+    return 1; // UIInterfaceOrientationPortrait
+}
+BOOL controllerShouldAutorotate(id, SEL) {
+    return YES;
+}
+BOOL controllerShouldAutorotateToInterfaceOrientation(id, SEL, int32_t) {
+    return YES;
+}
+uint32_t controllerSupportedInterfaceOrientations(id, SEL) {
+    return 0x1eU; // UIInterfaceOrientationMaskAll
+}
+int32_t controllerPreferredInterfaceOrientation(id self, SEL command) {
+    return controllerInterfaceOrientation(self, command);
+}
+void controllerRotationNoop(id, SEL, int32_t) {
+}
+void controllerRotationDurationNoop(id, SEL, int32_t, double) {
+}
+void controllerSetNeedsOrientationUpdate(id, SEL) {
 }
 
 void controllerSetTabBarItem(id self, SEL, id item) {
@@ -928,6 +1006,12 @@ void* imageCGImage(id, SEL) {
 id imageStretchable(id self, SEL, int32_t, int32_t) {
     return self;
 }
+id imageInitObject(id self, SEL, id) {
+    return self;
+}
+id imageInitObjectDouble(id self, SEL, id, double) {
+    return self;
+}
 void imageDrawInRect(id, SEL, CGRect) {
 }
 void pathPoint(id, SEL, CGPoint) {
@@ -1099,6 +1183,20 @@ id screenMainScreen(id receiver, SEL) {
     return gMainScreen;
 }
 
+id screenScreens(id receiver, SEL command) {
+    id main = screenMainScreen(receiver, command);
+    return main != nil ? @[ main ] : @[];
+}
+id screenAvailableModes(id, SEL) {
+    return @[];
+}
+id screenCurrentMode(id, SEL) {
+    return nil;
+}
+float screenBrightness(id, SEL) {
+    return 1.0f;
+}
+
 CGRect screenBounds(id, SEL) {
     const char* widthText = std::getenv("MOSAIC_LEGACY32_SCREEN_WIDTH");
     const char* heightText = std::getenv("MOSAIC_LEGACY32_SCREEN_HEIGHT");
@@ -1183,6 +1281,10 @@ void registerUIView() {
     addInstanceMethod(cls, "setOpaque:", reinterpret_cast<IMP>(viewSetOpaque), "v@:B");
     addInstanceMethod(cls, "isOpaque", reinterpret_cast<IMP>(viewIsOpaque), "B@:");
     addInstanceMethod(cls, "opaque", reinterpret_cast<IMP>(viewIsOpaque), "B@:");
+    addInstanceMethod(cls, "setClearsContextBeforeDrawing:",
+                      reinterpret_cast<IMP>(viewSetClearsContextBeforeDrawing), "v@:c");
+    addInstanceMethod(cls, "clearsContextBeforeDrawing",
+                      reinterpret_cast<IMP>(viewClearsContextBeforeDrawing), "c@:");
     addInstanceMethod(cls, "setAlpha:", reinterpret_cast<IMP>(viewSetAlpha), "v@:d");
     addInstanceMethod(cls, "alpha", reinterpret_cast<IMP>(viewAlpha), "d@:");
     addInstanceMethod(cls, "setTag:", reinterpret_cast<IMP>(viewSetTag), "v@:q");
@@ -1197,6 +1299,22 @@ void registerUIView() {
                       reinterpret_cast<IMP>(viewSetUserInteractionEnabled), "v@:B");
     addInstanceMethod(cls, "isUserInteractionEnabled",
                       reinterpret_cast<IMP>(viewUserInteractionEnabled), "B@:");
+    addInstanceMethod(cls, "setMultipleTouchEnabled:",
+                      reinterpret_cast<IMP>(viewSetMultipleTouchEnabled), "v@:c");
+    addInstanceMethod(cls, "isMultipleTouchEnabled",
+                      reinterpret_cast<IMP>(viewMultipleTouchEnabled), "c@:");
+    addInstanceMethod(cls, "setExclusiveTouch:", reinterpret_cast<IMP>(viewSetExclusiveTouch),
+                      "v@:c");
+    addInstanceMethod(cls, "isExclusiveTouch", reinterpret_cast<IMP>(viewExclusiveTouch), "c@:");
+    addInstanceMethod(cls, "setClipsToBounds:", reinterpret_cast<IMP>(viewSetClipsToBounds),
+                      "v@:c");
+    addInstanceMethod(cls, "clipsToBounds", reinterpret_cast<IMP>(viewClipsToBounds), "c@:");
+    addInstanceMethod(cls, "setContentMode:", reinterpret_cast<IMP>(viewSetContentMode), "v@:i");
+    addInstanceMethod(cls, "contentMode", reinterpret_cast<IMP>(viewContentMode), "i@:");
+    addInstanceMethod(cls, "setAutoresizesSubviews:",
+                      reinterpret_cast<IMP>(viewSetAutoresizesSubviews), "v@:c");
+    addInstanceMethod(cls, "autoresizesSubviews",
+                      reinterpret_cast<IMP>(viewAutoresizesSubviews), "c@:");
     addInstanceMethod(cls, "addGestureRecognizer:", reinterpret_cast<IMP>(viewAddGestureRecognizer),
                       "v@:@");
     addInstanceMethod(cls, "subviews", reinterpret_cast<IMP>(viewSubviews), "@@:");
@@ -1259,6 +1377,25 @@ void registerUIViewController() {
                       "@@:");
     addInstanceMethod(cls, "navigationController",
                       reinterpret_cast<IMP>(controllerNavigationController), "@@:");
+    addInstanceMethod(cls, "interfaceOrientation",
+                      reinterpret_cast<IMP>(controllerInterfaceOrientation), "i@:");
+    addInstanceMethod(cls, "shouldAutorotate", reinterpret_cast<IMP>(controllerShouldAutorotate),
+                      "c@:");
+    addInstanceMethod(cls, "shouldAutorotateToInterfaceOrientation:",
+                      reinterpret_cast<IMP>(controllerShouldAutorotateToInterfaceOrientation),
+                      "c@:i");
+    addInstanceMethod(cls, "supportedInterfaceOrientations",
+                      reinterpret_cast<IMP>(controllerSupportedInterfaceOrientations), "I@:");
+    addInstanceMethod(cls, "preferredInterfaceOrientationForPresentation",
+                      reinterpret_cast<IMP>(controllerPreferredInterfaceOrientation), "i@:");
+    addInstanceMethod(cls, "didRotateFromInterfaceOrientation:",
+                      reinterpret_cast<IMP>(controllerRotationNoop), "v@:i");
+    addInstanceMethod(cls, "willRotateToInterfaceOrientation:duration:",
+                      reinterpret_cast<IMP>(controllerRotationDurationNoop), "v@:id");
+    addInstanceMethod(cls, "willAnimateRotationToInterfaceOrientation:duration:",
+                      reinterpret_cast<IMP>(controllerRotationDurationNoop), "v@:id");
+    addInstanceMethod(cls, "setNeedsUpdateOfSupportedInterfaceOrientations",
+                      reinterpret_cast<IMP>(controllerSetNeedsOrientationUpdate), "v@:");
 }
 
 void registerUINavigationController() {
@@ -1464,12 +1601,19 @@ void registerUIImage() {
     if (cls == Nil)
         return;
     addClassMethod(cls, "imageNamed:", reinterpret_cast<IMP>(objectFactoryObject), "@@:@");
+    addClassMethod(cls, "imageWithContentsOfFile:", reinterpret_cast<IMP>(objectFactoryObject),
+                   "@@:@");
     addClassMethod(cls, "imageWithData:", reinterpret_cast<IMP>(objectFactoryObject), "@@:@");
     addClassMethod(cls, "imageWithData:scale:", reinterpret_cast<IMP>(objectFactoryObjectDouble),
                    "@@:@d");
     addClassMethod(cls, "imageWithCGImage:", reinterpret_cast<IMP>(objectFactoryObject), "@@:^v");
     addClassMethod(cls, "imageWithCGImage:scale:orientation:",
                    reinterpret_cast<IMP>(objectFactoryObjectDoubleInteger), "@@:^vdi");
+    addInstanceMethod(cls, "initWithContentsOfFile:", reinterpret_cast<IMP>(imageInitObject),
+                      "@@:@");
+    addInstanceMethod(cls, "initWithData:", reinterpret_cast<IMP>(imageInitObject), "@@:@");
+    addInstanceMethod(cls, "initWithData:scale:", reinterpret_cast<IMP>(imageInitObjectDouble),
+                      "@@:@d");
     addInstanceMethod(cls, "scale", reinterpret_cast<IMP>(imageScale), "d@:");
     addInstanceMethod(cls, "size", reinterpret_cast<IMP>(imageSize), "{CGSize=dd}@:");
     addInstanceMethod(cls, "CGImage", reinterpret_cast<IMP>(imageCGImage), "^v@:");
@@ -1592,10 +1736,16 @@ void registerUIScreen() {
     if (cls == Nil)
         return;
     addClassMethod(cls, "mainScreen", reinterpret_cast<IMP>(screenMainScreen), "@@:");
+    addClassMethod(cls, "screens", reinterpret_cast<IMP>(screenScreens), "@@:");
     addInstanceMethod(cls, "bounds", reinterpret_cast<IMP>(screenBounds),
                       "{CGRect={CGPoint=dd}{CGSize=dd}}@:");
     addInstanceMethod(cls, "applicationFrame", reinterpret_cast<IMP>(screenBounds),
                       "{CGRect={CGPoint=dd}{CGSize=dd}}@:");
+    addInstanceMethod(cls, "nativeBounds", reinterpret_cast<IMP>(screenBounds),
+                      "{CGRect={CGPoint=dd}{CGSize=dd}}@:");
+    addInstanceMethod(cls, "availableModes", reinterpret_cast<IMP>(screenAvailableModes), "@@:");
+    addInstanceMethod(cls, "currentMode", reinterpret_cast<IMP>(screenCurrentMode), "@@:");
+    addInstanceMethod(cls, "brightness", reinterpret_cast<IMP>(screenBrightness), "f@:");
     addInstanceMethod(cls, "scale", reinterpret_cast<IMP>(screenScale), "d@:");
     addInstanceMethod(cls, "nativeScale", reinterpret_cast<IMP>(screenScale), "d@:");
 }
