@@ -47,6 +47,7 @@ constexpr uint32_t kPthreadThreadExitContinuation = 0xf0fff014U;
 constexpr uint32_t kModuleInitializerContinuation = 0xf0fff018U;
 constexpr uint32_t kExitCallbackContinuation = 0xf0fff01cU;
 constexpr uint32_t kStdlibComparatorContinuation = 0xf0fff020U;
+constexpr uint32_t kAudioQueueCallbackContinuation = 0xf0fff024U;
 constexpr uint32_t kDispatchMainQueueHandle = 0xf0ffe100U;
 constexpr uint32_t kDispatchGlobalQueueHandle = 0xf0ffe104U;
 constexpr uint8_t kUILifecycleIdle = 0U;
@@ -506,7 +507,8 @@ bool Legacy32PlatformRuntime::ownsTarget(uint32_t guestAddress) const {
            guestAddress == kPthreadThreadExitContinuation ||
            guestAddress == kModuleInitializerContinuation ||
            guestAddress == kExitCallbackContinuation ||
-           guestAddress == kStdlibComparatorContinuation;
+           guestAddress == kStdlibComparatorContinuation ||
+           guestAddress == kAudioQueueCallbackContinuation;
 }
 
 core::Status Legacy32PlatformRuntime::ensurePlatformDataPage(uint32_t guestAddress) {
@@ -819,7 +821,8 @@ core::Status Legacy32PlatformRuntime::invoke(uint32_t guestAddress, Arm32State& 
         guestAddress == kPthreadThreadExitContinuation ||
         guestAddress == kModuleInitializerContinuation ||
         guestAddress == kExitCallbackContinuation ||
-        guestAddress == kStdlibComparatorContinuation) {
+        guestAddress == kStdlibComparatorContinuation ||
+        guestAddress == kAudioQueueCallbackContinuation) {
         return invokeRuntimeContinuation(guestAddress, state);
     }
     const auto* entry = imports_.find(guestAddress);
@@ -849,8 +852,15 @@ core::Status Legacy32PlatformRuntime::invoke(uint32_t guestAddress, Arm32State& 
     } else {
         status = invokeLibSystem(symbol, state);
     }
-    if (status)
+    if (status) {
+        // Host asynchronous services never execute ARM32 directly. Opportunistically
+        // deliver completed work only at an already-safe guest/runtime boundary.
+        if (!pendingGuestTransfer_.has_value()) {
+            auto callbackStatus = schedulePendingAudioQueueCallback(state);
+            if (!callbackStatus) return callbackStatus;
+        }
         return status;
+    }
 
     std::string message = "Legacy32 platform import ";
     message.append(symbol);
@@ -1866,6 +1876,16 @@ core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAd
         auto status = stdlib_.resumeComparator(state, request);
         if (!status) return status;
         return scheduleStdlibComparator(request, state);
+    }
+    if (guestAddress == kAudioQueueCallbackContinuation) {
+        if (!audioQueueCallbackContext_.has_value()) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "Legacy32 AudioQueue continuation has no active context");
+        }
+        const Arm32State returnState = audioQueueCallbackContext_->returnState;
+        audioQueueCallbackContext_.reset();
+        state = returnState;
+        return schedulePendingAudioQueueCallback(state);
     }
     if (guestAddress == kPthreadThreadExitContinuation)
         return finishCurrentGuestThread(state);
@@ -3009,6 +3029,29 @@ core::Status Legacy32PlatformRuntime::scheduleStdlibComparator(
     state.r[3] = 0U;
     state.lr = kStdlibComparatorContinuation;
     pendingGuestTransfer_ = AOT32GuestTransfer{target};
+    return core::Status::ok();
+}
+
+core::Status Legacy32PlatformRuntime::schedulePendingAudioQueueCallback(Arm32State& state) {
+    if (audioQueueCallbackContext_.has_value()) return core::Status::ok();
+
+    Legacy32AudioQueueRuntime::CallbackRequest request;
+    if (!audioQueue_.pollCallback(request) || !request) return core::Status::ok();
+
+    const uint32_t pc = request.target & ~uint32_t{1U};
+    if (!memory_.validate(pc, 2U, MemoryAccess::Execute) && !imports_.ownsCallable(pc)) {
+        return invalid("Legacy32 AudioQueue callback target is not executable");
+    }
+
+    AudioQueueCallbackContext context;
+    context.returnState = state;
+    audioQueueCallbackContext_ = context;
+    state.r[0] = request.userData;
+    state.r[1] = request.queue;
+    state.r[2] = request.buffer;
+    state.r[3] = 0U;
+    state.lr = kAudioQueueCallbackContinuation;
+    pendingGuestTransfer_ = AOT32GuestTransfer{request.target};
     return core::Status::ok();
 }
 

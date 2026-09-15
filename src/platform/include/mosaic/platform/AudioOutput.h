@@ -25,8 +25,12 @@ class AudioOutputSink {
 public:
     virtual ~AudioOutputSink() = default;
     virtual core::Status open(const AudioOutputFormat& format) = 0;
-    virtual core::Status submit(std::span<const uint8_t> bytes) = 0;
+    // Submission tokens are opaque to the host backend and are returned only
+    // after the corresponding PCM buffer has completed playback. This lets
+    // guest runtimes schedule callbacks cooperatively on their own executor.
+    virtual core::Status submit(std::span<const uint8_t> bytes, uint64_t token) = 0;
     virtual core::Status start() = 0;
+    virtual bool pollCompleted(uint64_t& token) = 0;
     virtual void stop() noexcept = 0;
 };
 

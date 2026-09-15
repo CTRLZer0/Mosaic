@@ -72,6 +72,7 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     core::Status invokeScheduledPthread(std::string_view symbol, Arm32State& state, bool& handled);
     core::Status scheduleStdlibComparator(const Legacy32StdlibRuntime::CallbackRequest& request,
                                           Arm32State& state);
+    core::Status schedulePendingAudioQueueCallback(Arm32State& state);
     core::Status switchToNextGuestThread(Arm32State& state, bool& switched);
     core::Status finishCurrentGuestThread(Arm32State& state);
     void wakeGuestThreadWaiters(uint32_t mutex);
@@ -177,6 +178,10 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
         size_t nextIndex = 0U;
     };
     std::optional<ModuleInitializerContext> moduleInitializerContext_;
+    struct AudioQueueCallbackContext {
+        Arm32State returnState{};
+    };
+    std::optional<AudioQueueCallbackContext> audioQueueCallbackContext_;
     struct UIKitLifecycleCallbackContext {
         uint32_t returnAddress = 0;
         uint32_t resultR0 = 0;

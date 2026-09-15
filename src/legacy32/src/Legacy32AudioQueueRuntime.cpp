@@ -179,7 +179,7 @@ core::Status Legacy32AudioQueueRuntime::allocateBuffer(Arm32State& state) {
         (void)heap_.deallocate(structure);
         return status;
     }
-    buffers_[structure] = Buffer{structure, data, capacity, queueHandle};
+    buffers_[structure] = Buffer{structure, data, capacity, queueHandle, false};
     state.r[0] = 0U;
     return core::Status::ok();
 }
@@ -189,7 +189,8 @@ core::Status Legacy32AudioQueueRuntime::enqueueBuffer(Arm32State& state) {
     const uint32_t bufferAddress = state.r[1];
     auto queue = queues_.find(queueHandle);
     auto buffer = buffers_.find(bufferAddress);
-    if (queue == queues_.end() || buffer == buffers_.end() || buffer->second.owner != queueHandle) {
+    if (queue == queues_.end() || buffer == buffers_.end() ||
+        buffer->second.owner != queueHandle || buffer->second.inFlight) {
         state.r[0] = static_cast<uint32_t>(kParamError);
         return core::Status::ok();
     }
@@ -201,8 +202,10 @@ core::Status Legacy32AudioQueueRuntime::enqueueBuffer(Arm32State& state) {
         status = memory_.validate(buffer->second.data, byteSize, MemoryAccess::Read);
         if (!status) return status;
         status = queue->second.sink->submit(
-            std::span<const uint8_t>(memory_.base() + buffer->second.data, byteSize));
+            std::span<const uint8_t>(memory_.base() + buffer->second.data, byteSize),
+            bufferAddress);
         if (!status) return status;
+        buffer->second.inFlight = true;
     }
     state.r[0] = 0U;
     return core::Status::ok();
@@ -219,6 +222,31 @@ core::Status Legacy32AudioQueueRuntime::startQueue(Arm32State& state) {
     queue->second.started = true;
     state.r[0] = 0U;
     return core::Status::ok();
+}
+
+
+bool Legacy32AudioQueueRuntime::pollCallback(CallbackRequest& request) {
+    request = {};
+    for (auto& [handle, queue] : queues_) {
+        if (!queue.started || !queue.sink) continue;
+        uint64_t token = 0;
+        while (queue.sink->pollCompleted(token)) {
+            if (token > std::numeric_limits<uint32_t>::max()) continue;
+            const uint32_t bufferAddress = static_cast<uint32_t>(token);
+            const auto buffer = buffers_.find(bufferAddress);
+            if (buffer == buffers_.end() || buffer->second.owner != handle ||
+                !buffer->second.inFlight) {
+                continue;
+            }
+            buffer->second.inFlight = false;
+            request.target = queue.callback;
+            request.userData = queue.userData;
+            request.queue = handle;
+            request.buffer = bufferAddress;
+            return true;
+        }
+    }
+    return false;
 }
 
 core::Status Legacy32AudioQueueRuntime::disposeQueue(Arm32State& state) {

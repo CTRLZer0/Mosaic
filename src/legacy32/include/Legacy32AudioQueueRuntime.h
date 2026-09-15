@@ -20,8 +20,17 @@ public:
         : memory_(memory), heap_(heap) {}
     ~Legacy32AudioQueueRuntime();
 
+    struct CallbackRequest {
+        uint32_t target = 0;
+        uint32_t userData = 0;
+        uint32_t queue = 0;
+        uint32_t buffer = 0;
+        explicit operator bool() const noexcept { return target != 0U; }
+    };
+
     [[nodiscard]] bool handlesRecipe(std::string_view recipe) const;
     core::Status invoke(std::string_view recipe, Arm32State& state);
+    bool pollCallback(CallbackRequest& request);
 
 private:
     struct Queue {
@@ -37,6 +46,7 @@ private:
         uint32_t data = 0;
         uint32_t capacity = 0;
         uint32_t owner = 0;
+        bool inFlight = false;
     };
 
     core::Status createOutput(Arm32State& state);

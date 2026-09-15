@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <mutex>
+#include <unordered_map>
 #include <utility>
 
 #if defined(__APPLE__)
@@ -25,17 +27,36 @@ public:
         opened_ = true;
         return core::Status::ok();
     }
-    core::Status submit(std::span<const uint8_t>) override {
-        return opened_ ? core::Status::ok()
-                       : audioError("audio output sink is not open");
+    core::Status submit(std::span<const uint8_t>, uint64_t token) override {
+        if (!opened_) return audioError("audio output sink is not open");
+        if (started_) completed_.push_back(token);
+        else pending_.push_back(token);
+        return core::Status::ok();
     }
     core::Status start() override {
-        return opened_ ? core::Status::ok()
-                       : audioError("audio output sink is not open");
+        if (!opened_) return audioError("audio output sink is not open");
+        started_ = true;
+        completed_.insert(completed_.end(), pending_.begin(), pending_.end());
+        pending_.clear();
+        return core::Status::ok();
     }
-    void stop() noexcept override { opened_ = false; }
+    bool pollCompleted(uint64_t& token) override {
+        if (completed_.empty()) return false;
+        token = completed_.front();
+        completed_.pop_front();
+        return true;
+    }
+    void stop() noexcept override {
+        opened_ = false;
+        started_ = false;
+        pending_.clear();
+        completed_.clear();
+    }
 private:
     bool opened_ = false;
+    bool started_ = false;
+    std::deque<uint64_t> pending_;
+    std::deque<uint64_t> completed_;
 };
 
 #if defined(__APPLE__)
@@ -73,10 +94,13 @@ public:
         return core::Status::ok();
     }
 
-    core::Status submit(std::span<const uint8_t> bytes) override {
+    core::Status submit(std::span<const uint8_t> bytes, uint64_t token) override {
         std::scoped_lock lock(mutex_);
         if (queue_ == nullptr) return audioError("audio output sink is not open");
-        if (bytes.empty()) return core::Status::ok();
+        if (bytes.empty()) {
+            completed_.push_back(token);
+            return core::Status::ok();
+        }
         if (bytes.size() > UINT32_MAX)
             return core::Status::error(core::StatusCode::ResourceExhausted,
                                        "audio output buffer exceeds host AudioQueue limit");
@@ -86,8 +110,10 @@ public:
             return audioError("unable to allocate host AudioQueue buffer");
         std::memcpy(buffer->mAudioData, bytes.data(), bytes.size());
         buffer->mAudioDataByteSize = static_cast<UInt32>(bytes.size());
+        pending_.emplace(buffer, token);
         result = AudioQueueEnqueueBuffer(queue_, buffer, 0, nullptr);
         if (result != noErr) {
+            pending_.erase(buffer);
             AudioQueueFreeBuffer(queue_, buffer);
             return audioError("unable to enqueue host AudioQueue buffer");
         }
@@ -104,25 +130,51 @@ public:
         return core::Status::ok();
     }
 
-    void stop() noexcept override {
+    bool pollCompleted(uint64_t& token) override {
         std::scoped_lock lock(mutex_);
-        if (queue_ != nullptr) {
-            AudioQueueStop(queue_, true);
-            AudioQueueDispose(queue_, true);
-            queue_ = nullptr;
+        if (completed_.empty()) return false;
+        token = completed_.front();
+        completed_.pop_front();
+        return true;
+    }
+
+    void stop() noexcept override {
+        AudioQueueRef queue = nullptr;
+        {
+            std::scoped_lock lock(mutex_);
+            queue = std::exchange(queue_, nullptr);
+            started_ = false;
         }
-        started_ = false;
+        // Never hold mutex_ while synchronously stopping/disposal: AudioQueue
+        // may run completion callbacks during this operation.
+        if (queue != nullptr) {
+            AudioQueueStop(queue, true);
+            AudioQueueDispose(queue, true);
+        }
+        std::scoped_lock lock(mutex_);
+        pending_.clear();
+        completed_.clear();
     }
 
 private:
     static void bufferComplete(void* userData, AudioQueueRef queue, AudioQueueBufferRef buffer) {
         if (userData == nullptr || queue == nullptr || buffer == nullptr) return;
+        auto& self = *static_cast<AppleAudioQueueSink*>(userData);
+        {
+            std::scoped_lock lock(self.mutex_);
+            if (const auto found = self.pending_.find(buffer); found != self.pending_.end()) {
+                self.completed_.push_back(found->second);
+                self.pending_.erase(found);
+            }
+        }
         AudioQueueFreeBuffer(queue, buffer);
     }
 
     std::mutex mutex_;
     AudioQueueRef queue_ = nullptr;
     bool started_ = false;
+    std::unordered_map<AudioQueueBufferRef, uint64_t> pending_;
+    std::deque<uint64_t> completed_;
 };
 #endif
 
