@@ -15,6 +15,7 @@
 #include <limits>
 #include <memory>
 #include <thread>
+#include <ctime>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -55,6 +56,12 @@ core::Status CAbi32RecipeRuntime::invoke(const CAbi32Record& contract, Arm32Stat
         return unsupported("<none>");
     if (contract.recipe == "printf-buffer")
         return invokePrintfBuffer(state, formatter);
+    if (contract.recipe == "printf-buffer-unbounded")
+        return invokeUnboundedPrintfBuffer(state, formatter);
+    if (contract.recipe == "printf-va-buffer")
+        return invokeVaPrintfBuffer(state, formatter);
+    if (contract.recipe == "printf-va-buffer-unbounded")
+        return invokeVaUnboundedPrintfBuffer(state, formatter);
     if (contract.recipe == "printf-buffer-fortified")
         return invokeFortifiedPrintfBuffer(state, formatter);
     if (contract.recipe == "vfs-chdir")
@@ -68,7 +75,8 @@ core::Status CAbi32RecipeRuntime::invoke(const CAbi32Record& contract, Arm32Stat
     if (contract.recipe.starts_with("guest-heap-"))
         return invokeGuestHeap(contract.recipe, state);
     if (contract.recipe == "guest-memory-copy" || contract.recipe == "guest-memory-move" ||
-        contract.recipe == "guest-memory-set" || contract.recipe == "guest-memory-compare")
+        contract.recipe == "guest-memory-set" || contract.recipe == "guest-memory-compare" ||
+        contract.recipe == "guest-memory-find-byte" || contract.recipe == "guest-memory-pattern16")
         return invokeGuestMemory(contract.recipe, state);
     if (contract.recipe.starts_with("guest-string-"))
         return invokeGuestString(contract.recipe, state);
@@ -94,6 +102,12 @@ core::Status CAbi32RecipeRuntime::invoke(const CAbi32Record& contract, Arm32Stat
         return invokeCheckedMemorySet(state);
     if (contract.recipe == "time-seconds")
         return invokeTimeSeconds(state);
+    if (contract.recipe == "time-wall-clock")
+        return invokeTimeOfDay(state);
+    if (contract.recipe == "time-calendar-local" || contract.recipe == "time-calendar-utc")
+        return invokeCalendarTime(contract.recipe, state);
+    if (contract.recipe == "time-calendar-compose")
+        return invokeMktime(state);
     if (contract.recipe == "sleep-microseconds")
         return invokeSleepMicroseconds(state);
     if (contract.recipe == "random-u32")
@@ -181,6 +195,90 @@ core::Status CAbi32RecipeRuntime::invokePrintfBuffer(Arm32State& state,
     }
 
     state.r[0] = static_cast<uint32_t>(static_cast<int32_t>(output.size()));
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeUnboundedPrintfBuffer(
+    Arm32State& state, const CAbi32VariadicFormatter& formatter) {
+    const uint32_t destination = state.r[0];
+    std::string format;
+    auto status = memory_.readCString(state.r[1], kMaximumFormatBytes, format);
+    if (!status) return status;
+    std::string output;
+    status = formatter(format, state, 2U, false, output);
+    if (!status) return status;
+    if (output.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "sprintf result exceeds ARM32 int range");
+    status = memory_.validate(destination, output.size() + 1U, MemoryAccess::Write);
+    if (!status) return status;
+    std::vector<uint8_t> bytes(output.begin(), output.end());
+    bytes.push_back(0U);
+    status = memory_.write(destination, bytes);
+    if (!status) return status;
+    state.r[0] = static_cast<uint32_t>(output.size());
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeVaPrintfBuffer(
+    Arm32State& state, const CAbi32VariadicFormatter& formatter) {
+    const uint32_t destination = state.r[0];
+    const uint32_t capacity = state.r[1];
+    const uint32_t vaList = state.r[3];
+    if ((vaList & 3U) != 0U)
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "ARM32 va_list is not word aligned");
+    std::string format;
+    auto status = memory_.readCString(state.r[2], kMaximumFormatBytes, format);
+    if (!status) return status;
+    Arm32State args = state;
+    args.sp = vaList & ~uint32_t{7U};
+    const uint32_t firstWord = 4U + ((vaList & 7U) / 4U);
+    std::string output;
+    status = formatter(format, args, firstWord, false, output);
+    if (!status) return status;
+    if (output.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "vsnprintf result exceeds ARM32 int range");
+    if (capacity != 0U) {
+        const size_t writable = std::min<size_t>(output.size(), capacity - 1U);
+        status = memory_.validate(destination, writable + 1U, MemoryAccess::Write);
+        if (!status) return status;
+        std::vector<uint8_t> bytes(output.begin(), output.begin() + writable);
+        bytes.push_back(0U);
+        status = memory_.write(destination, bytes);
+        if (!status) return status;
+    }
+    state.r[0] = static_cast<uint32_t>(output.size());
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeVaUnboundedPrintfBuffer(
+    Arm32State& state, const CAbi32VariadicFormatter& formatter) {
+    const uint32_t destination = state.r[0];
+    const uint32_t vaList = state.r[2];
+    if ((vaList & 3U) != 0U)
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "ARM32 va_list is not word aligned");
+    std::string format;
+    auto status = memory_.readCString(state.r[1], kMaximumFormatBytes, format);
+    if (!status) return status;
+    Arm32State args = state;
+    args.sp = vaList & ~uint32_t{7U};
+    const uint32_t firstWord = 4U + ((vaList & 7U) / 4U);
+    std::string output;
+    status = formatter(format, args, firstWord, false, output);
+    if (!status) return status;
+    if (output.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "vsprintf result exceeds ARM32 int range");
+    status = memory_.validate(destination, output.size() + 1U, MemoryAccess::Write);
+    if (!status) return status;
+    std::vector<uint8_t> bytes(output.begin(), output.end());
+    bytes.push_back(0U);
+    status = memory_.write(destination, bytes);
+    if (!status) return status;
+    state.r[0] = static_cast<uint32_t>(output.size());
     return core::Status::ok();
 }
 
@@ -344,6 +442,30 @@ core::Status CAbi32RecipeRuntime::invokeGuestHeap(std::string_view recipe, Arm32
 
 core::Status CAbi32RecipeRuntime::invokeGuestMemory(std::string_view recipe, Arm32State& state) {
     const uint32_t destination = state.r[0];
+    if (recipe == "guest-memory-find-byte") {
+        const uint32_t size = state.r[2];
+        auto status = memory_.validate(destination, size, MemoryAccess::Read);
+        if (!status) return status;
+        const void* found = std::memchr(memory_.base() + destination,
+                                       static_cast<int>(state.r[1] & 0xffU), size);
+        state.r[0] = found == nullptr ? 0U : destination + static_cast<uint32_t>(
+            static_cast<const uint8_t*>(found) - (memory_.base() + destination));
+        return core::Status::ok();
+    }
+    if (recipe == "guest-memory-pattern16") {
+        const uint32_t pattern = state.r[1];
+        const uint32_t size = state.r[2];
+        auto status = memory_.validate(destination, size, MemoryAccess::Write);
+        if (!status) return status;
+        status = memory_.validate(pattern, 16U, MemoryAccess::Read);
+        if (!status) return status;
+        std::array<uint8_t, 16> bytes{};
+        status = memory_.read(pattern, bytes);
+        if (!status) return status;
+        for (uint32_t offset = 0U; offset < size; ++offset)
+            memory_.base()[destination + offset] = bytes[offset & 15U];
+        return core::Status::ok();
+    }
     if (recipe == "guest-memory-set") {
         const uint32_t size = state.r[2];
         auto status = memory_.validate(destination, size, MemoryAccess::Write);
@@ -1004,6 +1126,137 @@ core::Status CAbi32RecipeRuntime::invokeTimeSeconds(Arm32State& state) {
     return core::Status::ok();
 }
 
+
+core::Status CAbi32RecipeRuntime::invokeTimeOfDay(Arm32State& state) {
+    // Darwin ARMv7 timeval is two signed 32-bit words: tv_sec, tv_usec.
+    constexpr size_t kGuestTimevalBytes = 8U;
+    if (state.r[0] != 0U) {
+        const auto now = std::chrono::system_clock::now();
+        const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(
+            now.time_since_epoch()).count();
+        const int64_t seconds = micros / 1000000LL;
+        const int64_t useconds = micros % 1000000LL;
+        if (seconds < std::numeric_limits<int32_t>::min() ||
+            seconds > std::numeric_limits<int32_t>::max()) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "ARM32 timeval cannot represent host wall-clock time");
+        }
+        std::array<uint8_t, kGuestTimevalBytes> guest{};
+        encodeU32(static_cast<uint32_t>(static_cast<int32_t>(seconds)),
+                  std::span<uint8_t>(guest).subspan(0U, 4U));
+        encodeU32(static_cast<uint32_t>(static_cast<int32_t>(useconds)),
+                  std::span<uint8_t>(guest).subspan(4U, 4U));
+        auto status = memory_.write(state.r[0], guest);
+        if (!status) return status;
+    }
+    // The timezone argument is obsolete on Darwin. Preserve the API contract by
+    // zeroing the historical two-int struct when a guest still supplies it.
+    if (state.r[1] != 0U) {
+        std::array<uint8_t, 8> timezone{};
+        auto status = memory_.write(state.r[1], timezone);
+        if (!status) return status;
+    }
+    state.r[0] = 0U;
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::writeCalendarTm(const std::tm& converted, bool utc,
+                                                   uint32_t destination) {
+    if (destination == 0U)
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "ARM32 struct tm destination is null");
+    if (calendarZoneAddress_ == 0U) {
+        auto status = heap_.allocateZeroed(1U, 128U, calendarZoneAddress_);
+        if (!status) return status;
+    }
+    std::array<uint8_t, 44> guest{};
+    const std::array<int32_t, 9> fields{{
+        converted.tm_sec, converted.tm_min, converted.tm_hour, converted.tm_mday,
+        converted.tm_mon, converted.tm_year, converted.tm_wday, converted.tm_yday,
+        converted.tm_isdst}};
+    for (size_t index = 0; index < fields.size(); ++index)
+        encodeU32(static_cast<uint32_t>(fields[index]),
+                  std::span<uint8_t>(guest).subspan(index * 4U, 4U));
+    int32_t gmtoff = 0;
+    const char* zone = utc ? "UTC" : "";
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    gmtoff = utc ? 0 : static_cast<int32_t>(converted.tm_gmtoff);
+    if (!utc && converted.tm_zone != nullptr) zone = converted.tm_zone;
+#endif
+    encodeU32(static_cast<uint32_t>(gmtoff), std::span<uint8_t>(guest).subspan(36U, 4U));
+    encodeU32(calendarZoneAddress_, std::span<uint8_t>(guest).subspan(40U, 4U));
+    const size_t zoneLength = std::min<size_t>(std::strlen(zone), 127U);
+    std::array<uint8_t, 128> zoneBytes{};
+    std::memcpy(zoneBytes.data(), zone, zoneLength);
+    auto status = memory_.write(calendarZoneAddress_, zoneBytes);
+    if (!status) return status;
+    return memory_.write(destination, guest);
+}
+
+core::Status CAbi32RecipeRuntime::invokeCalendarTime(std::string_view recipe, Arm32State& state) {
+    if (state.r[0] == 0U) {
+        state.r[0] = 0U;
+        return core::Status::ok();
+    }
+    std::array<uint8_t, 4> inputBytes{};
+    auto status = memory_.read(state.r[0], inputBytes);
+    if (!status) return status;
+    const int32_t guestSeconds = static_cast<int32_t>(decodeU32(inputBytes));
+    const std::time_t hostSeconds = static_cast<std::time_t>(guestSeconds);
+    std::tm converted{};
+    const bool utc = recipe == "time-calendar-utc";
+#if defined(_WIN32)
+    const errno_t conversion = utc ? _gmtime64_s(&converted, &hostSeconds)
+                                   : _localtime64_s(&converted, &hostSeconds);
+    if (conversion != 0) { state.r[0] = 0U; return core::Status::ok(); }
+#else
+    std::tm* conversion = utc ? ::gmtime_r(&hostSeconds, &converted)
+                              : ::localtime_r(&hostSeconds, &converted);
+    if (conversion == nullptr) { state.r[0] = 0U; return core::Status::ok(); }
+#endif
+    if (calendarTmAddress_ == 0U) {
+        status = heap_.allocateZeroed(1U, 44U, calendarTmAddress_);
+        if (!status) return status;
+    }
+    status = writeCalendarTm(converted, utc, calendarTmAddress_);
+    if (!status) return status;
+    state.r[0] = calendarTmAddress_;
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeMktime(Arm32State& state) {
+    if (state.r[0] == 0U) {
+        state.r[0] = std::numeric_limits<uint32_t>::max();
+        return core::Status::ok();
+    }
+    std::array<uint8_t, 44> guest{};
+    auto status = memory_.read(state.r[0], guest);
+    if (!status) return status;
+    auto field = [&](size_t index) -> int32_t {
+        return static_cast<int32_t>(decodeU32(std::span<const uint8_t>(guest).subspan(index * 4U, 4U)));
+    };
+    std::tm converted{};
+    converted.tm_sec = field(0U);
+    converted.tm_min = field(1U);
+    converted.tm_hour = field(2U);
+    converted.tm_mday = field(3U);
+    converted.tm_mon = field(4U);
+    converted.tm_year = field(5U);
+    converted.tm_wday = field(6U);
+    converted.tm_yday = field(7U);
+    converted.tm_isdst = field(8U);
+    const std::time_t result = std::mktime(&converted);
+    if (result < static_cast<std::time_t>(std::numeric_limits<int32_t>::min()) ||
+        result > static_cast<std::time_t>(std::numeric_limits<int32_t>::max())) {
+        state.r[0] = std::numeric_limits<uint32_t>::max();
+        return core::Status::ok();
+    }
+    status = writeCalendarTm(converted, false, state.r[0]);
+    if (!status) return status;
+    state.r[0] = static_cast<uint32_t>(static_cast<int32_t>(result));
+    return core::Status::ok();
+}
+
 core::Status CAbi32RecipeRuntime::invokeRandomU32(Arm32State& state) {
     std::array<uint8_t, sizeof(uint32_t)> bytes{};
     if (!host::secureRandomBytes(bytes)) {
@@ -1042,7 +1295,8 @@ core::Status CAbi32RecipeRuntime::invokeCompilerIntegerArithmetic(std::string_vi
         state.r[0] = static_cast<uint32_t>(value);
         state.r[1] = static_cast<uint32_t>(value >> 32U);
     };
-    if (recipe == "compiler-udiv-u64" || recipe == "compiler-div-i64") {
+    if (recipe == "compiler-udiv-u64" || recipe == "compiler-div-i64" ||
+        recipe == "compiler-umod-u64" || recipe == "compiler-mod-i64") {
         const uint64_t lhsBits =
             static_cast<uint64_t>(state.r[0]) | (static_cast<uint64_t>(state.r[1]) << 32U);
         const uint64_t rhsBits =
@@ -1051,17 +1305,22 @@ core::Status CAbi32RecipeRuntime::invokeCompilerIntegerArithmetic(std::string_vi
             return core::Status::error(core::StatusCode::InvalidArgument,
                                        "compiler integer division by zero");
         }
-        if (recipe == "compiler-udiv-u64") {
-            writeU64(lhsBits / rhsBits);
+        if (recipe == "compiler-udiv-u64" || recipe == "compiler-umod-u64") {
+            writeU64(recipe == "compiler-udiv-u64" ? lhsBits / rhsBits : lhsBits % rhsBits);
             return core::Status::ok();
         }
         const int64_t lhs = static_cast<int64_t>(lhsBits);
         const int64_t rhs = static_cast<int64_t>(rhsBits);
         if (lhs == std::numeric_limits<int64_t>::min() && rhs == -1) {
+            if (recipe == "compiler-mod-i64") {
+                writeU64(0U);
+                return core::Status::ok();
+            }
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "compiler signed 64-bit division overflows");
         }
-        writeU64(static_cast<uint64_t>(lhs / rhs));
+        const int64_t result = recipe == "compiler-mod-i64" ? lhs % rhs : lhs / rhs;
+        writeU64(static_cast<uint64_t>(result));
         return core::Status::ok();
     }
 
@@ -1075,14 +1334,19 @@ core::Status CAbi32RecipeRuntime::invokeCompilerIntegerArithmetic(std::string_vi
         state.r[0] = lhs / rhs;
     else if (recipe == "compiler-umod-u32")
         state.r[0] = lhs % rhs;
-    else if (recipe == "compiler-div-i32") {
+    else if (recipe == "compiler-div-i32" || recipe == "compiler-mod-i32") {
         const int32_t signedLhs = static_cast<int32_t>(lhs);
         const int32_t signedRhs = static_cast<int32_t>(rhs);
         if (signedLhs == std::numeric_limits<int32_t>::min() && signedRhs == -1) {
+            if (recipe == "compiler-mod-i32") {
+                state.r[0] = 0U;
+                return core::Status::ok();
+            }
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "compiler signed 32-bit division overflows");
         }
-        state.r[0] = static_cast<uint32_t>(signedLhs / signedRhs);
+        state.r[0] = static_cast<uint32_t>(
+            recipe == "compiler-mod-i32" ? signedLhs % signedRhs : signedLhs / signedRhs);
     } else {
         return unsupported(recipe);
     }

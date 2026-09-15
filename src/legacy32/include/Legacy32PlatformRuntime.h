@@ -17,7 +17,10 @@
 #include <Dyld32ImageSetLoader.h>
 #include <Dyld32PlatformImports.h>
 #include <Legacy32GuestHeap.h>
+#include <Legacy32AudioQueueRuntime.h>
+#include <Legacy32CxxAbiRuntime.h>
 #include <Legacy32GuestStdio.h>
+#include <Legacy32StdlibRuntime.h>
 #include <ObjC32ABICatalog.h>
 #include <ObjC32HostRuntime.h>
 #include <ObjC32ProxyRegistry.h>
@@ -67,6 +70,8 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     core::Status invokePthreadCreate(Arm32State& state);
     core::Status invokePthreadSetSchedParam(Arm32State& state);
     core::Status invokeScheduledPthread(std::string_view symbol, Arm32State& state, bool& handled);
+    core::Status scheduleStdlibComparator(const Legacy32StdlibRuntime::CallbackRequest& request,
+                                          Arm32State& state);
     core::Status switchToNextGuestThread(Arm32State& state, bool& switched);
     core::Status finishCurrentGuestThread(Arm32State& state);
     void wakeGuestThreadWaiters(uint32_t mutex);
@@ -97,6 +102,9 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     CAbi32Catalog cAbiCatalog_;
     ObjC32ProxyRegistry proxies_;
     Legacy32GuestHeap heap_;
+    Legacy32AudioQueueRuntime audioQueue_;
+    Legacy32CxxAbiRuntime cxxAbi_;
+    Legacy32StdlibRuntime stdlib_;
     CAbi32RecipeRuntime cAbiRecipes_;
     std::unique_ptr<Legacy32GuestStdio> stdio_;
     Darwin32SyscallDispatcher* files_ = nullptr;

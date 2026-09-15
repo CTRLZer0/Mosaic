@@ -46,6 +46,7 @@ constexpr uint32_t kUIKitTableContinuation = 0xf0fff010U;
 constexpr uint32_t kPthreadThreadExitContinuation = 0xf0fff014U;
 constexpr uint32_t kModuleInitializerContinuation = 0xf0fff018U;
 constexpr uint32_t kExitCallbackContinuation = 0xf0fff01cU;
+constexpr uint32_t kStdlibComparatorContinuation = 0xf0fff020U;
 constexpr uint32_t kDispatchMainQueueHandle = 0xf0ffe100U;
 constexpr uint32_t kDispatchGlobalQueueHandle = 0xf0ffe104U;
 constexpr uint8_t kUILifecycleIdle = 0U;
@@ -481,6 +482,7 @@ Legacy32PlatformRuntime::Legacy32PlatformRuntime(
     Darwin32SyscallDispatcher* files, CAbi32Catalog cAbiCatalog, std::string guestBundlePath)
     : imports_(imports), memory_(memory), objcRuntime_(std::move(objcRuntime)),
       objcCatalog_(std::move(objcCatalog)), cAbiCatalog_(std::move(cAbiCatalog)), heap_(memory),
+      audioQueue_(memory, heap_), cxxAbi_(memory, imports), stdlib_(memory),
       cAbiRecipes_(memory, heap_, files), files_(files),
       guestBundlePath_(std::move(guestBundlePath)) {
     if (files_ != nullptr)
@@ -503,7 +505,8 @@ bool Legacy32PlatformRuntime::ownsTarget(uint32_t guestAddress) const {
            guestAddress == kUIKitTableContinuation ||
            guestAddress == kPthreadThreadExitContinuation ||
            guestAddress == kModuleInitializerContinuation ||
-           guestAddress == kExitCallbackContinuation;
+           guestAddress == kExitCallbackContinuation ||
+           guestAddress == kStdlibComparatorContinuation;
 }
 
 core::Status Legacy32PlatformRuntime::ensurePlatformDataPage(uint32_t guestAddress) {
@@ -815,7 +818,8 @@ core::Status Legacy32PlatformRuntime::invoke(uint32_t guestAddress, Arm32State& 
         guestAddress == kUIKitTableContinuation ||
         guestAddress == kPthreadThreadExitContinuation ||
         guestAddress == kModuleInitializerContinuation ||
-        guestAddress == kExitCallbackContinuation) {
+        guestAddress == kExitCallbackContinuation ||
+        guestAddress == kStdlibComparatorContinuation) {
         return invokeRuntimeContinuation(guestAddress, state);
     }
     const auto* entry = imports_.find(guestAddress);
@@ -1856,6 +1860,12 @@ core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAd
         state = processEntryState;
         pendingGuestTransfer_ = AOT32GuestTransfer{encodedEntry};
         return core::Status::ok();
+    }
+    if (guestAddress == kStdlibComparatorContinuation) {
+        Legacy32StdlibRuntime::CallbackRequest request;
+        auto status = stdlib_.resumeComparator(state, request);
+        if (!status) return status;
+        return scheduleStdlibComparator(request, state);
     }
     if (guestAddress == kPthreadThreadExitContinuation)
         return finishCurrentGuestThread(state);
@@ -2985,6 +2995,23 @@ void Legacy32PlatformRuntime::wakeGuestThreadWaiters(uint32_t mutex) {
     }
 }
 
+core::Status Legacy32PlatformRuntime::scheduleStdlibComparator(
+    const Legacy32StdlibRuntime::CallbackRequest& request, Arm32State& state) {
+    if (!request) return core::Status::ok();
+    const uint32_t target = request.target;
+    const uint32_t pc = target & ~uint32_t{1U};
+    auto executable = memory_.validate(pc, 2U, MemoryAccess::Execute);
+    if (!executable && !imports_.ownsCallable(pc))
+        return invalid("Legacy32 stdlib comparator target is not executable");
+    state.r[0] = request.first;
+    state.r[1] = request.second;
+    state.r[2] = 0U;
+    state.r[3] = 0U;
+    state.lr = kStdlibComparatorContinuation;
+    pendingGuestTransfer_ = AOT32GuestTransfer{target};
+    return core::Status::ok();
+}
+
 core::Status Legacy32PlatformRuntime::invokePthreadCreate(Arm32State& state) {
     constexpr uint32_t kThreadStackSize = 1024U * 1024U;
     constexpr size_t kMaximumGuestThreads = 64U;
@@ -3219,6 +3246,18 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
         return pthreadStatus;
     if (const auto* contract = cAbiCatalog_.find(symbol);
         contract != nullptr && !contract->recipe.empty()) {
+        if (audioQueue_.handlesRecipe(contract->recipe))
+            return audioQueue_.invoke(contract->recipe, state);
+        if (contract->recipe == "stdlib-qsort" || contract->recipe == "stdlib-bsearch") {
+            Legacy32StdlibRuntime::CallbackRequest request;
+            auto status = contract->recipe == "stdlib-qsort"
+                ? stdlib_.beginQsort(state, request)
+                : stdlib_.beginBsearch(state, request);
+            if (!status) return status;
+            return scheduleStdlibComparator(request, state);
+        }
+        if (contract->recipe == "cxx-dynamic-cast")
+            return cxxAbi_.dynamicCast(state);
         if (contract->recipe == "cxx-atexit-register" ||
             contract->recipe == "c-atexit-register") {
             const uint32_t function = state.r[0];
@@ -3236,6 +3275,35 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
             callback.argument = contract->recipe == "cxx-atexit-register" ? state.r[1] : 0U;
             exitCallbacks_.push_back(callback);
             state.r[0] = 0U;
+            return core::Status::ok();
+        }
+        if (contract->recipe == "printf-stream" || contract->recipe == "printf-va-stream") {
+            if (stdio_ == nullptr)
+                return unsupported("Legacy32 formatted FILE output requires stdio runtime");
+            const uint32_t streamHandle = state.r[0];
+            std::string format;
+            auto status = memory_.readCString(state.r[1], kMaximumCString, format);
+            if (!status) return status;
+            Arm32State args = state;
+            uint32_t firstWord = 2U;
+            if (contract->recipe == "printf-va-stream") {
+                const uint32_t vaList = state.r[2];
+                if ((vaList & 3U) != 0U)
+                    return invalid("Legacy32 ARM32 va_list is not word aligned");
+                args.sp = vaList & ~uint32_t{7U};
+                firstWord = 4U + ((vaList & 7U) / 4U);
+            }
+            std::string output;
+            status = formatGuestVariadic(format, args, firstWord, false, output);
+            if (!status) return status;
+            size_t transferred = 0U;
+            int errorNumber = 0;
+            status = stdio_->writeText(streamHandle, output, transferred, errorNumber);
+            if (!status) return status;
+            if (errorNumber != 0 || transferred > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+                state.r[0] = std::numeric_limits<uint32_t>::max();
+            else
+                state.r[0] = static_cast<uint32_t>(transferred);
             return core::Status::ok();
         }
         if (contract->recipe == "cf-uuid-create" || contract->recipe == "cf-uuid-create-string") {

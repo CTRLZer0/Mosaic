@@ -38,7 +38,9 @@ bool isPlatformDataSymbol(std::string_view symbol) {
         symbol == "UITextAttributeTextShadowColor" || symbol == "UITextAttributeTextShadowOffset") {
         return true;
     }
-    return symbol.ends_with("Notification") || symbol.ends_with("Key");
+    return symbol.ends_with("Notification") || symbol.ends_with("Key") ||
+           symbol.starts_with("ZTV") || symbol.starts_with("ZTI") ||
+           symbol.starts_with("ZTS");
 }
 
 }  // namespace

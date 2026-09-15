@@ -36,6 +36,12 @@ class CAbi32RecipeRuntime final {
 
   private:
     core::Status invokePrintfBuffer(Arm32State& state, const CAbi32VariadicFormatter& formatter);
+    core::Status invokeUnboundedPrintfBuffer(Arm32State& state,
+                                                   const CAbi32VariadicFormatter& formatter);
+    core::Status invokeVaPrintfBuffer(Arm32State& state,
+                                      const CAbi32VariadicFormatter& formatter);
+    core::Status invokeVaUnboundedPrintfBuffer(Arm32State& state,
+                                               const CAbi32VariadicFormatter& formatter);
     core::Status invokeFortifiedPrintfBuffer(Arm32State& state,
                                              const CAbi32VariadicFormatter& formatter);
     core::Status invokeVfsChdir(Arm32State& state);
@@ -56,6 +62,10 @@ class CAbi32RecipeRuntime final {
     core::Status invokeCheckedMemoryCopy(Arm32State& state);
     core::Status invokeCheckedMemorySet(Arm32State& state);
     core::Status invokeTimeSeconds(Arm32State& state);
+    core::Status invokeTimeOfDay(Arm32State& state);
+    core::Status invokeCalendarTime(std::string_view recipe, Arm32State& state);
+    core::Status invokeMktime(Arm32State& state);
+    core::Status writeCalendarTm(const std::tm& converted, bool utc, uint32_t destination);
     core::Status invokeSleepMicroseconds(Arm32State& state);
     core::Status invokeRandomU32(Arm32State& state);
     core::Status invokeRandomUniformU32(Arm32State& state);
@@ -90,6 +100,8 @@ class CAbi32RecipeRuntime final {
     std::unordered_map<int32_t, uint32_t> gaiStrings_;
     uint32_t strtokNext_ = 0U;
     uint32_t errnoAddress_ = 0U;
+    uint32_t calendarTmAddress_ = 0U;
+    uint32_t calendarZoneAddress_ = 0U;
     std::unordered_map<int32_t, uint32_t> errnoStrings_;
 };
 

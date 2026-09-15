@@ -4,6 +4,9 @@
 #include <Darwin32Syscall.h>
 #include <mosaic/vfs/VirtualFileSystem.h>
 #include <Legacy32GuestHeap.h>
+#include <Legacy32CxxAbiRuntime.h>
+#include <Legacy32StdlibRuntime.h>
+#include <Dyld32PlatformImports.h>
 
 #include <array>
 #include <cassert>
@@ -105,6 +108,50 @@ void testPrintfBufferRecipe() {
     status = runtime.invoke(contract, state, formatter);
     assert(status);
     assert(state.r[0] == 6U);
+}
+
+void testVaPrintfBufferRecipe() {
+    AOT32MemoryArena memory;
+    assert(memory.reserve());
+    assert(memory.mapDataRegion(kDataBase, kPageSize, MemoryAccess::Read | MemoryAccess::Write));
+    Legacy32GuestHeap heap(memory);
+    CAbi32RecipeRuntime runtime(memory, heap);
+    const std::string format = "%d %.1f %s";
+    assert(memory.write(kDataBase + 0x100U, std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(format.c_str()), format.size() + 1U)));
+    constexpr uint32_t vaList = kDataBase + 0x804U; // deliberately 4 mod 8
+    CAbi32Record contract;
+    contract.kind = CAbi32SymbolKind::Function;
+    const auto formatter = [&](std::string_view fmt, Arm32State& args, uint32_t firstWord,
+                               bool allowObjects, std::string& output) {
+        assert(fmt == format && !allowObjects);
+        assert(args.sp == (vaList & ~uint32_t{7U}));
+        assert(firstWord == 5U);
+        output = "7 2.5 ok";
+        return mosaic::core::Status::ok();
+    };
+
+    contract.recipe = "printf-va-buffer";
+    Arm32State state{};
+    state.r[0] = kDataBase + 0x300U;
+    state.r[1] = 6U;
+    state.r[2] = kDataBase + 0x100U;
+    state.r[3] = vaList;
+    assert(runtime.invoke(contract, state, formatter));
+    assert(state.r[0] == 8U);
+    std::string result;
+    assert(memory.readCString(kDataBase + 0x300U, 16U, result));
+    assert(result == "7 2.5");
+
+    contract.recipe = "printf-va-buffer-unbounded";
+    state = {};
+    state.r[0] = kDataBase + 0x380U;
+    state.r[1] = kDataBase + 0x100U;
+    state.r[2] = vaList;
+    assert(runtime.invoke(contract, state, formatter));
+    assert(state.r[0] == 8U);
+    assert(memory.readCString(kDataBase + 0x380U, 16U, result));
+    assert(result == "7 2.5 ok");
 }
 
 void testFortifiedPrintfBufferRecipe() {
@@ -359,6 +406,117 @@ void testCTypeRecipes() {
     assert(state.r[0] == 0x00010000U);
 }
 
+void testCxxDynamicCast() {
+    AOT32MemoryArena memory;
+    assert(memory.reserve());
+    assert(memory.mapDataRegion(kDataBase, kPageSize, MemoryAccess::Read | MemoryAccess::Write));
+    Dyld32PlatformImportRegistry imports;
+    auto abiVtable = [&](const char* symbol) {
+        Dyld32BindRequest request;
+        request.symbolName = symbol;
+        uint32_t address = 0U;
+        assert(imports.resolve("/usr/lib/libstdc++.6.dylib", request, address));
+        assert(address >= Dyld32PlatformImportRegistry::kDataAddressStart &&
+               address < Dyld32PlatformImportRegistry::kDataAddressEndExclusive);
+        return address;
+    };
+    const uint32_t classVtable = abiVtable("__ZTVN10__cxxabiv117__class_type_infoE");
+    const uint32_t vmiVtable = abiVtable("__ZTVN10__cxxabiv121__vmi_class_type_infoE");
+
+    constexpr uint32_t sourceType = kDataBase + 0x400U;
+    constexpr uint32_t destinationType = kDataBase + 0x420U;
+    constexpr uint32_t dynamicType = kDataBase + 0x440U;
+    constexpr uint32_t sourceName = kDataBase + 0x800U;
+    constexpr uint32_t destinationName = kDataBase + 0x810U;
+    constexpr uint32_t dynamicName = kDataBase + 0x830U;
+    constexpr uint32_t object = kDataBase + 0x1000U;
+    constexpr uint32_t primaryVtable = kDataBase + 0x1808U;
+    constexpr uint32_t secondaryVtable = kDataBase + 0x1848U;
+
+    auto store32 = [&](uint32_t address, uint32_t value) {
+        std::array<uint8_t, 4> bytes{
+            static_cast<uint8_t>(value), static_cast<uint8_t>(value >> 8U),
+            static_cast<uint8_t>(value >> 16U), static_cast<uint8_t>(value >> 24U)};
+        assert(memory.write(address, bytes));
+    };
+    auto string = [&](uint32_t address, const char* value) {
+        assert(memory.write(address, std::span<const uint8_t>(
+            reinterpret_cast<const uint8_t*>(value), std::strlen(value) + 1U)));
+    };
+    string(sourceName, "6Source");
+    string(destinationName, "11Destination");
+    string(dynamicName, "7Dynamic");
+    store32(sourceType, classVtable + 8U);
+    store32(sourceType + 4U, sourceName);
+    store32(destinationType, classVtable + 8U);
+    store32(destinationType + 4U, destinationName);
+    store32(dynamicType, vmiVtable + 8U);
+    store32(dynamicType + 4U, dynamicName);
+    store32(dynamicType + 8U, 0U); // __flags
+    store32(dynamicType + 12U, 2U); // __base_count
+    store32(dynamicType + 16U, sourceType);
+    store32(dynamicType + 20U, 0x00000002U); // public base at offset 0
+    store32(dynamicType + 24U, destinationType);
+    store32(dynamicType + 28U, 0x00000802U); // public base at offset 8
+
+    store32(primaryVtable - 8U, 0U);
+    store32(primaryVtable - 4U, dynamicType);
+    store32(secondaryVtable - 8U, static_cast<uint32_t>(-8));
+    store32(secondaryVtable - 4U, dynamicType);
+    store32(object, primaryVtable);
+    store32(object + 8U, secondaryVtable);
+
+    Legacy32CxxAbiRuntime runtime(memory, imports);
+    Arm32State state{};
+    state.r[0] = object;
+    state.r[1] = sourceType;
+    state.r[2] = destinationType;
+    state.r[3] = static_cast<uint32_t>(-2);
+    assert(runtime.dynamicCast(state));
+    assert(state.r[0] == object + 8U);
+
+    state.r[0] = 0U;
+    assert(runtime.dynamicCast(state));
+    assert(state.r[0] == 0U);
+}
+
+void testMemorySearchAndPatternRecipes() {
+    AOT32MemoryArena memory;
+    assert(memory.reserve());
+    assert(memory.mapDataRegion(kDataBase, kPageSize, MemoryAccess::Read | MemoryAccess::Write));
+    Legacy32GuestHeap heap(memory);
+    CAbi32RecipeRuntime runtime(memory, heap);
+    CAbi32Record contract;
+    contract.kind = CAbi32SymbolKind::Function;
+
+    const std::array<uint8_t, 6> source{{1U, 2U, 3U, 2U, 5U, 6U}};
+    assert(memory.write(kDataBase + 0x500U, source));
+    contract.recipe = "guest-memory-find-byte";
+    Arm32State state{};
+    state.r[0] = kDataBase + 0x500U;
+    state.r[1] = 2U;
+    state.r[2] = source.size();
+    assert(runtime.invoke(contract, state, {}));
+    assert(state.r[0] == kDataBase + 0x501U);
+    state.r[1] = 0xffU;
+    state.r[0] = kDataBase + 0x500U;
+    assert(runtime.invoke(contract, state, {}));
+    assert(state.r[0] == 0U);
+
+    std::array<uint8_t, 16> pattern{};
+    for (size_t i = 0; i < pattern.size(); ++i) pattern[i] = static_cast<uint8_t>(i + 1U);
+    assert(memory.write(kDataBase + 0x600U, pattern));
+    contract.recipe = "guest-memory-pattern16";
+    state = {};
+    state.r[0] = kDataBase + 0x700U;
+    state.r[1] = kDataBase + 0x600U;
+    state.r[2] = 34U;
+    assert(runtime.invoke(contract, state, {}));
+    std::array<uint8_t, 34> filled{};
+    assert(memory.read(kDataBase + 0x700U, filled));
+    for (size_t i = 0; i < filled.size(); ++i) assert(filled[i] == pattern[i & 15U]);
+}
+
 void testFortifiedMemoryRecipes() {
     AOT32MemoryArena memory;
     assert(memory.reserve());
@@ -431,6 +589,26 @@ void testCompilerArithmeticRecipes() {
     state.r[1] = 9U;
     assert(runtime.invoke(contract, state, {}));
     assert(state.r[0] == 2U);
+
+    contract.recipe = "compiler-mod-i32";
+    state = {};
+    state.r[0] = static_cast<uint32_t>(-101);
+    state.r[1] = 9U;
+    assert(runtime.invoke(contract, state, {}));
+    assert(static_cast<int32_t>(state.r[0]) == -2);
+
+    contract.recipe = "compiler-umod-u64";
+    state = {};
+    const uint64_t wideLhs = 100000000003ULL;
+    const uint64_t wideRhs = 97ULL;
+    state.r[0] = static_cast<uint32_t>(wideLhs);
+    state.r[1] = static_cast<uint32_t>(wideLhs >> 32U);
+    state.r[2] = static_cast<uint32_t>(wideRhs);
+    state.r[3] = static_cast<uint32_t>(wideRhs >> 32U);
+    assert(runtime.invoke(contract, state, {}));
+    const uint64_t wideRemainder = static_cast<uint64_t>(state.r[0]) |
+        (static_cast<uint64_t>(state.r[1]) << 32U);
+    assert(wideRemainder == wideLhs % wideRhs);
 }
 
 void testRandomRecipes() {
@@ -478,6 +656,51 @@ void testTimeAndPthreadRecipes() {
         (static_cast<uint32_t>(timeBytes[2]) << 16U) | (static_cast<uint32_t>(timeBytes[3]) << 24U);
     assert(storedTime == returnedTime);
 
+    contract.recipe = "time-wall-clock";
+    state.r[0] = kDataBase + 0x790U;
+    state.r[1] = 0U;
+    assert(runtime.invoke(contract, state, {}));
+    assert(state.r[0] == 0U);
+    std::array<uint8_t, 8> timevalBytes{};
+    assert(memory.read(kDataBase + 0x790U, timevalBytes));
+    const uint32_t wallSeconds =
+        static_cast<uint32_t>(timevalBytes[0]) | (static_cast<uint32_t>(timevalBytes[1]) << 8U) |
+        (static_cast<uint32_t>(timevalBytes[2]) << 16U) | (static_cast<uint32_t>(timevalBytes[3]) << 24U);
+    const uint32_t wallMicros =
+        static_cast<uint32_t>(timevalBytes[4]) | (static_cast<uint32_t>(timevalBytes[5]) << 8U) |
+        (static_cast<uint32_t>(timevalBytes[6]) << 16U) | (static_cast<uint32_t>(timevalBytes[7]) << 24U);
+    assert(wallSeconds != 0U);
+    assert(wallMicros < 1000000U);
+
+    contract.recipe = "time-calendar-local";
+    state.r[0] = kDataBase + 0x780U;
+    assert(runtime.invoke(contract, state, {}));
+    const uint32_t localTm = state.r[0];
+    assert(localTm != 0U);
+    contract.recipe = "time-calendar-compose";
+    state.r[0] = localTm;
+    assert(runtime.invoke(contract, state, {}));
+    assert(state.r[0] == returnedTime);
+
+    std::array<uint8_t, 4> epochBytes{};
+    assert(memory.write(kDataBase + 0x7a0U, epochBytes));
+    contract.recipe = "time-calendar-utc";
+    state.r[0] = kDataBase + 0x7a0U;
+    assert(runtime.invoke(contract, state, {}));
+    std::array<uint8_t, 44> utcTm{};
+    assert(memory.read(state.r[0], utcTm));
+    const auto tmField = [&](size_t index) {
+        const size_t offset = index * 4U;
+        return static_cast<int32_t>(static_cast<uint32_t>(utcTm[offset]) |
+            (static_cast<uint32_t>(utcTm[offset + 1U]) << 8U) |
+            (static_cast<uint32_t>(utcTm[offset + 2U]) << 16U) |
+            (static_cast<uint32_t>(utcTm[offset + 3U]) << 24U));
+    };
+    assert(tmField(0U) == 0 && tmField(1U) == 0 && tmField(2U) == 0);
+    assert(tmField(3U) == 1 && tmField(4U) == 0 && tmField(5U) == 70);
+    assert(tmField(9U) == 0);
+    assert(tmField(10U) != 0);
+
     constexpr uint32_t mutex = kDataBase + 0x7c0U;
     contract.recipe = "pthread-mutex-lock";
     state.r[0] = mutex;
@@ -520,6 +743,82 @@ void testTimeAndPthreadRecipes() {
     state.r[0] = recursiveMutex;
     assert(runtime.invoke(contract, state, {}));
     assert(!runtime.pthreadRuntime().mutexLocked(recursiveMutex));
+}
+
+void testStdlibComparatorAlgorithms() {
+    AOT32MemoryArena memory;
+    assert(memory.reserve());
+    assert(memory.mapDataRegion(kDataBase, kPageSize, MemoryAccess::Read | MemoryAccess::Write));
+    Legacy32StdlibRuntime runtime(memory);
+
+    auto store32 = [&](uint32_t address, uint32_t value) {
+        std::array<uint8_t, 4> bytes{{
+            static_cast<uint8_t>(value), static_cast<uint8_t>(value >> 8U),
+            static_cast<uint8_t>(value >> 16U), static_cast<uint8_t>(value >> 24U)}};
+        assert(memory.write(address, bytes));
+    };
+    auto load32 = [&](uint32_t address) {
+        std::array<uint8_t, 4> bytes{};
+        assert(memory.read(address, bytes));
+        return static_cast<uint32_t>(bytes[0]) |
+               (static_cast<uint32_t>(bytes[1]) << 8U) |
+               (static_cast<uint32_t>(bytes[2]) << 16U) |
+               (static_cast<uint32_t>(bytes[3]) << 24U);
+    };
+
+    constexpr uint32_t base = kDataBase + 0x900U;
+    constexpr uint32_t comparator = 0x12345679U;
+    const std::array<uint32_t, 7> values{{7U, 2U, 9U, 1U, 5U, 3U, 4U}};
+    for (size_t index = 0; index < values.size(); ++index)
+        store32(base + static_cast<uint32_t>(index * 4U), values[index]);
+
+    Arm32State state{};
+    state.r[0] = base;
+    state.r[1] = static_cast<uint32_t>(values.size());
+    state.r[2] = 4U;
+    state.r[3] = comparator;
+    state.lr = 0x10203041U;
+    Legacy32StdlibRuntime::CallbackRequest request;
+    assert(runtime.beginQsort(state, request));
+    uint32_t callbackCount = 0U;
+    while (request) {
+        assert(request.target == comparator);
+        const uint32_t lhs = load32(request.first);
+        const uint32_t rhs = load32(request.second);
+        const int32_t result = lhs < rhs ? -1 : lhs > rhs ? 1 : 0;
+        state.r[0] = static_cast<uint32_t>(result);
+        assert(runtime.resumeComparator(state, request));
+        ++callbackCount;
+        assert(callbackCount < 256U);
+    }
+    assert(state.lr == 0x10203041U);
+    // Expected sequence is 1,2,3,4,5,7,9.
+    assert(load32(base + 0U) == 1U && load32(base + 4U) == 2U);
+    assert(load32(base + 8U) == 3U && load32(base + 12U) == 4U);
+    assert(load32(base + 16U) == 5U && load32(base + 20U) == 7U && load32(base + 24U) == 9U);
+
+    constexpr uint32_t key = kDataBase + 0xa00U;
+    constexpr uint32_t stack = kDataBase + 0xa40U;
+    store32(key, 7U);
+    store32(stack, comparator);
+    state = {};
+    state.r[0] = key;
+    state.r[1] = base;
+    state.r[2] = static_cast<uint32_t>(values.size());
+    state.r[3] = 4U;
+    state.sp = stack;
+    state.lr = 0x50607081U;
+    request = {};
+    assert(runtime.beginBsearch(state, request));
+    while (request) {
+        const uint32_t lhs = load32(request.first);
+        const uint32_t rhs = load32(request.second);
+        const int32_t result = lhs < rhs ? -1 : lhs > rhs ? 1 : 0;
+        state.r[0] = static_cast<uint32_t>(result);
+        assert(runtime.resumeComparator(state, request));
+    }
+    assert(state.lr == 0x50607081U);
+    assert(state.r[0] != 0U && load32(state.r[0]) == 7U);
 }
 
 void testSocketRecipeOwnership() {
@@ -609,14 +908,18 @@ int main() {
     testCatalogContracts();
     testPrintfBufferRecipe();
     testFortifiedPrintfBufferRecipe();
+    testVaPrintfBufferRecipe();
     testVfsChdirRecipe();
     testScanfStringRecipe();
     testMath64Recipes();
     testCTypeRecipes();
+    testCxxDynamicCast();
+    testMemorySearchAndPatternRecipes();
     testFortifiedMemoryRecipes();
     testCompilerArithmeticRecipes();
     testRandomRecipes();
     testTimeAndPthreadRecipes();
+    testStdlibComparatorAlgorithms();
     testSocketRecipeOwnership();
     testBlockByrefRecipe();
     return 0;

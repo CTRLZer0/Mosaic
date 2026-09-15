@@ -346,6 +346,10 @@ core::Status Dyld32GraphSymbolResolver::resolve(
         const Dyld32DependencyEdge* edge = nullptr;
         status = validateOrdinalEdge(node, dependencyIndex, edge);
         if (!status) return status;
+        if (edge == nullptr) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "ARM32 dyld ordinal validation returned no dependency edge");
+        }
         if (edge->platform) {
             status = resolvePlatformEdge(*edge, request, externalResolver,
                                          runtimeAddress);
