@@ -27,4 +27,10 @@ if(MOSAIC_BUILD_TESTS)
         "${PROJECT_SOURCE_DIR}/src/packaging/src/archive")
     mosaic_enable_warnings(mosaic_cpio_extractor_security_test)
     add_test(NAME cpio_extractor_security_contracts COMMAND mosaic_cpio_extractor_security_test)
+
+    add_executable(mosaic_xar_security_test
+        "${PROJECT_SOURCE_DIR}/tests/unit/xar_security_test.cpp")
+    target_link_libraries(mosaic_xar_security_test PRIVATE mosaic::packaging)
+    mosaic_enable_warnings(mosaic_xar_security_test)
+    add_test(NAME xar_security_contracts COMMAND mosaic_xar_security_test)
 endif()
