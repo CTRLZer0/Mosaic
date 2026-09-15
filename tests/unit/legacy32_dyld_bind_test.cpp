@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -42,6 +43,15 @@ void appendCString(std::vector<uint8_t>& out, std::string_view value) {
     out.push_back(0U);
 }
 
+void appendULEB64(std::vector<uint8_t>& out, uint64_t value) {
+    do {
+        uint8_t byte = static_cast<uint8_t>(value & 0x7fU);
+        value >>= 7U;
+        if (value != 0) byte |= 0x80U;
+        out.push_back(byte);
+    } while (value != 0);
+}
+
 }  // namespace
 
 int main() {
@@ -69,6 +79,11 @@ int main() {
     appendCString(weak, "_weak");
     weak.push_back(0x51U);
     weak.push_back(0x70U); weak.push_back(0x08U);
+    weak.push_back(0x90U);
+    weak.push_back(0x41U);
+    appendCString(weak, "_weak_back");
+    weak.push_back(0x80U);
+    appendULEB64(weak, std::numeric_limits<uint64_t>::max() - 11U); // ARM32 delta -12
     weak.push_back(0x90U);
     weak.push_back(0x00U);
 
@@ -138,7 +153,7 @@ int main() {
                         request.weakImport});
         if (request.symbolName == "_foo") address = 0x20000U;
         else if (request.symbolName == "_bar") address = 0x30000U;
-        else if (request.symbolName == "_weak") address = 0U;
+        else if (request.symbolName == "_weak" || request.symbolName == "_weak_back") address = 0U;
         else if (request.symbolName == "_lazy1") address = 0x40000U;
         else if (request.symbolName == "_lazy2") address = 0x50000U;
         else return mosaic::core::Status::error(
@@ -160,9 +175,11 @@ int main() {
     report = {};
     assert(Dyld32Binder::apply(path.string(), image, memory, slide,
                                Dyld32BindStream::Weak, resolver, &report));
-    assert(report.bindOperations == 1U);
+    assert(report.bindOperations == 2U);
     assert(readWord(memory, dataRuntime + 8U) == 0U);
-    assert(seen.back().symbol == "_weak");
+    assert(readWord(memory, dataRuntime + 0U) == 0U);
+    assert(seen[seen.size() - 2U].symbol == "_weak");
+    assert(seen.back().symbol == "_weak_back");
     assert(seen.back().ordinal == -3);
     assert(seen.back().weak);
 

@@ -51,12 +51,6 @@ core::Status unsupported(std::string_view message) {
     return core::Status::error(core::StatusCode::Unsupported, message);
 }
 
-bool addUnsigned(uint64_t value, uint64_t addend, uint64_t& out) {
-    if (addend > std::numeric_limits<uint64_t>::max() - value) return false;
-    out = value + addend;
-    return true;
-}
-
 core::Status readULEB128(std::span<const uint8_t> bytes,
                          size_t& cursor,
                          uint64_t& out) {
@@ -172,19 +166,20 @@ core::Status validateOrdinal(const ImageInfo& image, int32_t ordinal) {
 }
 
 core::Status advance(BindState& state, uint64_t amount) {
-    uint64_t next = 0;
-    if (!addUnsigned(state.segmentOffset, amount, next)) {
-        return invalid("ARM32 dyld bind segment offset overflows");
-    }
-    state.segmentOffset = next;
+    // Classic 32-bit dyld performs bind-address arithmetic in uintptr_t. Old
+    // linkers therefore encode backwards moves as a 64-bit ULEB whose low
+    // 32 bits are a negative delta. Preserve that ARM32 modulo-2^32 behavior
+    // here, then let emitOperation() validate the resulting segment offset.
+    const uint32_t current = static_cast<uint32_t>(state.segmentOffset);
+    const uint32_t delta = static_cast<uint32_t>(amount);
+    state.segmentOffset = static_cast<uint32_t>(current + delta);
     return core::Status::ok();
 }
 
 core::Status advancePastPointer(BindState& state, uint64_t extra) {
-    if (extra > std::numeric_limits<uint64_t>::max() - kPointerSize) {
-        return invalid("ARM32 dyld bind pointer advance overflows");
-    }
-    return advance(state, kPointerSize + extra);
+    auto status = advance(state, kPointerSize);
+    if (!status) return status;
+    return advance(state, extra);
 }
 
 core::Status readSymbol(std::span<const uint8_t> bytes,
@@ -325,15 +320,18 @@ core::Status decodeBytes(std::span<const uint8_t> bytes,
                 if (!status) return status;
                 break;
 
-            case kSetSegmentAndOffsetULEB:
+            case kSetSegmentAndOffsetULEB: {
                 if (immediate >= image.segments.size()) {
                     return invalid("ARM32 dyld bind selects an invalid segment");
                 }
                 state.segmentIndex = immediate;
                 state.segmentSelected = true;
-                status = readULEB128(bytes, cursor, state.segmentOffset);
+                uint64_t offset = 0;
+                status = readULEB128(bytes, cursor, offset);
                 if (!status) return status;
+                state.segmentOffset = static_cast<uint32_t>(offset);
                 break;
+            }
 
             case kAddAddressULEB: {
                 uint64_t amount = 0;
