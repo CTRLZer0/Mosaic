@@ -18,3 +18,13 @@ mosaic_add_module(mosaic_packaging DEPS core platform vfs)
 target_link_libraries(mosaic_packaging PRIVATE liblzma)
 target_include_directories(mosaic_packaging PRIVATE
     "${PROJECT_SOURCE_DIR}/third_party/xz/src/liblzma/api")
+
+if(MOSAIC_BUILD_TESTS)
+    add_executable(mosaic_cpio_extractor_security_test
+        "${PROJECT_SOURCE_DIR}/tests/unit/cpio_extractor_security_test.cpp")
+    target_link_libraries(mosaic_cpio_extractor_security_test PRIVATE mosaic::packaging)
+    target_include_directories(mosaic_cpio_extractor_security_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/packaging/src/archive")
+    mosaic_enable_warnings(mosaic_cpio_extractor_security_test)
+    add_test(NAME cpio_extractor_security_contracts COMMAND mosaic_cpio_extractor_security_test)
+endif()

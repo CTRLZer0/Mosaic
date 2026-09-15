@@ -217,14 +217,23 @@ Status extractCpio(SequentialReader& input,
                    const ExtractOptions& options,
                    ExtractReport& report) {
     std::error_code error;
-    if (std::filesystem::exists(destination, error)) {
-        if (error) return fail(ErrorCode::Io, "cannot inspect CPIO destination");
-        if (!std::filesystem::is_directory(destination, error) || error)
-            return fail(ErrorCode::Io, "CPIO destination is not a directory");
+    auto destinationState = std::filesystem::symlink_status(destination, error);
+    if (error && error != std::errc::no_such_file_or_directory)
+        return fail(ErrorCode::Io, "cannot inspect CPIO destination");
+    error.clear();
+    if (std::filesystem::exists(destinationState)) {
+        if (std::filesystem::is_symlink(destinationState) ||
+            !std::filesystem::is_directory(destinationState))
+            return fail(ErrorCode::Io, "CPIO destination must be a real directory");
         if (!std::filesystem::is_empty(destination, error) || error)
             return fail(ErrorCode::Io, "CPIO destination must be empty");
-    } else if (!std::filesystem::create_directories(destination, error) || error) {
-        return fail(ErrorCode::Io, "cannot create CPIO destination");
+    } else {
+        if (!std::filesystem::create_directories(destination, error) || error)
+            return fail(ErrorCode::Io, "cannot create CPIO destination");
+        destinationState = std::filesystem::symlink_status(destination, error);
+        if (error || std::filesystem::is_symlink(destinationState) ||
+            !std::filesystem::is_directory(destinationState))
+            return fail(ErrorCode::Io, "CPIO destination root is unsafe");
     }
 
     std::vector<DeferredSymlink> symlinks;

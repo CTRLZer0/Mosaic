@@ -55,6 +55,40 @@ int main() {
     require(store.list().size() == 1,
             "diagnostics listing ignores malformed metadata safely");
 
+    // The journal is a security boundary: a hostile replacement must not
+    // redirect append traffic outside the session directory.
+    const auto hostileRoot = root / "hostile-store";
+    diagnostics::RunSessionStore hostileStore(hostileRoot.string());
+    std::string hostileID;
+    require(static_cast<bool>(hostileStore.begin({
+        "hostile", 0, "com.example.hostile", "sha256:test", "1.0", "macOS", "audit", "native", "generic", "test"
+    }, hostileID)), "hostile journal fixture starts normally");
+    const auto outsideEvents = root / "outside-events.txt";
+    { std::ofstream outside(outsideEvents); outside << "sentinel\n"; }
+    std::filesystem::remove(hostileRoot / (hostileID + ".events"));
+    std::filesystem::create_symlink(outsideEvents, hostileRoot / (hostileID + ".events"));
+    require(!static_cast<bool>(hostileStore.append(hostileID, "stdout", "must-not-escape")),
+            "journal append rejects a symlinked event log");
+    std::ifstream outsideRead(outsideEvents);
+    std::string outsideText((std::istreambuf_iterator<char>(outsideRead)),
+                            std::istreambuf_iterator<char>());
+    require(outsideText == "sentinel\n",
+            "journal symlink rejection preserves the external target");
+
+    const auto redirectedTarget = root / "redirected-target";
+    std::filesystem::create_directories(redirectedTarget);
+    const auto redirectedStorePath = root / "redirected-store";
+    std::filesystem::create_directory_symlink(redirectedTarget, redirectedStorePath);
+    diagnostics::RunSessionStore redirectedStore(redirectedStorePath.string());
+    std::string redirectedID;
+    require(!static_cast<bool>(redirectedStore.begin({
+        "redirected", 0, "com.example.redirect", "sha256:test", "1.0", "macOS", "audit", "native", "generic", "test"
+    }, redirectedID)), "journal root rejects directory symlink redirection");
+
+    const std::string oversizedEvent(1024U * 1024U + 1U, 'x');
+    require(!static_cast<bool>(store.append(sessionID, "stdout", oversizedEvent)),
+            "journal bounds a single untrusted event record");
+
     input::InputSubsystem input;
     input.postEvent({input::EventType::PointerDown, input::PointerType::Touch, 5.0, 6.0});
     require(input.takePendingEvents().size() == 1 && input.pendingEvents() == 0,

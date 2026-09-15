@@ -1,7 +1,7 @@
-mosaic_add_module(mosaic_core DEPS platform)
+mosaic_add_module(mosaic_core)
 
 if(MOSAIC_BUILD_TESTS)
-    foreach(contract IN ITEMS guest_window_protocol surface_slot_file)
+    foreach(contract IN ITEMS guest_window_protocol surface_slot_file log atomic_file)
         set(target "mosaic_${contract}_test")
         add_executable(${target}
             "${PROJECT_SOURCE_DIR}/tests/unit/${contract}_test.cpp")

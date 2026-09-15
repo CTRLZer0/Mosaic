@@ -14,6 +14,7 @@
  */
 #include <mosaic/graphics/AngleProvider.h>
 
+#include <mosaic/core/Log.h>
 #include <mosaic/graphics/GraphicsBackendC.h>
 
 #include <cstdint>
@@ -279,14 +280,15 @@ void initializeProvider() {
         gState.supportsIOSurface = supportsIOSurface;
         gState.ready = true;
 
-        std::fprintf(stderr,
-                     "[MosaicGraphics] ANGLE provider ready renderer=%s EGL=%d.%d GLES<=%d depthStencil=%s iosurface=%s\n",
-                     gState.usingMetal ? "metal" : "default",
-                     static_cast<int>(major), static_cast<int>(minor),
-                     static_cast<int>(maximumVersion),
-                     hasDepthStencil ? "24/8" : "none",
-                     supportsIOSurface ? "direct" : "unavailable");
-        std::fflush(stderr);
+        char message[256]{};
+        std::snprintf(message, sizeof(message),
+                      "provider ready renderer=%s EGL=%d.%d GLES<=%d depthStencil=%s iosurface=%s",
+                      gState.usingMetal ? "metal" : "default",
+                      static_cast<int>(major), static_cast<int>(minor),
+                      static_cast<int>(maximumVersion),
+                      hasDepthStencil ? "24/8" : "none",
+                      supportsIOSurface ? "direct" : "unavailable");
+        mosaic::core::logMessage(mosaic::core::LogLevel::Info, "graphics.angle", message);
     });
 }
 
@@ -426,26 +428,40 @@ bool surfaceCompatible(const MOSAICAngleContext* context,
            surface->surface != nullptr;
 }
 
+bool destroySurfaceInternal(MOSAICAngleSurface* surface, bool releaseOnFailure) {
+    if (surface == nullptr) return true;
+    bool destroyed = true;
+    if (surface->surface != nullptr && surface->display != nullptr) {
+        auto destroy = reinterpret_cast<EGLDestroySurfaceProc>(resolveEGL("eglDestroySurface"));
+        destroyed = destroy != nullptr && destroy(surface->display, surface->surface);
+        if (destroyed) surface->surface = nullptr;
+    }
+    if (destroyed || releaseOnFailure) delete surface;
+    return destroyed;
+}
+
 bool replaceCompatibilitySurface(MOSAICAngleContext* context,
                                  MOSAICAngleSurface* replacement) {
-    if (context == nullptr || replacement == nullptr ||
-        !surfaceCompatible(context, replacement)) {
+    if (replacement == nullptr) return false;
+    if (context == nullptr || !surfaceCompatible(context, replacement)) {
+        (void)destroySurfaceInternal(replacement, true);
         return false;
     }
 
     MOSAICAngleSurface* previous = context->compatibilitySurface;
     const bool wasCurrent = contextIsCurrent(context);
     if (wasCurrent && !MOSAICAngleMakeCurrent(context, replacement, replacement)) {
-        (void)MOSAICAngleSurfaceDestroy(replacement);
+        (void)destroySurfaceInternal(replacement, true);
         return false;
     }
 
     context->compatibilitySurface = replacement;
-    if (previous != nullptr && !MOSAICAngleSurfaceDestroy(previous)) {
-        // The new surface is already bound and valid. Keep it authoritative;
-        // leaking the old EGLSurface is safer than rolling back into ambiguity.
-        std::fprintf(stderr, "[MosaicGraphics] ANGLE old surface destroy failed after replacement\n");
-        std::fflush(stderr);
+    if (previous != nullptr && !destroySurfaceInternal(previous, true)) {
+        // The new surface is already bound and valid. The native driver refused
+        // to destroy the old surface, but the wrapper is no longer reachable.
+        mosaic::core::logMessage(
+            mosaic::core::LogLevel::Warning, "graphics.angle",
+            "old EGL surface destroy failed after replacement; native resource may remain live");
     }
     return true;
 }
@@ -523,14 +539,7 @@ MOSAICAngleSurface* MOSAICAngleSurfaceCreateWithIOSurface(
 }
 
 int MOSAICAngleSurfaceDestroy(MOSAICAngleSurface* surface) {
-    if (surface == nullptr) return 1;
-    if (surface->surface != nullptr && surface->display != nullptr) {
-        auto destroy = reinterpret_cast<EGLDestroySurfaceProc>(resolveEGL("eglDestroySurface"));
-        if (destroy == nullptr || !destroy(surface->display, surface->surface)) return 0;
-        surface->surface = nullptr;
-    }
-    delete surface;
-    return 1;
+    return destroySurfaceInternal(surface, false) ? 1 : 0;
 }
 
 int MOSAICAngleSurfaceGetInfo(const MOSAICAngleSurface* surface,
@@ -566,12 +575,12 @@ MOSAICAngleContext* MOSAICAngleContextCreate(uint32_t guest_api,
                                              MOSAICAngleContext* shared,
                                              uint32_t width,
                                              uint32_t height) {
+    MOSAICAngleSurface* surface = MOSAICAngleSurfaceCreate(width, height);
+    if (surface == nullptr) return nullptr;
     MOSAICAngleContext* context = MOSAICAngleContextCreateDetached(
         guest_api, shared, 0);
-    if (context == nullptr) return nullptr;
-    MOSAICAngleSurface* surface = MOSAICAngleSurfaceCreate(width, height);
-    if (surface == nullptr) {
-        (void)MOSAICAngleContextDestroy(context);
+    if (context == nullptr) {
+        (void)destroySurfaceInternal(surface, true);
         return nullptr;
     }
     context->compatibilitySurface = surface;
@@ -584,13 +593,13 @@ MOSAICAngleContext* MOSAICAngleContextCreateWithIOSurface(
     void* iosurface,
     uint32_t width,
     uint32_t height) {
-    MOSAICAngleContext* context = MOSAICAngleContextCreateDetached(
-        guest_api, shared, 0);
-    if (context == nullptr) return nullptr;
     MOSAICAngleSurface* surface = MOSAICAngleSurfaceCreateWithIOSurface(
         iosurface, width, height);
-    if (surface == nullptr) {
-        (void)MOSAICAngleContextDestroy(context);
+    if (surface == nullptr) return nullptr;
+    MOSAICAngleContext* context = MOSAICAngleContextCreateDetached(
+        guest_api, shared, 0);
+    if (context == nullptr) {
+        (void)destroySurfaceInternal(surface, true);
         return nullptr;
     }
     context->compatibilitySurface = surface;

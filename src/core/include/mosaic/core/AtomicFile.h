@@ -8,6 +8,7 @@
  */
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 
 #include <mosaic/core/Status.h>
@@ -36,7 +37,12 @@ public:
 
 private:
     std::filesystem::path destinationPath_;
+    std::filesystem::path stagingDirectory_;
     std::filesystem::path temporaryPath_;
+    uint64_t stagingIdentityA_ = 0;
+    uint64_t stagingIdentityB_ = 0;
+    uint64_t temporaryIdentityA_ = 0;
+    uint64_t temporaryIdentityB_ = 0;
 };
 
 }  // namespace mosaic::core
