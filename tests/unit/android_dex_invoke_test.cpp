@@ -31,6 +31,16 @@ public:
         return mosaic::core::Status::ok();
     }
 
+    bool takePendingException(mosaic::android::DexRegister& result) override {
+        if (pendingException == 0) {
+            result = 0;
+            return false;
+        }
+        result = pendingException;
+        pendingException = 0;
+        return true;
+    }
+
     mosaic::android::DexInvokeKind kind = mosaic::android::DexInvokeKind::Virtual;
     uint32_t methodIndex = 0;
     uint32_t dexPc = 0;
@@ -132,6 +142,7 @@ public:
     uint32_t arrayTypeIndex = 0;
     uint32_t arrayDexPc = 0;
     std::vector<mosaic::android::DexResult> arrayElements;
+    mosaic::android::DexRegister pendingException = 0;
 };
 
 mosaic::android::DexCodeItemView codeView(std::span<const uint16_t> instructions,
@@ -427,6 +438,93 @@ int main() {
                     delegate.arrayElements[1].bits == 0xbbbbu &&
                     outcome.result.bits == delegate.nextArrayHandle,
                 "filled-new-array/range preserves the contiguous source register order");
+    }
+
+    {
+        // throw v0 escapes the method as a Java exception when no local handler matches.
+        const uint16_t words[] = {0x0027};
+        auto code = codeView(words, 1, 0);
+        DexFrame frame;
+        frame.registers = {0x1234u};
+        DexInterpreterOutcome outcome;
+        const auto status = interpretDexCode(code, frame, 4, outcome);
+        require(static_cast<bool>(status) && outcome.exit == DexInterpreterExit::Threw &&
+                    outcome.result.kind == DexValueKind::ObjectReference &&
+                    outcome.result.bits == 0x1234u,
+                "uncaught DEX throw exits with the original Throwable reference");
+    }
+
+    {
+        // try { throw v0 } catch (...) { move-exception v1; return-object v1; }
+        const uint16_t words[] = {0x0027, 0x000e, 0x010d, 0x0111};
+        auto code = codeView(words, 2, 0);
+        code.triesSize = 1;
+        DexTryBlock block;
+        block.startAddress = 0;
+        block.instructionCount = 1;
+        block.handlers.push_back({kDexCatchAllTypeIndex, 2});
+        code.tryBlocks.push_back(block);
+        DexFrame frame;
+        frame.registers = {0xcafeu, 0};
+        DexInterpreterOutcome outcome;
+        const auto status = interpretDexCode(code, frame, 8, outcome);
+        require(static_cast<bool>(status) && outcome.exit == DexInterpreterExit::Returned &&
+                    outcome.result.kind == DexValueKind::ObjectReference &&
+                    outcome.result.bits == 0xcafeu && frame.registers[1] == 0xcafeu,
+                "catch-all routes throw to move-exception without replacing the Throwable");
+    }
+
+    {
+        const uint16_t words[] = {0x000d, 0x000e};
+        auto code = codeView(words, 1, 0);
+        DexFrame frame;
+        frame.registers = {0};
+        DexInterpreterOutcome outcome;
+        const auto status = interpretDexCode(code, frame, 4, outcome);
+        require(!static_cast<bool>(status) && outcome.exit == DexInterpreterExit::InvalidInstruction,
+                "move-exception is rejected outside an active catch handler");
+    }
+
+    {
+        // A delegated callee throws; the caller catches at the invoke PC.
+        const uint16_t words[] = {0x0071, 1, 0, 0x000e, 0x000d, 0x0011};
+        auto code = codeView(words, 1, 0);
+        code.triesSize = 1;
+        DexTryBlock block;
+        block.startAddress = 0;
+        block.instructionCount = 3;
+        block.handlers.push_back({kDexCatchAllTypeIndex, 4});
+        code.tryBlocks.push_back(block);
+        DexFrame frame;
+        frame.registers = {0};
+        RecordingDelegate delegate;
+        delegate.nextStatus = core::Status::error(core::StatusCode::InvalidArgument,
+                                                   "callee propagated Java exception");
+        delegate.pendingException = 0xbeefu;
+        DexInterpreterOutcome outcome;
+        const auto status = interpretDexCode(code, frame, &delegate, 12, outcome);
+        require(static_cast<bool>(status) && outcome.exit == DexInterpreterExit::Returned &&
+                    outcome.result.kind == DexValueKind::ObjectReference &&
+                    outcome.result.bits == 0xbeefu,
+                "invoke consumes a callee pending exception and routes it through caller try metadata");
+    }
+
+    {
+        // The same delegated exception escapes unchanged when the caller has no handler.
+        const uint16_t words[] = {0x0071, 1, 0, 0x000e};
+        auto code = codeView(words, 1, 0);
+        DexFrame frame;
+        frame.registers = {0};
+        RecordingDelegate delegate;
+        delegate.nextStatus = core::Status::error(core::StatusCode::InvalidArgument,
+                                                   "callee propagated Java exception");
+        delegate.pendingException = 0xabcd1234u;
+        DexInterpreterOutcome outcome;
+        const auto status = interpretDexCode(code, frame, &delegate, 8, outcome);
+        require(static_cast<bool>(status) && outcome.exit == DexInterpreterExit::Threw &&
+                    outcome.result.kind == DexValueKind::ObjectReference &&
+                    outcome.result.bits == 0xabcd1234u,
+                "uncaught delegated Java exception unwinds without becoming RuntimeError");
     }
 
     return 0;
