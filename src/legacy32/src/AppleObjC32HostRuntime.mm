@@ -6,6 +6,7 @@
 #import <objc/runtime.h>
 
 #include "AppleUIKit32Compat.h"
+#include "AppleUIKit32StructuralCompat.h"
 
 #include <cstring>
 #include <string>
@@ -223,7 +224,48 @@ public:
         }
         request.guestObject = appleRequest.guestObject;
         request.selector = std::move(appleRequest.selector);
+        request.hostArgument = appleRequest.hostArgument;
         return true;
+    }
+
+    core::Status installGuestCallback(uintptr_t hostObject, std::string_view selector,
+                                      size_t objectArgumentCount) override {
+        if (!detail::installAppleUIKit32CompatGuestCallback(hostObject, selector,
+                                                             objectArgumentCount)) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "unable to install host-to-guest Objective-C callback");
+        }
+        return core::Status::ok();
+    }
+
+    bool consumeTableReloadRequest(ObjC32HostTableReloadRequest& request) override {
+        detail::AppleUIKit32TableReloadRequest appleRequest;
+        if (!detail::consumeAppleUIKit32CompatTableReloadRequest(appleRequest)) {
+            request = {};
+            return false;
+        }
+        request.tableGuestObject = appleRequest.tableGuestObject;
+        request.dataSourceGuestObject = appleRequest.dataSourceGuestObject;
+        return true;
+    }
+
+    core::Status createTableIndexPath(uint32_t row, uint32_t section,
+                                      uintptr_t& object) override {
+        object = detail::createAppleUIKit32TableIndexPath(row, section);
+        if (object == 0) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "unable to create UIKit table index path");
+        }
+        return core::Status::ok();
+    }
+
+    core::Status attachTableCell(uintptr_t table, uintptr_t cell,
+                                 uint32_t row, uint32_t section) override {
+        if (!detail::attachAppleUIKit32TableCell(table, cell, row, section)) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "unable to attach UIKit table cell");
+        }
+        return core::Status::ok();
     }
 
     core::Status invoke(uintptr_t receiver, const ObjC32HostMethod& method,

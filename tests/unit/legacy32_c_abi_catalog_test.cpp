@@ -173,6 +173,29 @@ void testCompilerArithmeticRecipes() {
     assert(state.r[0] == 2U);
 }
 
+void testRandomRecipes() {
+    AOT32MemoryArena memory;
+    assert(memory.reserve());
+    Legacy32GuestHeap heap(memory);
+    CAbi32RecipeRuntime runtime(memory, heap);
+    CAbi32Record contract;
+    contract.kind = CAbi32SymbolKind::Function;
+
+    contract.recipe = "random-u32";
+    Arm32State state{};
+    assert(runtime.invoke(contract, state, {}));
+
+    contract.recipe = "random-uniform-u32";
+    state.r[0] = 1U;
+    assert(runtime.invoke(contract, state, {}));
+    assert(state.r[0] == 0U);
+    for (uint32_t iteration = 0; iteration < 128U; ++iteration) {
+        state.r[0] = 7U;
+        assert(runtime.invoke(contract, state, {}));
+        assert(state.r[0] < 7U);
+    }
+}
+
 void testTimeAndPthreadRecipes() {
     AOT32MemoryArena memory;
     assert(memory.reserve());
@@ -301,6 +324,7 @@ int main() {
     testPrintfBufferRecipe();
     testFortifiedMemoryRecipes();
     testCompilerArithmeticRecipes();
+    testRandomRecipes();
     testTimeAndPthreadRecipes();
     testSocketRecipeOwnership();
     testBlockByrefRecipe();

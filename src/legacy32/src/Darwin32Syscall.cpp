@@ -16,6 +16,8 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -59,14 +61,20 @@ constexpr uint32_t kVirtualThreadPort = 0x103;
 constexpr uint32_t kVirtualUserId = 501;
 constexpr uint32_t kVirtualGroupId = 20;
 
-std::optional<host::OpenOptions> translateDarwinOpenFlags(uint32_t flags,
-                                                              uint32_t mode) {
+std::optional<host::OpenOptions> translateDarwinOpenFlags(uint32_t flags, uint32_t mode) {
     host::OpenOptions options;
     switch (flags & 0x3U) {
-        case 0: options.access = host::OpenAccess::ReadOnly; break;
-        case 1: options.access = host::OpenAccess::WriteOnly; break;
-        case 2: options.access = host::OpenAccess::ReadWrite; break;
-        default: return std::nullopt;
+    case 0:
+        options.access = host::OpenAccess::ReadOnly;
+        break;
+    case 1:
+        options.access = host::OpenAccess::WriteOnly;
+        break;
+    case 2:
+        options.access = host::OpenAccess::ReadWrite;
+        break;
+    default:
+        return std::nullopt;
     }
     options.nonBlocking = (flags & 0x00000004U) != 0;
     options.append = (flags & 0x00000008U) != 0;
@@ -96,41 +104,51 @@ std::pair<uint32_t, uint32_t> timebase() {
     return {1, 1};
 }
 
-}  // namespace
+bool isSecureRandomDevice(std::string_view path) {
+    return path == "/dev/urandom" || path == "/dev/random";
+}
+
+} // namespace
 
 Darwin32SyscallDispatcher::Darwin32SyscallDispatcher(GuestAddressSpace& memory,
-                                                       const vfs::VirtualFileSystem& vfs)
-    : sparseMemory_(&memory), vfs_(vfs) {}
+                                                     const vfs::VirtualFileSystem& vfs)
+    : sparseMemory_(&memory), vfs_(vfs) {
+}
 
 Darwin32SyscallDispatcher::Darwin32SyscallDispatcher(AOT32MemoryArena& memory,
-                                                       const vfs::VirtualFileSystem& vfs)
-    : directMemory_(&memory), vfs_(vfs) {}
+                                                     const vfs::VirtualFileSystem& vfs)
+    : directMemory_(&memory), vfs_(vfs) {
+}
 
 Darwin32SyscallDispatcher::~Darwin32SyscallDispatcher() {
-    for (const auto& [guestFd, hostFd] : fileDescriptors_) {
+    for (const auto& [guestFd, descriptor] : fileDescriptors_) {
         (void)guestFd;
-        if (hostFd >= 0) host::closeFile(hostFd);
+        if (descriptor.kind == DescriptorKind::HostFile && descriptor.hostFd >= 0)
+            host::closeFile(descriptor.hostFd);
     }
 }
 
-core::Status Darwin32SyscallDispatcher::memoryRead(uint32_t address,
-                                                    std::span<uint8_t> out) const {
-    if (directMemory_ != nullptr) return directMemory_->read(address, out);
-    if (sparseMemory_ != nullptr) return sparseMemory_->read(address, out);
+core::Status Darwin32SyscallDispatcher::memoryRead(uint32_t address, std::span<uint8_t> out) const {
+    if (directMemory_ != nullptr)
+        return directMemory_->read(address, out);
+    if (sparseMemory_ != nullptr)
+        return sparseMemory_->read(address, out);
     return core::Status::error(core::StatusCode::InternalError,
                                "Darwin32 syscall dispatcher has no guest-memory backing");
 }
 
-core::Status Darwin32SyscallDispatcher::memoryWrite(
-    uint32_t address, std::span<const uint8_t> data) {
-    if (directMemory_ != nullptr) return directMemory_->write(address, data);
-    if (sparseMemory_ != nullptr) return sparseMemory_->write(address, data);
+core::Status Darwin32SyscallDispatcher::memoryWrite(uint32_t address,
+                                                    std::span<const uint8_t> data) {
+    if (directMemory_ != nullptr)
+        return directMemory_->write(address, data);
+    if (sparseMemory_ != nullptr)
+        return sparseMemory_->write(address, data);
     return core::Status::error(core::StatusCode::InternalError,
                                "Darwin32 syscall dispatcher has no guest-memory backing");
 }
 
-core::Status Darwin32SyscallDispatcher::memoryReadCString(
-    uint32_t address, size_t maximumBytes, std::string& out) const {
+core::Status Darwin32SyscallDispatcher::memoryReadCString(uint32_t address, size_t maximumBytes,
+                                                          std::string& out) const {
     if (directMemory_ != nullptr) {
         return directMemory_->readCString(address, maximumBytes, out);
     }
@@ -141,17 +159,17 @@ core::Status Darwin32SyscallDispatcher::memoryReadCString(
                                "Darwin32 syscall dispatcher has no guest-memory backing");
 }
 
-core::Status Darwin32SyscallDispatcher::memoryValidate(uint32_t address,
-                                                        size_t size,
-                                                        MemoryAccess access) const {
-    if (directMemory_ != nullptr) return directMemory_->validate(address, size, access);
-    if (sparseMemory_ != nullptr) return sparseMemory_->validate(address, size, access);
+core::Status Darwin32SyscallDispatcher::memoryValidate(uint32_t address, size_t size,
+                                                       MemoryAccess access) const {
+    if (directMemory_ != nullptr)
+        return directMemory_->validate(address, size, access);
+    if (sparseMemory_ != nullptr)
+        return sparseMemory_->validate(address, size, access);
     return core::Status::error(core::StatusCode::InternalError,
                                "Darwin32 syscall dispatcher has no guest-memory backing");
 }
 
-void Darwin32SyscallDispatcher::setSuccess(Arm32State& state, uint32_t value,
-                                            uint32_t second) {
+void Darwin32SyscallDispatcher::setSuccess(Arm32State& state, uint32_t value, uint32_t second) {
     state.r[0] = value;
     state.r[1] = second;
     state.cpsr &= ~kCpsrCarry;
@@ -163,80 +181,178 @@ void Darwin32SyscallDispatcher::setError(Arm32State& state, int errorNumber) {
     state.cpsr |= kCpsrCarry;
 }
 
-int Darwin32SyscallDispatcher::allocateGuestFd(int hostFd) {
-    if (hostFd < 0) return -1;
+int Darwin32SyscallDispatcher::allocateGuestFd(Descriptor descriptor) {
     while (fileDescriptors_.contains(nextGuestFd_)) {
-        if (nextGuestFd_ == std::numeric_limits<int>::max()) return -1;
+        if (nextGuestFd_ == std::numeric_limits<int>::max())
+            return -1;
         ++nextGuestFd_;
     }
     const int guestFd = nextGuestFd_++;
-    fileDescriptors_.emplace(guestFd, hostFd);
+    fileDescriptors_.emplace(guestFd, descriptor);
     return guestFd;
 }
 
-int Darwin32SyscallDispatcher::hostFdForGuest(int guestFd) const {
-    if (guestFd >= 0 && guestFd <= 2) return guestFd;
-    auto it = fileDescriptors_.find(guestFd);
-    return it == fileDescriptors_.end() ? -1 : it->second;
+const Darwin32SyscallDispatcher::Descriptor*
+Darwin32SyscallDispatcher::descriptorForGuest(int guestFd) const {
+    const auto it = fileDescriptors_.find(guestFd);
+    return it == fileDescriptors_.end() ? nullptr : &it->second;
 }
 
 void Darwin32SyscallDispatcher::closeGuestFd(int guestFd) {
     auto it = fileDescriptors_.find(guestFd);
-    if (it == fileDescriptors_.end()) return;
-    host::closeFile(it->second);
+    if (it == fileDescriptors_.end())
+        return;
+    if (it->second.kind == DescriptorKind::HostFile && it->second.hostFd >= 0)
+        host::closeFile(it->second.hostFd);
     fileDescriptors_.erase(it);
 }
 
-core::Status Darwin32SyscallDispatcher::openFile(std::string_view guestPath,
-                                                  uint32_t darwinFlags,
-                                                  uint32_t mode,
-                                                  int& guestFd,
-                                                  int& errorNumber) {
+core::Status Darwin32SyscallDispatcher::openFile(std::string_view guestPath, uint32_t darwinFlags,
+                                                 uint32_t mode, int& guestFd, int& errorNumber) {
     guestFd = -1;
     errorNumber = 0;
-    auto resolved = vfs_.resolve(guestPath);
-    if (!resolved.has_value()) { errorNumber = ENOENT; return core::Status::ok(); }
     const auto options = translateDarwinOpenFlags(darwinFlags, mode);
-    if (!options.has_value()) { errorNumber = EINVAL; return core::Status::ok(); }
+    if (!options.has_value()) {
+        errorNumber = EINVAL;
+        return core::Status::ok();
+    }
+
+    if (isSecureRandomDevice(guestPath)) {
+        if (options->access != host::OpenAccess::ReadOnly) {
+            errorNumber = EACCES;
+            return core::Status::ok();
+        }
+        guestFd = allocateGuestFd(Descriptor{DescriptorKind::SecureRandom, -1});
+        if (guestFd < 0)
+            errorNumber = EMFILE;
+        return core::Status::ok();
+    }
+
+    auto resolved = vfs_.resolve(guestPath);
+    if (!resolved.has_value()) {
+        if (const char* trace = std::getenv("MOSAIC_LEGACY32_TRACE");
+            trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+            std::fprintf(stderr, "[legacy32-vfs] open guest=%.*s -> UNMOUNTED flags=0x%x\n",
+                         static_cast<int>(guestPath.size()), guestPath.data(), darwinFlags);
+        }
+        errorNumber = ENOENT;
+        return core::Status::ok();
+    }
     const int hostFd = host::openFile(*resolved, *options);
-    if (hostFd < 0) { errorNumber = errno; return core::Status::ok(); }
-    guestFd = allocateGuestFd(hostFd);
-    if (guestFd < 0) { host::closeFile(hostFd); errorNumber = EMFILE; }
+    if (hostFd < 0) {
+        errorNumber = errno;
+        if (const char* trace = std::getenv("MOSAIC_LEGACY32_TRACE");
+            trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+            std::fprintf(stderr, "[legacy32-vfs] open guest=%.*s host=%s flags=0x%x errno=%d\n",
+                         static_cast<int>(guestPath.size()), guestPath.data(), resolved->c_str(),
+                         darwinFlags, errorNumber);
+        }
+        return core::Status::ok();
+    }
+    if (const char* trace = std::getenv("MOSAIC_LEGACY32_TRACE");
+        trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+        std::fprintf(stderr, "[legacy32-vfs] open guest=%.*s host=%s flags=0x%x -> fd=%d\n",
+                     static_cast<int>(guestPath.size()), guestPath.data(), resolved->c_str(),
+                     darwinFlags, hostFd);
+    }
+    guestFd = allocateGuestFd(Descriptor{DescriptorKind::HostFile, hostFd});
+    if (guestFd < 0) {
+        host::closeFile(hostFd);
+        errorNumber = EMFILE;
+    }
     return core::Status::ok();
 }
 
 core::Status Darwin32SyscallDispatcher::readFile(int guestFd, std::span<uint8_t> out,
-                                                  size_t& transferred, int& errorNumber) {
-    transferred = 0; errorNumber = 0;
-    const int hostFd = hostFdForGuest(guestFd);
-    if (hostFd < 0) { errorNumber = EBADF; return core::Status::ok(); }
-    const std::ptrdiff_t count = host::readFile(hostFd, out.data(), out.size());
-    if (count < 0) { errorNumber = errno; return core::Status::ok(); }
+                                                 size_t& transferred, int& errorNumber) {
+    transferred = 0;
+    errorNumber = 0;
+    if (guestFd >= 0 && guestFd <= 2) {
+        const std::ptrdiff_t count = host::readFile(guestFd, out.data(), out.size());
+        if (count < 0) {
+            errorNumber = errno;
+            return core::Status::ok();
+        }
+        transferred = static_cast<size_t>(count);
+        return core::Status::ok();
+    }
+    const Descriptor* descriptor = descriptorForGuest(guestFd);
+    if (descriptor == nullptr) {
+        errorNumber = EBADF;
+        return core::Status::ok();
+    }
+    if (descriptor->kind == DescriptorKind::SecureRandom) {
+        if (!host::secureRandomBytes(out)) {
+            errorNumber = EIO;
+            return core::Status::ok();
+        }
+        transferred = out.size();
+        return core::Status::ok();
+    }
+    const std::ptrdiff_t count = host::readFile(descriptor->hostFd, out.data(), out.size());
+    if (count < 0) {
+        errorNumber = errno;
+        return core::Status::ok();
+    }
     transferred = static_cast<size_t>(count);
     return core::Status::ok();
 }
 
 core::Status Darwin32SyscallDispatcher::writeFile(int guestFd, std::span<const uint8_t> data,
-                                                   size_t& transferred, int& errorNumber) {
-    transferred = 0; errorNumber = 0;
-    const int hostFd = hostFdForGuest(guestFd);
-    if (hostFd < 0) { errorNumber = EBADF; return core::Status::ok(); }
-    const std::ptrdiff_t count = host::writeFile(hostFd, data.data(), data.size());
-    if (count < 0) { errorNumber = errno; return core::Status::ok(); }
+                                                  size_t& transferred, int& errorNumber) {
+    transferred = 0;
+    errorNumber = 0;
+    if (guestFd >= 0 && guestFd <= 2) {
+        const std::ptrdiff_t count = host::writeFile(guestFd, data.data(), data.size());
+        if (count < 0) {
+            errorNumber = errno;
+            return core::Status::ok();
+        }
+        transferred = static_cast<size_t>(count);
+        return core::Status::ok();
+    }
+    const Descriptor* descriptor = descriptorForGuest(guestFd);
+    if (descriptor == nullptr) {
+        errorNumber = EBADF;
+        return core::Status::ok();
+    }
+    if (descriptor->kind == DescriptorKind::SecureRandom) {
+        errorNumber = EBADF;
+        return core::Status::ok();
+    }
+    const std::ptrdiff_t count = host::writeFile(descriptor->hostFd, data.data(), data.size());
+    if (count < 0) {
+        errorNumber = errno;
+        return core::Status::ok();
+    }
     transferred = static_cast<size_t>(count);
     return core::Status::ok();
 }
 
+std::optional<std::string>
+Darwin32SyscallDispatcher::resolveGuestPath(std::string_view guestPath) const {
+    return vfs_.resolve(guestPath);
+}
+
+std::optional<std::string>
+Darwin32SyscallDispatcher::virtualizeHostPath(std::string_view hostPath) const {
+    return vfs_.virtualize(hostPath);
+}
+
 core::Status Darwin32SyscallDispatcher::closeFile(int guestFd, int& errorNumber) {
     errorNumber = 0;
-    if (guestFd >= 0 && guestFd <= 2) return core::Status::ok();
-    if (hostFdForGuest(guestFd) < 0) { errorNumber = EBADF; return core::Status::ok(); }
+    if (guestFd >= 0 && guestFd <= 2)
+        return core::Status::ok();
+    if (descriptorForGuest(guestFd) == nullptr) {
+        errorNumber = EBADF;
+        return core::Status::ok();
+    }
     closeGuestFd(guestFd);
     return core::Status::ok();
 }
 
 core::Status Darwin32SyscallDispatcher::dispatch(Arm32State& state, uint32_t svcImmediate,
-                                                  SyscallOutcome& outcome) {
+                                                 SyscallOutcome& outcome) {
     outcome = {};
     if (svcImmediate != 0 && svcImmediate != kDarwinSvcImmediate) {
         return core::Status::error(core::StatusCode::Unsupported,
@@ -244,92 +360,98 @@ core::Status Darwin32SyscallDispatcher::dispatch(Arm32State& state, uint32_t svc
     }
 
     const int32_t number = state.syscallNumber();
-    if (number < 0) return dispatchMachTrap(state, number, outcome);
+    if (number < 0)
+        return dispatchMachTrap(state, number, outcome);
     return dispatchBsd(state, number, outcome);
 }
 
 core::Status Darwin32SyscallDispatcher::dispatchBsd(Arm32State& state, int32_t number,
-                                                     SyscallOutcome& outcome) {
+                                                    SyscallOutcome& outcome) {
     outcome.handled = true;
     switch (number) {
-        case kSysExit:
-            outcome.stopRequested = true;
-            outcome.exitCode = static_cast<int32_t>(state.r[0]);
-            setSuccess(state, 0);
-            return core::Status::ok();
-        case kSysRead: return sysRead(state);
-        case kSysWrite: return sysWrite(state);
-        case kSysOpen: return sysOpen(state);
-        case kSysClose: return sysClose(state);
-        case kSysGetPid:
-            setSuccess(state, host::processId());
-            return core::Status::ok();
-        case kSysGetPpid:
-            setSuccess(state, host::parentProcessId());
-            return core::Status::ok();
-        case kSysGetUid:
-            setSuccess(state, host::userId().value_or(kVirtualUserId));
-            return core::Status::ok();
-        case kSysGetEuid:
-            setSuccess(state, host::effectiveUserId().value_or(kVirtualUserId));
-            return core::Status::ok();
-        case kSysGetGid:
-            setSuccess(state, host::groupId().value_or(kVirtualGroupId));
-            return core::Status::ok();
-        case kSysGetEgid:
-            setSuccess(state, host::effectiveGroupId().value_or(kVirtualGroupId));
-            return core::Status::ok();
-        case kSysAccess: return sysAccess(state);
-        default:
-            outcome.handled = false;
-            setError(state, ENOSYS);
-            return core::Status::ok();
+    case kSysExit:
+        outcome.stopRequested = true;
+        outcome.exitCode = static_cast<int32_t>(state.r[0]);
+        setSuccess(state, 0);
+        return core::Status::ok();
+    case kSysRead:
+        return sysRead(state);
+    case kSysWrite:
+        return sysWrite(state);
+    case kSysOpen:
+        return sysOpen(state);
+    case kSysClose:
+        return sysClose(state);
+    case kSysGetPid:
+        setSuccess(state, host::processId());
+        return core::Status::ok();
+    case kSysGetPpid:
+        setSuccess(state, host::parentProcessId());
+        return core::Status::ok();
+    case kSysGetUid:
+        setSuccess(state, host::userId().value_or(kVirtualUserId));
+        return core::Status::ok();
+    case kSysGetEuid:
+        setSuccess(state, host::effectiveUserId().value_or(kVirtualUserId));
+        return core::Status::ok();
+    case kSysGetGid:
+        setSuccess(state, host::groupId().value_or(kVirtualGroupId));
+        return core::Status::ok();
+    case kSysGetEgid:
+        setSuccess(state, host::effectiveGroupId().value_or(kVirtualGroupId));
+        return core::Status::ok();
+    case kSysAccess:
+        return sysAccess(state);
+    default:
+        outcome.handled = false;
+        setError(state, ENOSYS);
+        return core::Status::ok();
     }
 }
 
 core::Status Darwin32SyscallDispatcher::dispatchMachTrap(Arm32State& state, int32_t number,
-                                                          SyscallOutcome& outcome) {
+                                                         SyscallOutcome& outcome) {
     outcome.handled = true;
     switch (number) {
-        case kMachAbsoluteTime: {
-            const uint64_t ticks = monotonicTicks();
-            setSuccess(state, static_cast<uint32_t>(ticks), static_cast<uint32_t>(ticks >> 32U));
-            return core::Status::ok();
-        }
-        case kHostSelfTrap:
-            setSuccess(state, kVirtualHostPort);
-            return core::Status::ok();
-        case kTaskSelfTrap:
-            setSuccess(state, kVirtualTaskPort);
-            return core::Status::ok();
-        case kThreadSelfTrap:
-            setSuccess(state, kVirtualThreadPort);
-            return core::Status::ok();
-        case kMachTimebaseInfo: {
-            const uint32_t destination = state.r[0];
-            const auto [numer, denom] = timebase();
-            const std::array<uint8_t, 8> bytes = {
-                static_cast<uint8_t>(numer), static_cast<uint8_t>(numer >> 8U),
-                static_cast<uint8_t>(numer >> 16U), static_cast<uint8_t>(numer >> 24U),
-                static_cast<uint8_t>(denom), static_cast<uint8_t>(denom >> 8U),
-                static_cast<uint8_t>(denom >> 16U), static_cast<uint8_t>(denom >> 24U)};
-            auto status = memoryWrite(destination, bytes);
-            if (!status) {
-                setSuccess(state, kKernNotSupported);
-                return core::Status::ok();
-            }
-            setSuccess(state, 0);
-            return core::Status::ok();
-        }
-        case kMachMsgTrap:
-            // The port namespace remains virtual. A later milestone routes
-            // validated messages through Mosaic's XPC/Mach service boundary.
+    case kMachAbsoluteTime: {
+        const uint64_t ticks = monotonicTicks();
+        setSuccess(state, static_cast<uint32_t>(ticks), static_cast<uint32_t>(ticks >> 32U));
+        return core::Status::ok();
+    }
+    case kHostSelfTrap:
+        setSuccess(state, kVirtualHostPort);
+        return core::Status::ok();
+    case kTaskSelfTrap:
+        setSuccess(state, kVirtualTaskPort);
+        return core::Status::ok();
+    case kThreadSelfTrap:
+        setSuccess(state, kVirtualThreadPort);
+        return core::Status::ok();
+    case kMachTimebaseInfo: {
+        const uint32_t destination = state.r[0];
+        const auto [numer, denom] = timebase();
+        const std::array<uint8_t, 8> bytes = {
+            static_cast<uint8_t>(numer),        static_cast<uint8_t>(numer >> 8U),
+            static_cast<uint8_t>(numer >> 16U), static_cast<uint8_t>(numer >> 24U),
+            static_cast<uint8_t>(denom),        static_cast<uint8_t>(denom >> 8U),
+            static_cast<uint8_t>(denom >> 16U), static_cast<uint8_t>(denom >> 24U)};
+        auto status = memoryWrite(destination, bytes);
+        if (!status) {
             setSuccess(state, kKernNotSupported);
             return core::Status::ok();
-        default:
-            outcome.handled = false;
-            setSuccess(state, kKernNotSupported);
-            return core::Status::ok();
+        }
+        setSuccess(state, 0);
+        return core::Status::ok();
+    }
+    case kMachMsgTrap:
+        // The port namespace remains virtual. A later milestone routes
+        // validated messages through Mosaic's XPC/Mach service boundary.
+        setSuccess(state, kKernNotSupported);
+        return core::Status::ok();
+    default:
+        outcome.handled = false;
+        setSuccess(state, kKernNotSupported);
+        return core::Status::ok();
     }
 }
 
@@ -339,11 +461,6 @@ core::Status Darwin32SyscallDispatcher::sysRead(Arm32State& state) {
     const size_t requested = state.r[2];
     if (requested > kMaximumIoTransfer) {
         setError(state, EINVAL);
-        return core::Status::ok();
-    }
-    const int hostFd = hostFdForGuest(guestFd);
-    if (hostFd < 0) {
-        setError(state, EBADF);
         return core::Status::ok();
     }
     if (requested == 0) {
@@ -362,21 +479,23 @@ core::Status Darwin32SyscallDispatcher::sysRead(Arm32State& state) {
         setError(state, ENOMEM);
         return core::Status::ok();
     }
-    const std::ptrdiff_t count = host::readFile(hostFd, buffer.data(), buffer.size());
-    if (count < 0) {
-        setError(state, errno);
+    size_t transferred = 0;
+    int errorNumber = 0;
+    auto status = readFile(guestFd, buffer, transferred, errorNumber);
+    if (!status)
+        return status;
+    if (errorNumber != 0) {
+        setError(state, errorNumber);
         return core::Status::ok();
     }
-    if (count > 0) {
-        auto status = memoryWrite(
-            guestAddress,
-            std::span<const uint8_t>(buffer.data(), static_cast<size_t>(count)));
+    if (transferred > 0) {
+        status = memoryWrite(guestAddress, std::span<const uint8_t>(buffer.data(), transferred));
         if (!status) {
             setError(state, EFAULT);
             return core::Status::ok();
         }
     }
-    setSuccess(state, static_cast<uint32_t>(count));
+    setSuccess(state, static_cast<uint32_t>(transferred));
     return core::Status::ok();
 }
 
@@ -386,11 +505,6 @@ core::Status Darwin32SyscallDispatcher::sysWrite(Arm32State& state) {
     const size_t requested = state.r[2];
     if (requested > kMaximumIoTransfer) {
         setError(state, EINVAL);
-        return core::Status::ok();
-    }
-    const int hostFd = hostFdForGuest(guestFd);
-    if (hostFd < 0) {
-        setError(state, EBADF);
         return core::Status::ok();
     }
     if (requested == 0) {
@@ -410,33 +524,46 @@ core::Status Darwin32SyscallDispatcher::sysWrite(Arm32State& state) {
         setError(state, EFAULT);
         return core::Status::ok();
     }
-    const std::ptrdiff_t count = host::writeFile(hostFd, buffer.data(), buffer.size());
-    if (count < 0) {
-        setError(state, errno);
+    size_t transferred = 0;
+    int errorNumber = 0;
+    status = writeFile(guestFd, buffer, transferred, errorNumber);
+    if (!status)
+        return status;
+    if (errorNumber != 0) {
+        setError(state, errorNumber);
         return core::Status::ok();
     }
-    setSuccess(state, static_cast<uint32_t>(count));
+    setSuccess(state, static_cast<uint32_t>(transferred));
     return core::Status::ok();
 }
 
 core::Status Darwin32SyscallDispatcher::sysOpen(Arm32State& state) {
     std::string guestPath;
     auto status = memoryReadCString(state.r[0], kMaximumPathBytes, guestPath);
-    if (!status) { setError(state, EFAULT); return core::Status::ok(); }
+    if (!status) {
+        setError(state, EFAULT);
+        return core::Status::ok();
+    }
     int guestFd = -1, errorNumber = 0;
     status = openFile(guestPath, state.r[1], state.r[2], guestFd, errorNumber);
-    if (!status) return status;
-    if (errorNumber != 0) setError(state, errorNumber);
-    else setSuccess(state, static_cast<uint32_t>(guestFd));
+    if (!status)
+        return status;
+    if (errorNumber != 0)
+        setError(state, errorNumber);
+    else
+        setSuccess(state, static_cast<uint32_t>(guestFd));
     return core::Status::ok();
 }
 
 core::Status Darwin32SyscallDispatcher::sysClose(Arm32State& state) {
     int errorNumber = 0;
     auto status = closeFile(static_cast<int>(state.r[0]), errorNumber);
-    if (!status) return status;
-    if (errorNumber != 0) setError(state, errorNumber);
-    else setSuccess(state, 0);
+    if (!status)
+        return status;
+    if (errorNumber != 0)
+        setError(state, errorNumber);
+    else
+        setSuccess(state, 0);
     return core::Status::ok();
 }
 
@@ -445,6 +572,14 @@ core::Status Darwin32SyscallDispatcher::sysAccess(Arm32State& state) {
     auto status = memoryReadCString(state.r[0], kMaximumPathBytes, guestPath);
     if (!status) {
         setError(state, EFAULT);
+        return core::Status::ok();
+    }
+    if (isSecureRandomDevice(guestPath)) {
+        const int mode = static_cast<int>(state.r[1]);
+        if ((mode & 0x3) != 0)
+            setError(state, EACCES);
+        else
+            setSuccess(state, 0);
         return core::Status::ok();
     }
     auto resolved = vfs_.resolve(guestPath);
@@ -461,4 +596,4 @@ core::Status Darwin32SyscallDispatcher::sysAccess(Arm32State& state) {
     return core::Status::ok();
 }
 
-}  // namespace mosaic::legacy32
+} // namespace mosaic::legacy32

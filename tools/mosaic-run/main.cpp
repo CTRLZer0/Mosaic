@@ -84,6 +84,7 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
     const std::string guestBundlePath = "/Applications/" + bundleName.string();
 
     mosaic::legacy32::Legacy32ApplicationRunConfig config;
+    config.applicationIdentifier = application.bundleIdentifier;
     config.sourceBundlePath = application.bundlePath;
     config.sourceExecutablePath = application.executablePath;
     config.guestBundlePath = guestBundlePath;

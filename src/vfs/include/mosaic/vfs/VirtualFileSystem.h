@@ -43,12 +43,13 @@ struct TransparentPathHash {
 };
 
 class VirtualFileSystem {
-public:
+  public:
     void mount(std::string_view guestPath, std::string_view hostPath);
     std::optional<std::string> resolve(std::string_view guestPath) const;
+    std::optional<std::string> virtualize(std::string_view hostPath) const;
     PathClass classify(std::string_view guestPath) const;
 
-private:
+  private:
     struct MountMatch {
         const std::string* hostPath = nullptr;
         size_t guestPrefixLength = 0;
@@ -59,4 +60,4 @@ private:
     std::unordered_map<std::string, std::string, TransparentPathHash, std::equal_to<>> mounts_;
 };
 
-}  // namespace mosaic::vfs
+} // namespace mosaic::vfs

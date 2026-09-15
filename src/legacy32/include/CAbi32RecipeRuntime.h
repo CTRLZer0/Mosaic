@@ -10,6 +10,7 @@
 #include <CAbi32Catalog.h>
 #include <Legacy32BlockRuntime.h>
 #include <Legacy32PthreadRuntime.h>
+#include <Legacy32SQLiteRuntime.h>
 #include <Legacy32SocketTable.h>
 #include <mosaic/core/Status.h>
 
@@ -17,15 +18,17 @@ namespace mosaic::legacy32 {
 
 class AOT32MemoryArena;
 class Legacy32GuestHeap;
+class Darwin32SyscallDispatcher;
 
 using CAbi32VariadicFormatter =
     std::function<core::Status(std::string_view, Arm32State&, uint32_t, bool, std::string&)>;
 
 class CAbi32RecipeRuntime final {
   public:
-    CAbi32RecipeRuntime(AOT32MemoryArena& memory, Legacy32GuestHeap& heap)
-        : memory_(memory), heap_(heap), blocks_(memory, heap), sockets_(memory), pthreads_(memory) {
-    }
+    CAbi32RecipeRuntime(AOT32MemoryArena& memory, Legacy32GuestHeap& heap,
+                        Darwin32SyscallDispatcher* files = nullptr)
+        : memory_(memory), heap_(heap), blocks_(memory, heap), sockets_(memory), pthreads_(memory),
+          sqlite_(memory, heap, files) {}
 
     core::Status invoke(const CAbi32Record& contract, Arm32State& state,
                         const CAbi32VariadicFormatter& formatter);
@@ -35,6 +38,8 @@ class CAbi32RecipeRuntime final {
     core::Status invokeCheckedMemoryCopy(Arm32State& state);
     core::Status invokeCheckedMemorySet(Arm32State& state);
     core::Status invokeTimeSeconds(Arm32State& state);
+    core::Status invokeRandomU32(Arm32State& state);
+    core::Status invokeRandomUniformU32(Arm32State& state);
     core::Status invokeCompilerIntegerArithmetic(std::string_view recipe, Arm32State& state);
     core::Status invokeGetAddrInfo(Arm32State& state);
     core::Status invokeFreeAddrInfo(Arm32State& state);
@@ -57,6 +62,7 @@ class CAbi32RecipeRuntime final {
     Legacy32BlockRuntime blocks_;
     Legacy32SocketTable sockets_;
     Legacy32PthreadRuntime pthreads_;
+    Legacy32SQLiteRuntime sqlite_;
     std::unordered_map<uint32_t, std::vector<uint32_t>> addrinfoAllocations_;
     std::unordered_map<int32_t, uint32_t> gaiStrings_;
 };

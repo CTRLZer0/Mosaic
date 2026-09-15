@@ -176,6 +176,11 @@ endif()
 add_subdirectory(src/packaging)
 add_subdirectory(src/store)
 add_subdirectory(src/process)
+if(NOT EXISTS "${MOSAIC_TOOLCHAIN_SOURCE_DIR}/src/dependency/CMakeLists.txt")
+    message(FATAL_ERROR "MosaicToolchain Dependency Engine is missing at ${MOSAIC_TOOLCHAIN_SOURCE_DIR}")
+endif()
+add_subdirectory("${MOSAIC_TOOLCHAIN_SOURCE_DIR}/src/dependency"
+    "${CMAKE_CURRENT_BINARY_DIR}/src/dependency-engine")
 if(NOT EXISTS "${MOSAIC_TOOLCHAIN_SOURCE_DIR}/src/compatibility/CMakeLists.txt")
     message(FATAL_ERROR
         "MosaicToolchain is missing at ${MOSAIC_TOOLCHAIN_SOURCE_DIR}. "

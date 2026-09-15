@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -32,8 +33,10 @@ class FakeHostRuntime final : public ObjC32HostRuntime {
     static constexpr uintptr_t kObject = 0x22220000U;
     static constexpr uintptr_t kDictionaryClass = 0x11112000U;
     static constexpr uintptr_t kDictionaryObject = 0x22221000U;
+    static constexpr uintptr_t kErrorObject = 0x22222000U;
     static constexpr char kCString[] = "legacy-cstring";
     static constexpr std::array<uint8_t, 5> kBytes{{0x10U, 0x20U, 0x30U, 0x40U, 0x50U}};
+    static constexpr uintptr_t kOpaquePointer = static_cast<uintptr_t>(0x1234567887654321ULL);
 
     uintptr_t resolveClass(std::string_view name) override {
         if (name == "Widget")
@@ -165,9 +168,24 @@ class FakeHostRuntime final : public ObjC32HostRuntime {
             out.returnType = hostType(BridgeValueKind::CString, sizeof(uintptr_t), "*");
             return mosaic::core::Status::ok();
         }
+        if (selector == "opaqueColor" && !classMethod) {
+            out.returnType = hostType(BridgeValueKind::Pointer, sizeof(uintptr_t), "^v");
+            return mosaic::core::Status::ok();
+        }
+        if (selector == "acceptOpaque:" && !classMethod) {
+            out.returnType = hostType(BridgeValueKind::Bool, 1, "B");
+            out.arguments.push_back(hostType(BridgeValueKind::Pointer, sizeof(uintptr_t), "^v"));
+            return mosaic::core::Status::ok();
+        }
         if (selector == "isEqualToString:" && !classMethod) {
             out.returnType = hostType(BridgeValueKind::Bool, 1, "B");
             out.arguments.push_back(hostType(BridgeValueKind::Object, sizeof(uintptr_t), "@"));
+            return mosaic::core::Status::ok();
+        }
+        if (selector == "removeItemAtPath:error:" && !classMethod) {
+            out.returnType = hostType(BridgeValueKind::Bool, 1, "B");
+            out.arguments.push_back(hostType(BridgeValueKind::Object, sizeof(uintptr_t), "@"));
+            out.arguments.push_back(hostType(BridgeValueKind::Pointer, sizeof(uintptr_t), "^@"));
             return mosaic::core::Status::ok();
         }
         if (selector == "countByEnumeratingWithState:objects:count:" && !classMethod) {
@@ -264,6 +282,19 @@ class FakeHostRuntime final : public ObjC32HostRuntime {
             std::memcpy(result.bytes.data(), &pointer, sizeof(pointer));
             return mosaic::core::Status::ok();
         }
+        if (method.selectorName == "opaqueColor") {
+            result.bytes.resize(sizeof(kOpaquePointer));
+            std::memcpy(result.bytes.data(), &kOpaquePointer, sizeof(kOpaquePointer));
+            return mosaic::core::Status::ok();
+        }
+        if (method.selectorName == "acceptOpaque:") {
+            assert(arguments.size() == 1U && arguments[0].bytes.size() == sizeof(uintptr_t));
+            uintptr_t pointer = 0U;
+            std::memcpy(&pointer, arguments[0].bytes.data(), sizeof(pointer));
+            assert(pointer == kOpaquePointer);
+            result.bytes.assign(1U, 1U);
+            return mosaic::core::Status::ok();
+        }
         if (method.selectorName == "isEqualToString:") {
             assert(arguments.size() == 1 && arguments[0].bytes.size() == sizeof(uintptr_t));
             uintptr_t other = 0;
@@ -273,6 +304,15 @@ class FakeHostRuntime final : public ObjC32HostRuntime {
             const uint8_t equal =
                 lhs != strings_.end() && rhs != strings_.end() && lhs->second == rhs->second;
             result.bytes.assign(1, equal);
+            return mosaic::core::Status::ok();
+        }
+        if (method.selectorName == "removeItemAtPath:error:") {
+            assert(arguments.size() == 2U);
+            uintptr_t outputPointer = 0;
+            std::memcpy(&outputPointer, arguments[1].bytes.data(), sizeof(outputPointer));
+            assert(outputPointer != 0U);
+            *reinterpret_cast<uintptr_t*>(outputPointer) = kErrorObject;
+            result.bytes.assign(1U, 0U);
             return mosaic::core::Status::ok();
         }
         if (method.selectorName == "countByEnumeratingWithState:objects:count:") {
@@ -337,6 +377,9 @@ int main() {
     writeCString(sparse, 0x1730U, "bytes");
     writeCString(sparse, 0x1740U, "appendFormat:");
     writeCString(sparse, 0x1750U, "countByEnumeratingWithState:objects:count:");
+    writeCString(sparse, 0x1d00U, "removeItemAtPath:error:");
+    writeCString(sparse, 0x1c40U, "opaqueColor");
+    writeCString(sparse, 0x1c60U, "acceptOpaque:");
     writeCString(sparse, 0x1850U, "%c");
     const std::array<uint16_t, 5> unicodeText{{'c', 'a', 'f', 'f', 0x00e8U}};
     assert(sparse.write(
@@ -405,7 +448,10 @@ int main() {
                             "I\tWidget\tacceptRange:\tv16@0:4{_NSRange=II}8\n"
                             "I\tWidget\tframe\t{CGRect={CGPoint=ff}{CGSize=ff}}8@0:4\n"
                             "I\tWidget\tnameCString\t*8@0:4\n"
-                            "I\tWidget\tbytes\tr^v8@0:4\n"));
+                            "I\tWidget\tbytes\tr^v8@0:4\n"
+                            "I\tWidget\topaqueColor\t^{CGColor=}8@0:4\n"
+                            "I\tWidget\tacceptOpaque:\tc12@0:4^{CGColor=}8\n"
+                            "I\tWidget\tremoveItemAtPath:error:\tc16@0:4@8^@12\n"));
 
     auto fakeHost = std::make_unique<FakeHostRuntime>();
     FakeHostRuntime* fakeHostView = fakeHost.get();
@@ -512,6 +558,19 @@ int main() {
 
     state = {};
     state.r[0] = objectProxy;
+    state.r[1] = 0x1c40U;
+    assert(runtime.invoke(msgSend, state));
+    const uint32_t opaquePointer = state.r[0];
+    assert(opaquePointer >= 0xf7000000U && opaquePointer < 0xf8000000U);
+    state = {};
+    state.r[0] = objectProxy;
+    state.r[1] = 0x1c60U;
+    state.r[2] = opaquePointer;
+    assert(runtime.invoke(msgSend, state));
+    assert(state.r[0] == 1U);
+
+    state = {};
+    state.r[0] = objectProxy;
     state.r[1] = 0x1730U;
     assert(runtime.invoke(msgSend, state));
     assert(state.r[0] >= 0x30000000U);
@@ -526,6 +585,28 @@ int main() {
     state.r[3] = static_cast<uint32_t>('Z');
     assert(runtime.invoke(msgSend, state));
     assert(fakeHostView->appended() == "Z");
+
+    constexpr uint32_t errorSlot = 0x1c00U;
+    constexpr uint32_t errorSentinelSlot = errorSlot + sizeof(uint32_t);
+    const uint32_t sentinel = 0xa5a55a5aU;
+    assert(arena.write(
+        errorSentinelSlot,
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&sentinel), sizeof(sentinel))));
+    state = {};
+    state.r[0] = objectProxy;
+    state.r[1] = 0x1d00U;
+    state.r[2] = objectProxy;
+    state.r[3] = errorSlot;
+    assert(runtime.invoke(msgSend, state));
+    assert(state.r[0] == 0U);
+    uint32_t guestError = 0, sentinelAfter = 0;
+    assert(arena.read(errorSlot, std::span<uint8_t>(reinterpret_cast<uint8_t*>(&guestError),
+                                                    sizeof(guestError))));
+    assert(
+        arena.read(errorSentinelSlot, std::span<uint8_t>(reinterpret_cast<uint8_t*>(&sentinelAfter),
+                                                         sizeof(sentinelAfter))));
+    assert(guestError >= 0xf8000000U);
+    assert(sentinelAfter == sentinel);
 
     constexpr uint32_t enumerationState = 0x1900U;
     constexpr uint32_t enumerationObjects = 0x1a00U;
@@ -542,7 +623,10 @@ int main() {
         enumerationCall.r[2] = enumerationState;
         enumerationCall.r[3] = enumerationObjects;
         enumerationCall.sp = enumerationCapacitySlot;
-        assert(runtime.invoke(msgSend, enumerationCall));
+        const auto enumerationStatus = runtime.invoke(msgSend, enumerationCall);
+        if (!enumerationStatus)
+            std::fprintf(stderr, "enumeration failed: %s\n", enumerationStatus.message.c_str());
+        assert(enumerationStatus);
         return enumerationCall.r[0];
     };
     assert(enumerate() == 16U);

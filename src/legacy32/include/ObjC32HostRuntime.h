@@ -47,6 +47,12 @@ struct ObjC32HostResult {
 struct ObjC32HostLifecycleRequest {
     uint32_t guestObject = 0;
     std::string selector;
+    uintptr_t hostArgument = 0;
+};
+
+struct ObjC32HostTableReloadRequest {
+    uint32_t tableGuestObject = 0;
+    uint32_t dataSourceGuestObject = 0;
 };
 
 class ObjC32HostRuntime {
@@ -99,6 +105,29 @@ public:
     virtual bool consumeLifecycleRequest(ObjC32HostLifecycleRequest& request) {
         request = {};
         return false;
+    }
+    virtual core::Status installGuestCallback(uintptr_t, std::string_view, size_t) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "host Objective-C guest callbacks are unavailable");
+    }
+
+    // Table data-source callbacks must re-enter the ARM32 guest only after the
+    // current native Objective-C invocation has unwound. The Apple UIKit shim
+    // queues reload requests here; the external runtime drives the guest
+    // numberOfRows/cellForRow state machine and then attaches the returned host
+    // shadow cells to the presenter.
+    virtual bool consumeTableReloadRequest(ObjC32HostTableReloadRequest& request) {
+        request = {};
+        return false;
+    }
+    virtual core::Status createTableIndexPath(uint32_t, uint32_t, uintptr_t& object) {
+        object = 0;
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "host UIKit table index paths are unavailable");
+    }
+    virtual core::Status attachTableCell(uintptr_t, uintptr_t, uint32_t, uint32_t) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "host UIKit table cell attachment is unavailable");
     }
 };
 

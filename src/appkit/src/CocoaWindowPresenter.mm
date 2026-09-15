@@ -56,8 +56,11 @@ public:
 
     void* createWindow(const WindowRect& contentRect) override {
         NSApplication* app = NSApplication.sharedApplication;
-        if (app.activationPolicy == NSApplicationActivationPolicyProhibited) {
-            [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        if (!applicationReady_) {
+            if (app.activationPolicy != NSApplicationActivationPolicyRegular)
+                [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+            [app finishLaunching];
+            applicationReady_ = true;
         }
         NSRect content = rect(contentRect);
         if (content.size.width < 1) content.size.width = 320;
@@ -152,8 +155,12 @@ public:
     void present(void* window) override {
         if (window == nullptr) return;
         NSWindow* nativeWindow = (__bridge NSWindow*)window;
+        NSApplication* app = NSApplication.sharedApplication;
+        [app activateIgnoringOtherApps:YES];
         [nativeWindow makeKeyAndOrderFront:nil];
-        [NSApplication.sharedApplication activateIgnoringOtherApps:YES];
+        [nativeWindow orderFrontRegardless];
+        [nativeWindow displayIfNeeded];
+        [app updateWindows];
         if (presented_.insert(window).second) ++presentedWindowCount_;
     }
 
@@ -220,6 +227,7 @@ private:
     std::vector<void*> retainedObjects_;
     std::vector<void*> retainedProxies_;
     std::unordered_set<void*> presented_;
+    bool applicationReady_ = false;
     size_t presentedWindowCount_ = 0;
     size_t attachedViewCount_ = 0;
 };

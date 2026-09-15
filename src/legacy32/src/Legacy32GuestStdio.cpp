@@ -48,10 +48,12 @@ Legacy32GuestStdio::~Legacy32GuestStdio() {
     }
 }
 
-bool Legacy32GuestStdio::handles(std::string_view s) const {
-    return s == "fopen" || s == "fclose" || s == "fread" || s == "fwrite" ||
-           s == "fflush" || s == "fileno" || s == "fputs" || s == "fputc" ||
-           s == "feof" || s == "ferror" || s == "clearerr";
+bool Legacy32GuestStdio::handles(std::string_view symbol) const {
+    return symbol == "fopen" || symbol == "fclose" || symbol == "fread" ||
+           symbol == "fwrite" || symbol == "fflush" || symbol == "fileno" ||
+           symbol == "fputs" || symbol == "fputc" || symbol == "feof" ||
+           symbol == "ferror" || symbol == "clearerr" || symbol == "setbuf" ||
+           symbol == "setvbuf";
 }
 
 Legacy32GuestStdio::Stream* Legacy32GuestStdio::stream(uint32_t handle) {
@@ -98,7 +100,7 @@ core::Status Legacy32GuestStdio::read(Arm32State& state) {
     Stream* s=stream(state.r[3]);
     if (!s) { state.r[0]=0; return core::Status::ok(); }
     const uint64_t total=uint64_t(size)*count;
-    if (size!=0 && total/size!=count || total>kMaxIO) return invalid("Legacy32 fread size exceeds limit");
+    if ((size != 0 && total / size != count) || total > kMaxIO) return invalid("Legacy32 fread size exceeds limit");
     if (total==0) { state.r[0]=0; return core::Status::ok(); }
     auto status=memory_.validate(ptr, static_cast<size_t>(total), MemoryAccess::Write);
     if (!status) return status;
@@ -115,7 +117,7 @@ core::Status Legacy32GuestStdio::write(Arm32State& state) {
     Stream* s=stream(state.r[3]);
     if (!s) { state.r[0]=0; return core::Status::ok(); }
     const uint64_t total=uint64_t(size)*count;
-    if (size!=0 && total/size!=count || total>kMaxIO) return invalid("Legacy32 fwrite size exceeds limit");
+    if ((size != 0 && total / size != count) || total > kMaxIO) return invalid("Legacy32 fwrite size exceeds limit");
     if(total==0){state.r[0]=0;return core::Status::ok();}
     auto status=memory_.validate(ptr,static_cast<size_t>(total),MemoryAccess::Read); if(!status)return status;
     std::vector<uint8_t> bytes(static_cast<size_t>(total)); status=memory_.read(ptr,bytes); if(!status)return status;
@@ -138,15 +140,52 @@ core::Status Legacy32GuestStdio::putCharacter(Arm32State& state) {
 }
 
 core::Status Legacy32GuestStdio::invoke(std::string_view symbol, Arm32State& state) {
-    if(symbol=="fopen")return open(state); if(symbol=="fclose")return close(state);
-    if(symbol=="fread")return read(state); if(symbol=="fwrite")return write(state);
-    if(symbol=="fputs")return putString(state); if(symbol=="fputc")return putCharacter(state);
-    Stream* s=stream(state.r[0]);
-    if(symbol=="fflush"){state.r[0]=s||state.r[0]==0?0U:static_cast<uint32_t>(-1);return core::Status::ok();}
-    if(symbol=="fileno"){state.r[0]=s?static_cast<uint32_t>(s->guestFd):static_cast<uint32_t>(-1);return core::Status::ok();}
-    if(symbol=="feof"){state.r[0]=s&&s->eof?1U:0U;return core::Status::ok();}
-    if(symbol=="ferror"){state.r[0]=s&&s->error?1U:0U;return core::Status::ok();}
-    if(symbol=="clearerr"){if(s){s->eof=false;s->error=false;}return core::Status::ok();}
+    if (symbol == "fopen") return open(state);
+    if (symbol == "fclose") return close(state);
+    if (symbol == "fread") return read(state);
+    if (symbol == "fwrite") return write(state);
+    if (symbol == "fputs") return putString(state);
+    if (symbol == "fputc") return putCharacter(state);
+
+    Stream* current = stream(state.r[0]);
+    if (symbol == "fflush") {
+        state.r[0] = current != nullptr || state.r[0] == 0U ? 0U : static_cast<uint32_t>(-1);
+        return core::Status::ok();
+    }
+    if (symbol == "fileno") {
+        state.r[0] = current != nullptr ? static_cast<uint32_t>(current->guestFd)
+                                         : static_cast<uint32_t>(-1);
+        return core::Status::ok();
+    }
+    if (symbol == "feof") {
+        state.r[0] = current != nullptr && current->eof ? 1U : 0U;
+        return core::Status::ok();
+    }
+    if (symbol == "ferror") {
+        state.r[0] = current != nullptr && current->error ? 1U : 0U;
+        return core::Status::ok();
+    }
+    if (symbol == "clearerr") {
+        if (current != nullptr) {
+            current->eof = false;
+            current->error = false;
+        }
+        return core::Status::ok();
+    }
+    if (symbol == "setbuf") {
+        // Mosaic streams are intentionally unbuffered: reads and writes already
+        // pass through the guest descriptor service. Buffer selection therefore
+        // has no observable effect on data ordering or flush semantics.
+        return current != nullptr ? core::Status::ok()
+                                  : invalid("setbuf received an unknown guest stream");
+    }
+    if (symbol == "setvbuf") {
+        // setvbuf returns zero on success. The requested buffering policy is a
+        // performance hint; Mosaic preserves stream semantics without adopting
+        // a host FILE* or exposing host buffering state.
+        state.r[0] = current != nullptr ? 0U : static_cast<uint32_t>(-1);
+        return core::Status::ok();
+    }
     return invalid("Legacy32 stdio received an unknown operation");
 }
 }  // namespace mosaic::legacy32

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 
 #include <mosaic/core/Status.h>
 
@@ -26,6 +27,7 @@ std::ptrdiff_t readFile(int fd, void* data, size_t size);
 std::ptrdiff_t writeFile(int fd, const void* data, size_t size);
 int closeFile(int fd) noexcept;
 int accessPath(const std::filesystem::path& path, int mode) noexcept;
+bool secureRandomBytes(std::span<uint8_t> out) noexcept;
 
 uint32_t processId() noexcept;
 uint32_t parentProcessId() noexcept;

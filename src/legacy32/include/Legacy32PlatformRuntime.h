@@ -34,7 +34,8 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
                             std::unique_ptr<ObjC32HostRuntime> objcRuntime,
                             ObjC32ABICatalog objcCatalog = {},
                             Darwin32SyscallDispatcher* files = nullptr,
-                            CAbi32Catalog cAbiCatalog = {});
+                            CAbi32Catalog cAbiCatalog = {}, std::string guestBundlePath = {});
+    ~Legacy32PlatformRuntime();
 
     bool ownsTarget(uint32_t guestAddress) const override;
     core::Status initializePlatformData();
@@ -64,11 +65,16 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     core::Status invokeNSStringFormat(Arm32State& state);
     core::Status invokeNSStringAppendFormat(uintptr_t hostReceiver, Arm32State& state);
     core::Status proxyForHost(uintptr_t hostValue, ObjC32ProxyKind kind, uint32_t& guestValue);
+    core::Status proxyOpaquePointer(uintptr_t hostValue, uint32_t& guestValue);
+    std::optional<uintptr_t> resolveOpaquePointer(uint32_t guestValue) const;
     core::Status ensurePlatformDataPage(uint32_t guestAddress);
     std::optional<ObjC32MethodABI> guestInstanceMethod(uint32_t guestObject,
                                                        std::string_view selector);
     core::Status schedulePendingUIKitLifecycle(Arm32State& state, bool createContext,
                                                bool& scheduled);
+    core::Status schedulePendingUIKitTableReload(Arm32State& state, bool createContext,
+                                                 bool& scheduled);
+    core::Status scheduleUIKitTableCallback(Arm32State& state);
 
     const Dyld32PlatformImportRegistry& imports_;
     AOT32MemoryArena& memory_;
@@ -79,7 +85,14 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     Legacy32GuestHeap heap_;
     CAbi32RecipeRuntime cAbiRecipes_;
     std::unique_ptr<Legacy32GuestStdio> stdio_;
+    Darwin32SyscallDispatcher* files_ = nullptr;
+    std::string guestBundlePath_;
+    std::unordered_map<uint32_t, void*> gzipStreams_;
+    uint32_t nextGzipHandle_ = 0xf0ffb000U;
     uint32_t nextProxy_ = 0xf8000000U;
+    uint32_t nextOpaquePointer_ = 0xf7000000U;
+    std::unordered_map<uint32_t, uintptr_t> opaquePointersByGuest_;
+    std::unordered_map<uintptr_t, uint32_t> opaquePointersByHost_;
     std::optional<AOT32GuestTransfer> pendingGuestTransfer_;
     std::optional<int32_t> pendingProcessExit_;
     uint32_t guestUncaughtExceptionHandler_ = 0;
@@ -117,8 +130,25 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
         uint32_t returnAddress = 0;
         uint32_t resultR0 = 0;
         uint32_t resultR1 = 0;
+        uint32_t resultR2 = 0;
+        uint32_t resultR3 = 0;
     };
     std::vector<UIKitLifecycleCallbackContext> uikitLifecycleCallbackStack_;
+    struct UIKitTableReloadContext {
+        enum class Stage : uint8_t { Sections, Rows, Cell };
+        uint32_t returnAddress = 0;
+        uint32_t resultR0 = 0;
+        uint32_t resultR1 = 0;
+        uint32_t tableGuestObject = 0;
+        uint32_t dataSourceGuestObject = 0;
+        uint32_t section = 0;
+        uint32_t sectionCount = 1;
+        uint32_t row = 0;
+        uint32_t rowCount = 0;
+        uint32_t visualRow = 0;
+        Stage stage = Stage::Sections;
+    };
+    std::vector<UIKitTableReloadContext> uikitTableReloadStack_;
 };
 
 } // namespace mosaic::legacy32

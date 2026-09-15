@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <limits>
+#include <span>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -19,6 +20,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#if defined(__linux__)
+#include <sys/random.h>
+#endif
 #endif
 
 namespace mosaic::legacy32::host {
@@ -104,6 +108,56 @@ int accessPath(const std::filesystem::path& path, int mode) noexcept {
     return _waccess(path.c_str(), mode);
 #else
     return ::access(path.c_str(), mode);
+#endif
+}
+
+bool secureRandomBytes(std::span<uint8_t> out) noexcept {
+    if (out.empty()) return true;
+#if defined(_WIN32)
+    using RtlGenRandom = BOOLEAN (APIENTRY*)(PVOID, ULONG);
+    HMODULE module = GetModuleHandleW(L"advapi32.dll");
+    if (module == nullptr) module = LoadLibraryW(L"advapi32.dll");
+    if (module == nullptr) return false;
+    const auto generate = reinterpret_cast<RtlGenRandom>(GetProcAddress(module, "SystemFunction036"));
+    if (generate == nullptr) return false;
+    size_t offset = 0;
+    while (offset < out.size()) {
+        const size_t remaining = out.size() - offset;
+        const ULONG chunk = static_cast<ULONG>(
+            std::min<size_t>(remaining, std::numeric_limits<ULONG>::max()));
+        if (!generate(out.data() + offset, chunk)) return false;
+        offset += chunk;
+    }
+    return true;
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    ::arc4random_buf(out.data(), out.size());
+    return true;
+#elif defined(__linux__)
+    size_t offset = 0;
+    while (offset < out.size()) {
+        const ssize_t count = ::getrandom(out.data() + offset, out.size() - offset, 0);
+        if (count > 0) { offset += static_cast<size_t>(count); continue; }
+        if (count < 0 && errno == EINTR) continue;
+        return false;
+    }
+    return true;
+#else
+    const int fd = ::open("/dev/urandom", O_RDONLY
+#ifdef O_CLOEXEC
+                          | O_CLOEXEC
+#endif
+    );
+    if (fd < 0) return false;
+    size_t offset = 0;
+    while (offset < out.size()) {
+        const ssize_t count = ::read(fd, out.data() + offset, out.size() - offset);
+        if (count > 0) { offset += static_cast<size_t>(count); continue; }
+        if (count < 0 && errno == EINTR) continue;
+        ::close(fd);
+        return false;
+    }
+    ::close(fd);
+    return true;
 #endif
 }
 

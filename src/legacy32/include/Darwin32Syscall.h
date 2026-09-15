@@ -12,13 +12,14 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
 
-#include <mosaic/core/Status.h>
 #include <Arm32State.h>
 #include <GuestAddressSpace.h>
+#include <mosaic/core/Status.h>
 
 namespace mosaic::vfs {
 class VirtualFileSystem;
@@ -35,39 +36,36 @@ struct SyscallOutcome {
 };
 
 class Darwin32SyscallDispatcher {
-public:
+  public:
     // Preparation/unit-test path backed by sparse guest memory.
-    Darwin32SyscallDispatcher(GuestAddressSpace& memory,
-                              const vfs::VirtualFileSystem& vfs);
+    Darwin32SyscallDispatcher(GuestAddressSpace& memory, const vfs::VirtualFileSystem& vfs);
 
     // Runtime path backed by the exact 4-GiB arena used by translated AOT
     // loads/stores. This prevents syscall/framework services from observing a
     // stale copy of guest RAM after execution begins.
-    Darwin32SyscallDispatcher(AOT32MemoryArena& memory,
-                              const vfs::VirtualFileSystem& vfs);
+    Darwin32SyscallDispatcher(AOT32MemoryArena& memory, const vfs::VirtualFileSystem& vfs);
     ~Darwin32SyscallDispatcher();
 
     Darwin32SyscallDispatcher(const Darwin32SyscallDispatcher&) = delete;
     Darwin32SyscallDispatcher& operator=(const Darwin32SyscallDispatcher&) = delete;
 
-    core::Status dispatch(Arm32State& state, uint32_t svcImmediate,
-                          SyscallOutcome& outcome);
+    core::Status dispatch(Arm32State& state, uint32_t svcImmediate, SyscallOutcome& outcome);
 
     // Shared descriptor service for libc/stdio bridges. These methods preserve
     // exactly the same VFS routing and descriptor namespace as BSD syscalls.
-    core::Status openFile(std::string_view guestPath, uint32_t darwinFlags,
-                          uint32_t mode, int& guestFd, int& errorNumber);
-    core::Status readFile(int guestFd, std::span<uint8_t> out,
-                          size_t& transferred, int& errorNumber);
-    core::Status writeFile(int guestFd, std::span<const uint8_t> data,
-                           size_t& transferred, int& errorNumber);
+    core::Status openFile(std::string_view guestPath, uint32_t darwinFlags, uint32_t mode,
+                          int& guestFd, int& errorNumber);
+    core::Status readFile(int guestFd, std::span<uint8_t> out, size_t& transferred,
+                          int& errorNumber);
+    core::Status writeFile(int guestFd, std::span<const uint8_t> data, size_t& transferred,
+                           int& errorNumber);
     core::Status closeFile(int guestFd, int& errorNumber);
+    [[nodiscard]] std::optional<std::string> resolveGuestPath(std::string_view guestPath) const;
+    [[nodiscard]] std::optional<std::string> virtualizeHostPath(std::string_view hostPath) const;
 
-private:
-    core::Status dispatchBsd(Arm32State& state, int32_t number,
-                             SyscallOutcome& outcome);
-    core::Status dispatchMachTrap(Arm32State& state, int32_t number,
-                                  SyscallOutcome& outcome);
+  private:
+    core::Status dispatchBsd(Arm32State& state, int32_t number, SyscallOutcome& outcome);
+    core::Status dispatchMachTrap(Arm32State& state, int32_t number, SyscallOutcome& outcome);
 
     core::Status sysRead(Arm32State& state);
     core::Status sysWrite(Arm32State& state);
@@ -77,23 +75,27 @@ private:
 
     core::Status memoryRead(uint32_t address, std::span<uint8_t> out) const;
     core::Status memoryWrite(uint32_t address, std::span<const uint8_t> data);
-    core::Status memoryReadCString(uint32_t address, size_t maximumBytes,
-                                   std::string& out) const;
-    core::Status memoryValidate(uint32_t address, size_t size,
-                                MemoryAccess access) const;
+    core::Status memoryReadCString(uint32_t address, size_t maximumBytes, std::string& out) const;
+    core::Status memoryValidate(uint32_t address, size_t size, MemoryAccess access) const;
 
     void setSuccess(Arm32State& state, uint32_t value, uint32_t second = 0);
     void setError(Arm32State& state, int errorNumber);
 
-    int allocateGuestFd(int hostFd);
-    int hostFdForGuest(int guestFd) const;
+    enum class DescriptorKind : uint8_t { HostFile, SecureRandom };
+    struct Descriptor {
+        DescriptorKind kind = DescriptorKind::HostFile;
+        int hostFd = -1;
+    };
+
+    int allocateGuestFd(Descriptor descriptor);
+    const Descriptor* descriptorForGuest(int guestFd) const;
     void closeGuestFd(int guestFd);
 
     GuestAddressSpace* sparseMemory_ = nullptr;
     AOT32MemoryArena* directMemory_ = nullptr;
     const vfs::VirtualFileSystem& vfs_;
-    std::unordered_map<int, int> fileDescriptors_;
+    std::unordered_map<int, Descriptor> fileDescriptors_;
     int nextGuestFd_ = 3;
 };
 
-}  // namespace mosaic::legacy32
+} // namespace mosaic::legacy32

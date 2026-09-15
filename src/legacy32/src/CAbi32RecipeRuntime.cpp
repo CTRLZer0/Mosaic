@@ -2,6 +2,7 @@
 
 #include <AOT32MemoryArena.h>
 #include <Legacy32GuestHeap.h>
+#include "host/Legacy32HostServices.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -55,6 +56,10 @@ core::Status CAbi32RecipeRuntime::invoke(const CAbi32Record& contract, Arm32Stat
         return invokeCheckedMemorySet(state);
     if (contract.recipe == "time-seconds")
         return invokeTimeSeconds(state);
+    if (contract.recipe == "random-u32")
+        return invokeRandomU32(state);
+    if (contract.recipe == "random-uniform-u32")
+        return invokeRandomUniformU32(state);
     if (contract.recipe.starts_with("compiler-"))
         return invokeCompilerIntegerArithmetic(contract.recipe, state);
     if (contract.recipe == "netdb-getaddrinfo")
@@ -79,6 +84,8 @@ core::Status CAbi32RecipeRuntime::invoke(const CAbi32Record& contract, Arm32Stat
         return invokePthreadMutexLock(state);
     if (contract.recipe == "pthread-mutex-unlock")
         return invokePthreadMutexUnlock(state);
+    if (contract.recipe.starts_with("sqlite-"))
+        return sqlite_.invoke(contract.recipe, state);
     if (contract.recipe == "block-object-assign")
         return blocks_.objectAssign(state.r[0], state.r[1], static_cast<int32_t>(state.r[2]));
     if (contract.recipe == "block-object-dispose")
@@ -201,6 +208,38 @@ core::Status CAbi32RecipeRuntime::invokeTimeSeconds(Arm32State& state) {
     }
     state.r[0] = guestValue;
     return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeRandomU32(Arm32State& state) {
+    std::array<uint8_t, sizeof(uint32_t)> bytes{};
+    if (!host::secureRandomBytes(bytes)) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "secure random source is unavailable");
+    }
+    state.r[0] = decodeU32(bytes);
+    return core::Status::ok();
+}
+
+core::Status CAbi32RecipeRuntime::invokeRandomUniformU32(Arm32State& state) {
+    const uint32_t upperBound = state.r[0];
+    if (upperBound < 2U) {
+        state.r[0] = 0U;
+        return core::Status::ok();
+    }
+
+    // Rejection sampling avoids modulo bias while preserving arc4random_uniform semantics.
+    const uint32_t minimum = static_cast<uint32_t>(-upperBound) % upperBound;
+    for (;;) {
+        Arm32State randomState{};
+        auto status = invokeRandomU32(randomState);
+        if (!status)
+            return status;
+        const uint32_t value = randomState.r[0];
+        if (value >= minimum) {
+            state.r[0] = value % upperBound;
+            return core::Status::ok();
+        }
+    }
 }
 
 core::Status CAbi32RecipeRuntime::invokeCompilerIntegerArithmetic(std::string_view recipe,

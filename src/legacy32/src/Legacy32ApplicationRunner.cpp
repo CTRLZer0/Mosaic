@@ -34,13 +34,12 @@ core::Status invalid(std::string_view message) {
 }
 
 bool pathWithin(std::string_view path, std::string_view root) {
-    if (!path.starts_with(root)) return false;
-    return path.size() == root.size() ||
-           (path.size() > root.size() && path[root.size()] == '/');
+    if (!path.starts_with(root))
+        return false;
+    return path.size() == root.size() || (path.size() > root.size() && path[root.size()] == '/');
 }
 
-core::Status makeLocator(const Legacy32ApplicationRunConfig& config,
-                         Dyld32ImageLocator& locator) {
+core::Status makeLocator(const Legacy32ApplicationRunConfig& config, Dyld32ImageLocator& locator) {
     if (config.guestBundlePath.empty() || config.guestBundlePath.front() != '/') {
         return invalid("Legacy32 guest bundle path must be absolute");
     }
@@ -50,14 +49,15 @@ core::Status makeLocator(const Legacy32ApplicationRunConfig& config,
 
     locator = [sourceRoot = std::filesystem::path(config.sourceBundlePath),
                guestRoot = config.guestBundlePath](std::string_view guestPath,
-                                                    std::string& sourcePath) {
+                                                   std::string& sourcePath) {
         sourcePath.clear();
         if (!pathWithin(guestPath, guestRoot)) {
             return core::Status::error(core::StatusCode::NotFound,
                                        "guest image is outside the staged application bundle");
         }
         std::string_view relative = guestPath.substr(guestRoot.size());
-        if (!relative.empty() && relative.front() == '/') relative.remove_prefix(1);
+        if (!relative.empty() && relative.front() == '/')
+            relative.remove_prefix(1);
         std::filesystem::path candidate = sourceRoot / std::string(relative);
         std::error_code error;
         if (!std::filesystem::is_regular_file(candidate, error) || error) {
@@ -70,8 +70,7 @@ core::Status makeLocator(const Legacy32ApplicationRunConfig& config,
     return core::Status::ok();
 }
 
-core::Status initialStateFor(const Dyld32LoadedImageSet& loaded,
-                             Arm32State& state) {
+core::Status initialStateFor(const Dyld32LoadedImageSet& loaded, Arm32State& state) {
     if (loaded.initialThreadState.has_value()) {
         state = *loaded.initialThreadState;
         return core::Status::ok();
@@ -82,9 +81,9 @@ core::Status initialStateFor(const Dyld32LoadedImageSet& loaded,
     }
     const auto& image = loaded.images.front().image;
     const auto found = std::find_if(image.functionStarts.begin(), image.functionStarts.end(),
-        [&](const loader::FunctionStartInfo& function) {
-            return function.address == loaded.entryAddress;
-        });
+                                    [&](const loader::FunctionStartInfo& function) {
+                                        return function.address == loaded.entryAddress;
+                                    });
     if (found == image.functionStarts.end()) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "Legacy32 cannot prove ARM/Thumb mode at the guest entry point");
@@ -161,11 +160,10 @@ std::unique_ptr<ObjC32HostRuntime> makeHostObjCRuntime() {
 #endif
 }
 
-}  // namespace
+} // namespace
 
-core::Status Legacy32ApplicationRunner::run(
-    const Legacy32ApplicationRunConfig& config,
-    Legacy32ApplicationRunResult& result) {
+core::Status Legacy32ApplicationRunner::run(const Legacy32ApplicationRunConfig& config,
+                                            Legacy32ApplicationRunResult& result) {
     result = {};
     if (!DynarmicA32Backend::available()) {
         return core::Status::error(core::StatusCode::Unsupported,
@@ -178,7 +176,8 @@ core::Status Legacy32ApplicationRunner::run(
 
     Dyld32ImageLocator locator;
     auto status = makeLocator(config, locator);
-    if (!status) return status;
+    if (!status)
+        return status;
 
     GuestAddressSpace preparationMemory;
     Dyld32LoadedImageSet loaded;
@@ -192,33 +191,37 @@ core::Status Legacy32ApplicationRunner::run(
             record.symbol, record.kind == CAbi32SymbolKind::Data ? Dyld32PlatformImportKind::Data
                                                                  : Dyld32PlatformImportKind::Token);
     }
-    status = Dyld32ImageSetLoader::load(
-        config.sourceExecutablePath, config.guestExecutablePath,
-        locator, preparationMemory, imageSetConfig, loaded);
-    if (!status) return status;
+    status = Dyld32ImageSetLoader::load(config.sourceExecutablePath, config.guestExecutablePath,
+                                        locator, preparationMemory, imageSetConfig, loaded);
+    if (!status)
+        return status;
 
     Arm32State state;
     status = initialStateFor(loaded, state);
-    if (!status) return status;
+    if (!status)
+        return status;
 
     ImageLoader stackLoader(preparationMemory);
     InitialStack stack;
     status = stackLoader.reserveStack(8U * 1024U * 1024U, stack);
-    if (!status) return status;
+    if (!status)
+        return status;
 
     Darwin32ProcessArguments processArguments;
     processArguments.executablePath = config.guestExecutablePath;
     processArguments.arguments = config.arguments;
     processArguments.environment = config.environment;
     Darwin32BootstrapLayout bootstrap;
-    status = Darwin32ProcessBootstrap::buildInitialStack(
-        preparationMemory, stack, processArguments, bootstrap);
-    if (!status) return status;
+    status = Darwin32ProcessBootstrap::buildInitialStack(preparationMemory, stack, processArguments,
+                                                         bootstrap);
+    if (!status)
+        return status;
     state.sp = bootstrap.stackPointer;
 
     ObjC32ABICatalog objcCatalog;
     status = buildLegacy32ObjCCatalog(preparationMemory, loaded, objcCatalog);
-    if (!status) return status;
+    if (!status)
+        return status;
     status = mergeObjectiveCAbiCatalog(config.objectiveCAbiCatalogPath, objcCatalog);
     if (!status)
         return status;
@@ -227,28 +230,56 @@ core::Status Legacy32ApplicationRunner::run(
 
     AOT32MemoryArena memory;
     status = memory.populate(preparationMemory);
-    if (!status) return status;
+    if (!status)
+        return status;
 
     vfs::VirtualFileSystem vfs;
     vfs.mount(config.guestBundlePath, config.sourceBundlePath);
-    const std::filesystem::path scratch = std::filesystem::temp_directory_path() /
-        "MosaicLegacy32" / std::to_string(host::processId());
+
+    // Legacy iOS applications expect a writable per-application home hierarchy,
+    // not just /tmp. Keep every guest-visible writable path inside one private
+    // host sandbox and expose the two common historical home aliases to the same
+    // tree so Foundation and hard-coded /var/mobile paths stay coherent.
+    std::string containerKey = config.applicationIdentifier;
+    if (containerKey.empty())
+        containerKey = std::filesystem::path(config.guestBundlePath).filename().string();
+    for (char& character : containerKey) {
+        const auto byte = static_cast<unsigned char>(character);
+        if (!std::isalnum(byte) && character != '.' && character != '-' && character != '_')
+            character = '_';
+    }
+    if (containerKey.empty())
+        containerKey = "anonymous";
+    const std::filesystem::path scratch =
+        std::filesystem::temp_directory_path() / "MosaicLegacy32" / "containers" / containerKey;
+    const std::filesystem::path home = scratch / "home";
+    const std::filesystem::path temp = home / "tmp";
+    const std::array<std::filesystem::path, 5> writableDirectories{
+        home / "Documents", home / "Library", home / "Library" / "Caches",
+        home / "Library" / "Preferences", temp};
     std::error_code scratchError;
-    std::filesystem::create_directories(scratch, scratchError);
-    if (scratchError) {
-        return core::Status::error(core::StatusCode::InternalError,
-                                   "Legacy32 could not create its /tmp scratch directory");
+    for (const auto& directory : writableDirectories) {
+        std::filesystem::create_directories(directory, scratchError);
+        if (scratchError) {
+            return core::Status::error(
+                core::StatusCode::InternalError,
+                "Legacy32 could not create its writable application sandbox");
+        }
     }
     status = host::restrictDirectoryToCurrentUser(scratch);
-    if (!status) return status;
-    vfs.mount("/tmp", scratch.string());
+    if (!status)
+        return status;
+    vfs.mount("/Users/mosaic", home.string());
+    vfs.mount("/var/mobile", home.string());
+    vfs.mount("/tmp", temp.string());
 
     Darwin32SyscallDispatcher syscalls(memory, vfs);
     Legacy32PlatformRuntime platformRuntime(loaded.platformImports, memory, makeHostObjCRuntime(),
                                             std::move(objcCatalog), &syscalls,
-                                            std::move(cAbiCatalog));
+                                            std::move(cAbiCatalog), config.guestBundlePath);
     status = platformRuntime.initializePlatformData();
-    if (!status) return status;
+    if (!status)
+        return status;
 
     DynarmicA32RunConfig runConfig;
     runConfig.tickBudget = config.tickBudget;
@@ -266,4 +297,4 @@ core::Status Legacy32ApplicationRunner::run(
     return status;
 }
 
-}  // namespace mosaic::legacy32
+} // namespace mosaic::legacy32

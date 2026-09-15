@@ -15,6 +15,7 @@
 namespace mosaic::legacy32 {
 
 struct Legacy32ApplicationRunConfig {
+    std::string applicationIdentifier;
     std::string sourceBundlePath;
     std::string sourceExecutablePath;
     std::string guestBundlePath;
@@ -23,7 +24,7 @@ struct Legacy32ApplicationRunConfig {
     std::string cAbiCatalogPath;
     std::vector<std::string> arguments;
     std::vector<std::string> environment;
-    uint64_t tickBudget = 250'000'000;
+    uint64_t tickBudget = 1'000'000'000;
 };
 
 struct Legacy32ApplicationRunResult {

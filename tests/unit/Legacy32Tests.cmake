@@ -125,6 +125,14 @@ add_test(NAME legacy32_c_abi_catalog_contracts COMMAND mosaic_legacy32_c_abi_cat
 add_executable(mosaic_legacy32_platform_runtime_test legacy32_platform_runtime_test.cpp)
 target_link_libraries(mosaic_legacy32_platform_runtime_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_platform_runtime_contracts COMMAND mosaic_legacy32_platform_runtime_test)
+
+add_executable(mosaic_legacy32_foundation_file_bridge_test legacy32_foundation_file_bridge_test.cpp)
+target_link_libraries(mosaic_legacy32_foundation_file_bridge_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_foundation_file_bridge_contracts COMMAND mosaic_legacy32_foundation_file_bridge_test)
+
+add_executable(mosaic_legacy32_sqlite_runtime_test legacy32_sqlite_runtime_test.cpp)
+target_link_libraries(mosaic_legacy32_sqlite_runtime_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_sqlite_runtime_contracts COMMAND mosaic_legacy32_sqlite_runtime_test)
 if(MOSAIC_ENABLE_LEGACY32_DBT)
     add_executable(mosaic_legacy32_dynarmic_a32_test legacy32_dynarmic_a32_test.cpp)
     target_link_libraries(mosaic_legacy32_dynarmic_a32_test PRIVATE mosaic::legacy32)
@@ -169,7 +177,8 @@ set(_mosaic_legacy32_contract_targets
     mosaic_legacy32_executor_test
     mosaic_legacy32_compiler_forms_test
     mosaic_legacy32_c_abi_catalog_test
-    mosaic_legacy32_platform_runtime_test)
+    mosaic_legacy32_platform_runtime_test
+    mosaic_legacy32_foundation_file_bridge_test)
 if(MOSAIC_ENABLE_LEGACY32_DBT)
     list(APPEND _mosaic_legacy32_contract_targets
         mosaic_legacy32_dynarmic_a32_test

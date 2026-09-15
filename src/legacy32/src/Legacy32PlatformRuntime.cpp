@@ -1,5 +1,9 @@
 #include <Legacy32PlatformRuntime.h>
 
+#include <Legacy32CoreFoundationRuntime.h>
+#include <Legacy32FoundationBundleBridge.h>
+#include <Legacy32FoundationFileBridge.h>
+
 #include <AppleARM32CallLayout.h>
 #include <Darwin32Syscall.h>
 #include <ObjC32MetadataScanner.h>
@@ -21,18 +25,22 @@
 #include <utility>
 #include <vector>
 
+#include <zlib.h>
+
 namespace mosaic::legacy32 {
 namespace {
 
 constexpr size_t kMaximumCString = 1024U * 1024U;
 constexpr size_t kMaximumHostBufferMirror = 256U * 1024U * 1024U;
 constexpr uint32_t kProxyEndExclusive = 0xff000000U;
+constexpr uint32_t kOpaquePointerEndExclusive = 0xf8000000U;
 // Reserved between the dependency-placement ceiling (0xf0000000) and the
 // deterministic platform-import range (0xf1000000+). Never mapped as guest RAM.
 constexpr uint32_t kUIKitLifecycleContinuation = 0xf0fff000U;
 constexpr uint32_t kDispatchOnceContinuation = 0xf0fff004U;
 constexpr uint32_t kDispatchBlockContinuation = 0xf0fff008U;
 constexpr uint32_t kUIKitHostLifecycleContinuation = 0xf0fff00cU;
+constexpr uint32_t kUIKitTableContinuation = 0xf0fff010U;
 constexpr uint32_t kDispatchMainQueueHandle = 0xf0ffe100U;
 constexpr uint32_t kDispatchGlobalQueueHandle = 0xf0ffe104U;
 constexpr uint8_t kUILifecycleIdle = 0U;
@@ -51,6 +59,14 @@ std::string_view canonicalSymbol(std::string_view symbol) {
     while (!symbol.empty() && symbol.front() == '_')
         symbol.remove_prefix(1);
     return symbol;
+}
+
+bool isObjectOutPointer(const BridgeType& guestType, const ObjC32HostType& hostType,
+                        std::string_view selectorName, size_t argumentIndex, size_t argumentCount) {
+    return guestType.kind == BridgeValueKind::Pointer &&
+           hostType.kind == BridgeValueKind::Pointer && guestType.encoding == "^@" &&
+           hostType.encoding.find("^@") != std::string::npos && selectorName.ends_with("error:") &&
+           argumentIndex + 1U == argumentCount;
 }
 
 uint64_t decodeUnsigned(std::span<const uint8_t> bytes) {
@@ -449,24 +465,32 @@ core::Status buildLegacy32ObjCCatalog(const GuestAddressSpace& memory,
     return core::Status::ok();
 }
 
-Legacy32PlatformRuntime::Legacy32PlatformRuntime(const Dyld32PlatformImportRegistry& imports,
-                                                 AOT32MemoryArena& memory,
-                                                 std::unique_ptr<ObjC32HostRuntime> objcRuntime,
-                                                 ObjC32ABICatalog objcCatalog,
-                                                 Darwin32SyscallDispatcher* files,
-                                                 CAbi32Catalog cAbiCatalog)
+Legacy32PlatformRuntime::Legacy32PlatformRuntime(
+    const Dyld32PlatformImportRegistry& imports, AOT32MemoryArena& memory,
+    std::unique_ptr<ObjC32HostRuntime> objcRuntime, ObjC32ABICatalog objcCatalog,
+    Darwin32SyscallDispatcher* files, CAbi32Catalog cAbiCatalog, std::string guestBundlePath)
     : imports_(imports), memory_(memory), objcRuntime_(std::move(objcRuntime)),
       objcCatalog_(std::move(objcCatalog)), cAbiCatalog_(std::move(cAbiCatalog)), heap_(memory),
-      cAbiRecipes_(memory, heap_) {
-    if (files != nullptr)
-        stdio_ = std::make_unique<Legacy32GuestStdio>(memory_, heap_, *files);
+      cAbiRecipes_(memory, heap_, files), files_(files),
+      guestBundlePath_(std::move(guestBundlePath)) {
+    if (files_ != nullptr)
+        stdio_ = std::make_unique<Legacy32GuestStdio>(memory_, heap_, *files_);
+}
+
+Legacy32PlatformRuntime::~Legacy32PlatformRuntime() {
+    for (const auto& [handle, stream] : gzipStreams_) {
+        (void)handle;
+        if (stream != nullptr)
+            ::gzclose(static_cast<gzFile>(stream));
+    }
 }
 
 bool Legacy32PlatformRuntime::ownsTarget(uint32_t guestAddress) const {
     return imports_.ownsCallable(guestAddress) || guestAddress == kUIKitLifecycleContinuation ||
            guestAddress == kDispatchOnceContinuation ||
            guestAddress == kDispatchBlockContinuation ||
-           guestAddress == kUIKitHostLifecycleContinuation;
+           guestAddress == kUIKitHostLifecycleContinuation ||
+           guestAddress == kUIKitTableContinuation;
 }
 
 core::Status Legacy32PlatformRuntime::ensurePlatformDataPage(uint32_t guestAddress) {
@@ -534,18 +558,124 @@ core::Status Legacy32PlatformRuntime::schedulePendingUIKitLifecycle(Arm32State& 
                                        "Legacy32 UIKit lifecycle method is incomplete");
         }
         if (createContext) {
-            uikitLifecycleCallbackStack_.push_back({state.lr, state.r[0], state.r[1]});
+            uikitLifecycleCallbackStack_.push_back(
+                {state.lr, state.r[0], state.r[1], state.r[2], state.r[3]});
         } else if (uikitLifecycleCallbackStack_.empty()) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "Legacy32 UIKit lifecycle continuation has no context");
         }
         state.r[0] = request.guestObject;
         state.r[1] = method->guestSelectorAddress;
+        state.r[2] = 0U;
+        if (request.hostArgument != 0U) {
+            auto argumentStatus =
+                proxyForHost(request.hostArgument, ObjC32ProxyKind::Object, state.r[2]);
+            if (!argumentStatus)
+                return argumentStatus;
+        }
+        state.r[3] = 0U;
         state.lr = kUIKitHostLifecycleContinuation;
         pendingGuestTransfer_ = AOT32GuestTransfer{method->guestIMP};
         scheduled = true;
         return core::Status::ok();
     }
+    return core::Status::ok();
+}
+
+core::Status Legacy32PlatformRuntime::scheduleUIKitTableCallback(Arm32State& state) {
+    if (uikitTableReloadStack_.empty())
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 UIKit table callback has no active context");
+    auto& context = uikitTableReloadStack_.back();
+    constexpr std::string_view sectionsSelector = "numberOfSectionsInTableView:";
+    constexpr std::string_view rowsSelector = "tableView:numberOfRowsInSection:";
+    constexpr std::string_view cellSelector = "tableView:cellForRowAtIndexPath:";
+
+    std::string_view selector;
+    switch (context.stage) {
+    case UIKitTableReloadContext::Stage::Sections:
+        selector = sectionsSelector;
+        break;
+    case UIKitTableReloadContext::Stage::Rows:
+        selector = rowsSelector;
+        break;
+    case UIKitTableReloadContext::Stage::Cell:
+        selector = cellSelector;
+        break;
+    }
+
+    auto method = guestInstanceMethod(context.dataSourceGuestObject, selector);
+    if (!method.has_value()) {
+        if (context.stage == UIKitTableReloadContext::Stage::Sections) {
+            context.sectionCount = 1;
+            context.section = 0;
+            context.stage = UIKitTableReloadContext::Stage::Rows;
+            return scheduleUIKitTableCallback(state);
+        }
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   std::string("Legacy32 UITableView data source is missing ") +
+                                       std::string(selector));
+    }
+    if (method->guestIMP == 0 || method->guestSelectorAddress == 0) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 UITableView data-source method is incomplete");
+    }
+
+    state.r[0] = context.dataSourceGuestObject;
+    state.r[1] = method->guestSelectorAddress;
+    state.r[2] = context.tableGuestObject;
+    if (context.stage == UIKitTableReloadContext::Stage::Rows) {
+        state.r[3] = context.section;
+    } else if (context.stage == UIKitTableReloadContext::Stage::Cell) {
+        if (!objcRuntime_)
+            return unsupported("Legacy32 UITableView callback requires Objective-C runtime");
+        uintptr_t hostIndexPath = 0;
+        auto status =
+            objcRuntime_->createTableIndexPath(context.row, context.section, hostIndexPath);
+        if (!status)
+            return status;
+        uint32_t guestIndexPath = 0;
+        status = proxyForHost(hostIndexPath, ObjC32ProxyKind::Object, guestIndexPath);
+        if (!status)
+            return status;
+        state.r[3] = guestIndexPath;
+    }
+    state.lr = kUIKitTableContinuation;
+    pendingGuestTransfer_ = AOT32GuestTransfer{method->guestIMP};
+    return core::Status::ok();
+}
+
+core::Status Legacy32PlatformRuntime::schedulePendingUIKitTableReload(Arm32State& state,
+                                                                      bool createContext,
+                                                                      bool& scheduled) {
+    scheduled = false;
+    if (!objcRuntime_)
+        return core::Status::ok();
+    ObjC32HostTableReloadRequest request;
+    if (!objcRuntime_->consumeTableReloadRequest(request))
+        return core::Status::ok();
+    if (request.tableGuestObject == 0 || request.dataSourceGuestObject == 0) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 UITableView reload request is incomplete");
+    }
+    if (!createContext) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 UITableView reload cannot reuse callback context");
+    }
+    UIKitTableReloadContext context;
+    context.returnAddress = state.lr;
+    context.resultR0 = state.r[0];
+    context.resultR1 = state.r[1];
+    context.tableGuestObject = request.tableGuestObject;
+    context.dataSourceGuestObject = request.dataSourceGuestObject;
+    context.stage = UIKitTableReloadContext::Stage::Sections;
+    uikitTableReloadStack_.push_back(context);
+    auto status = scheduleUIKitTableCallback(state);
+    if (!status) {
+        uikitTableReloadStack_.pop_back();
+        return status;
+    }
+    scheduled = true;
     return core::Status::ok();
 }
 
@@ -637,7 +767,8 @@ core::Status Legacy32PlatformRuntime::invoke(uint32_t guestAddress, Arm32State& 
     pendingGuestTransfer_.reset();
     if (guestAddress == kUIKitLifecycleContinuation || guestAddress == kDispatchOnceContinuation ||
         guestAddress == kDispatchBlockContinuation ||
-        guestAddress == kUIKitHostLifecycleContinuation) {
+        guestAddress == kUIKitHostLifecycleContinuation ||
+        guestAddress == kUIKitTableContinuation) {
         return invokeRuntimeContinuation(guestAddress, state);
     }
     const auto* entry = imports_.find(guestAddress);
@@ -684,6 +815,8 @@ core::Status Legacy32PlatformRuntime::proxyForHost(uintptr_t hostValue, ObjC32Pr
         return core::Status::ok();
     if (const auto existing = proxies_.byHost(hostValue, kind); existing.has_value()) {
         guestValue = existing->guest;
+        if (kind == ObjC32ProxyKind::Object && objcRuntime_)
+            objcRuntime_->bindGuestObject(hostValue, guestValue);
         return core::Status::ok();
     }
     if (nextProxy_ >= kProxyEndExclusive) {
@@ -692,7 +825,40 @@ core::Status Legacy32PlatformRuntime::proxyForHost(uintptr_t hostValue, ObjC32Pr
     }
     guestValue = nextProxy_;
     nextProxy_ += 4U;
-    return proxies_.bind(guestValue, hostValue, kind);
+    auto status = proxies_.bind(guestValue, hostValue, kind);
+    if (!status)
+        return status;
+    if (kind == ObjC32ProxyKind::Object && objcRuntime_)
+        objcRuntime_->bindGuestObject(hostValue, guestValue);
+    return core::Status::ok();
+}
+
+core::Status Legacy32PlatformRuntime::proxyOpaquePointer(uintptr_t hostValue,
+                                                               uint32_t& guestValue) {
+    guestValue = 0U;
+    if (hostValue == 0U)
+        return core::Status::ok();
+    if (const auto existing = opaquePointersByHost_.find(hostValue);
+        existing != opaquePointersByHost_.end()) {
+        guestValue = existing->second;
+        return core::Status::ok();
+    }
+    if (nextOpaquePointer_ >= kOpaquePointerEndExclusive) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "Legacy32 opaque-pointer token range is exhausted");
+    }
+    guestValue = nextOpaquePointer_;
+    nextOpaquePointer_ += 4U;
+    opaquePointersByGuest_.emplace(guestValue, hostValue);
+    opaquePointersByHost_.emplace(hostValue, guestValue);
+    return core::Status::ok();
+}
+
+std::optional<uintptr_t> Legacy32PlatformRuntime::resolveOpaquePointer(uint32_t guestValue) const {
+    const auto found = opaquePointersByGuest_.find(guestValue);
+    if (found == opaquePointersByGuest_.end())
+        return std::nullopt;
+    return found->second;
 }
 
 core::Status Legacy32PlatformRuntime::resolveReceiver(uint32_t guestValue, uintptr_t& hostValue,
@@ -1593,6 +1759,93 @@ core::Status Legacy32PlatformRuntime::invokeUIKit(std::string_view symbol, Arm32
 
 core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAddress,
                                                                 Arm32State& state) {
+    if (guestAddress == kUIKitTableContinuation) {
+        if (uikitTableReloadStack_.empty()) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "Legacy32 UITableView continuation has no active context");
+        }
+        constexpr uint32_t kMaximumSections = 1024U;
+        constexpr uint32_t kMaximumRowsPerSection = 100000U;
+        constexpr uint32_t kMaximumVisibleRows = 250000U;
+        auto& context = uikitTableReloadStack_.back();
+
+        if (context.stage == UIKitTableReloadContext::Stage::Sections) {
+            if (state.r[0] > kMaximumSections) {
+                return core::Status::error(core::StatusCode::ResourceExhausted,
+                                           "Legacy32 UITableView section count exceeds limit");
+            }
+            context.sectionCount = state.r[0];
+            context.section = 0;
+            context.row = 0;
+            context.rowCount = 0;
+            context.stage = UIKitTableReloadContext::Stage::Rows;
+        } else if (context.stage == UIKitTableReloadContext::Stage::Rows) {
+            if (state.r[0] > kMaximumRowsPerSection ||
+                context.visualRow >
+                    kMaximumVisibleRows - std::min(state.r[0], kMaximumVisibleRows)) {
+                return core::Status::error(core::StatusCode::ResourceExhausted,
+                                           "Legacy32 UITableView row count exceeds limit");
+            }
+            context.rowCount = state.r[0];
+            context.row = 0;
+            context.stage = UIKitTableReloadContext::Stage::Cell;
+        } else {
+            const uint32_t guestCell = state.r[0];
+            if (guestCell == 0) {
+                return core::Status::error(core::StatusCode::IntegrityFailure,
+                                           "Legacy32 UITableView data source returned a null cell");
+            }
+            uintptr_t hostTable = 0;
+            uintptr_t hostCell = 0;
+            ObjC32ProxyKind tableKind = ObjC32ProxyKind::Object;
+            ObjC32ProxyKind cellKind = ObjC32ProxyKind::Object;
+            auto status = resolveReceiver(context.tableGuestObject, hostTable, tableKind);
+            if (!status)
+                return status;
+            status = resolveReceiver(guestCell, hostCell, cellKind);
+            if (!status)
+                return status;
+            if (tableKind != ObjC32ProxyKind::Object || cellKind != ObjC32ProxyKind::Object ||
+                hostTable == 0 || hostCell == 0) {
+                return core::Status::error(
+                    core::StatusCode::IntegrityFailure,
+                    "Legacy32 UITableView callback returned invalid host objects");
+            }
+            status = objcRuntime_->attachTableCell(hostTable, hostCell, context.visualRow,
+                                                   context.section);
+            if (!status)
+                return status;
+            ++context.row;
+            ++context.visualRow;
+        }
+
+        while (true) {
+            if (context.sectionCount == 0 || context.section >= context.sectionCount) {
+                const UIKitTableReloadContext completed = context;
+                uikitTableReloadStack_.pop_back();
+                state.r[0] = completed.resultR0;
+                state.r[1] = completed.resultR1;
+                state.lr = completed.returnAddress;
+                bool scheduled = false;
+                auto status = schedulePendingUIKitTableReload(state, true, scheduled);
+                return status;
+            }
+            if (context.stage == UIKitTableReloadContext::Stage::Rows)
+                return scheduleUIKitTableCallback(state);
+            if (context.stage == UIKitTableReloadContext::Stage::Cell &&
+                context.row < context.rowCount) {
+                return scheduleUIKitTableCallback(state);
+            }
+            if (context.stage == UIKitTableReloadContext::Stage::Cell) {
+                ++context.section;
+                context.row = 0;
+                context.rowCount = 0;
+                context.stage = UIKitTableReloadContext::Stage::Rows;
+                continue;
+            }
+            return scheduleUIKitTableCallback(state);
+        }
+    }
     if (guestAddress == kUIKitHostLifecycleContinuation) {
         if (uikitLifecycleCallbackStack_.empty()) {
             return core::Status::error(
@@ -1607,8 +1860,11 @@ core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAd
         uikitLifecycleCallbackStack_.pop_back();
         state.r[0] = context.resultR0;
         state.r[1] = context.resultR1;
+        state.r[2] = context.resultR2;
+        state.r[3] = context.resultR3;
         state.lr = context.returnAddress;
-        return core::Status::ok();
+        bool tableScheduled = false;
+        return schedulePendingUIKitTableReload(state, true, tableScheduled);
     }
     if (guestAddress == kDispatchBlockContinuation) {
         if (dispatchCallbackStack_.empty()) {
@@ -1924,6 +2180,16 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
         return core::Status::ok();
     }
 
+    if (!structureReturn && classMethod && className == "NSBundle" &&
+        selectorName == "mainBundle") {
+        Legacy32FoundationBundleBridge bundleBridge(files_, objcRuntime_.get(), guestBundlePath_);
+        uintptr_t bundleObject = 0;
+        status = bundleBridge.createMainBundle(hostReceiver, bundleObject);
+        if (!status)
+            return status;
+        return proxyForHost(bundleObject, ObjC32ProxyKind::Object, state.r[0]);
+    }
+
     if (!structureReturn && classMethod && className == "NSString" &&
         selectorName == "stringWithFormat:") {
         return invokeNSStringFormat(state);
@@ -2215,9 +2481,14 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
                                    "Legacy32 guest/host Objective-C argument counts disagree");
     }
 
+    struct ObjectOutBridge {
+        uint32_t guestAddress = 0;
+        uintptr_t hostObject = 0;
+    };
     std::vector<ObjC32HostArgument> hostArguments;
     hostArguments.reserve(guestSignature.arguments.size() - 2U);
     std::deque<std::string> stableStrings;
+    std::deque<ObjectOutBridge> objectOutBridges;
     for (size_t index = 2; index < layout.arguments.size(); ++index) {
         std::vector<uint8_t> guestBytes;
         status = readArgument(layout.arguments[index], state, memory_, guestBytes);
@@ -2285,14 +2556,29 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
                 encodeUnsigned(reinterpret_cast<uintptr_t>(stableStrings.back().c_str()),
                                argument.bytes);
             }
-        } else if (guestType.kind == BridgeValueKind::Pointer) {
+        } else if (isObjectOutPointer(guestType, hostType, selectorName, index - 2U,
+                                      guestSignature.arguments.size() - 2U)) {
             const uint32_t pointer = static_cast<uint32_t>(decodeUnsigned(guestBytes));
-            if (pointer != 0) {
-                status = memory_.validate(pointer, 1, MemoryAccess::Read);
+            if (pointer != 0U) {
+                status = memory_.validate(pointer, sizeof(uint32_t), MemoryAccess::Write);
                 if (!status)
                     return status;
-                encodeUnsigned(reinterpret_cast<uintptr_t>(memory_.base() + pointer),
+                objectOutBridges.push_back(ObjectOutBridge{pointer, 0U});
+                encodeUnsigned(reinterpret_cast<uintptr_t>(&objectOutBridges.back().hostObject),
                                argument.bytes);
+            }
+        } else if (guestType.kind == BridgeValueKind::Pointer) {
+            const uint32_t pointer = static_cast<uint32_t>(decodeUnsigned(guestBytes));
+            if (pointer != 0U) {
+                if (const auto opaque = resolveOpaquePointer(pointer); opaque.has_value()) {
+                    encodeUnsigned(*opaque, argument.bytes);
+                } else {
+                    status = memory_.validate(pointer, 1, MemoryAccess::Read);
+                    if (!status)
+                        return status;
+                    encodeUnsigned(reinterpret_cast<uintptr_t>(memory_.base() + pointer),
+                                   argument.bytes);
+                }
             }
         } else if (guestType.kind == BridgeValueKind::Aggregate) {
             status = convertAggregateGuestToHost(guestType, hostType, guestBytes, argument.bytes);
@@ -2307,22 +2593,83 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
         hostArguments.push_back(std::move(argument));
     }
 
+    Legacy32FoundationFileBridge foundationFiles(files_, objcRuntime_.get());
+    status = foundationFiles.rewritePathArguments(className, selectorName, hostArguments);
+    if (!status)
+        return status;
+
+    auto installTargetSelectorCallback = [&](size_t targetIndex, size_t selectorIndex,
+                                             std::string_view source) -> core::Status {
+        if (targetIndex >= hostArguments.size() || selectorIndex >= hostArguments.size())
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       std::string(source) + " callback ABI is incomplete");
+        const uintptr_t target =
+            static_cast<uintptr_t>(decodeUnsigned(hostArguments[targetIndex].bytes));
+        const uintptr_t callbackSelector =
+            static_cast<uintptr_t>(decodeUnsigned(hostArguments[selectorIndex].bytes));
+        if (target == 0U || callbackSelector == 0U)
+            return core::Status::ok();
+        std::string callbackName;
+        auto callbackStatus = objcRuntime_->selectorName(callbackSelector, callbackName);
+        if (!callbackStatus)
+            return callbackStatus;
+        const size_t objectArguments =
+            static_cast<size_t>(std::count(callbackName.begin(), callbackName.end(), ':'));
+        if (objectArguments > 1U) {
+            return unsupported(std::string(source) +
+                               " callback has more than one object argument: " + callbackName);
+        }
+        return objcRuntime_->installGuestCallback(target, callbackName, objectArguments);
+    };
+
+    if (!classMethod && className == "NSNotificationCenter" &&
+        selectorName == "addObserver:selector:name:object:") {
+        status = installTargetSelectorCallback(0U, 1U, "NSNotificationCenter");
+        if (!status)
+            return status;
+    } else if (classMethod && className == "NSTimer" &&
+               (selectorName == "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:" ||
+                selectorName == "timerWithTimeInterval:target:selector:userInfo:repeats:")) {
+        status = installTargetSelectorCallback(1U, 2U, "NSTimer");
+        if (!status)
+            return status;
+    }
+
     ObjC32HostResult hostResult;
     status = objcRuntime_->invoke(hostReceiver, hostMethod, hostArguments, hostResult);
     if (!status)
         return status;
-    auto scheduleLifecycle = [&]() -> core::Status {
+    for (const auto& output : objectOutBridges) {
+        uint32_t guestObject = 0;
+        status = proxyForHost(output.hostObject, ObjC32ProxyKind::Object, guestObject);
+        if (!status)
+            return status;
+        status = writeGuestU32(memory_, output.guestAddress, guestObject);
+        if (!status)
+            return status;
+    }
+    auto scheduleUIKitCallbacks = [&]() -> core::Status {
         bool scheduled = false;
-        return schedulePendingUIKitLifecycle(state, true, scheduled);
+        auto callbackStatus = schedulePendingUIKitLifecycle(state, true, scheduled);
+        if (!callbackStatus || scheduled)
+            return callbackStatus;
+        return schedulePendingUIKitTableReload(state, true, scheduled);
     };
     const BridgeType& guestReturn = guestSignature.returnType;
     if (guestReturn.kind == BridgeValueKind::Void)
-        return scheduleLifecycle();
+        return scheduleUIKitCallbacks();
 
     std::vector<uint8_t> guestResult;
     if (guestReturn.kind == BridgeValueKind::Object || guestReturn.kind == BridgeValueKind::Class ||
         guestReturn.kind == BridgeValueKind::Selector) {
-        const uintptr_t hostValue = static_cast<uintptr_t>(decodeUnsigned(hostResult.bytes));
+        uintptr_t hostValue = static_cast<uintptr_t>(decodeUnsigned(hostResult.bytes));
+        if (guestReturn.kind == BridgeValueKind::Object) {
+            Legacy32FoundationBundleBridge bundleBridge(files_, objcRuntime_.get(),
+                                                        guestBundlePath_);
+            status = bundleBridge.rewriteReturnedPath(className, selectorName, hostValue);
+            if (!status)
+                return status;
+        }
         uint32_t proxy = 0;
         const ObjC32ProxyKind proxyKind =
             guestReturn.kind == BridgeValueKind::Class      ? ObjC32ProxyKind::Class
@@ -2409,6 +2756,14 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
         }
         guestResult.resize(sizeof(uint32_t));
         encodeUnsigned(guestPointer, guestResult);
+    } else if (guestReturn.kind == BridgeValueKind::Pointer) {
+        const uintptr_t hostPointer = static_cast<uintptr_t>(decodeUnsigned(hostResult.bytes));
+        uint32_t guestPointer = 0U;
+        status = proxyOpaquePointer(hostPointer, guestPointer);
+        if (!status)
+            return status;
+        guestResult.resize(sizeof(uint32_t));
+        encodeUnsigned(guestPointer, guestResult);
     } else if (guestReturn.kind == BridgeValueKind::Aggregate) {
         status = convertAggregateHostToGuest(guestReturn, hostMethod.returnType, hostResult.bytes,
                                              guestResult);
@@ -2425,7 +2780,7 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
         status = memory_.write(destination, guestResult);
         if (!status)
             return status;
-        return scheduleLifecycle();
+        return scheduleUIKitCallbacks();
     }
     state.r[0] = static_cast<uint32_t>(decodeUnsigned(
         std::span<const uint8_t>(guestResult).first(std::min<size_t>(4, guestResult.size()))));
@@ -2434,12 +2789,38 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
             decodeUnsigned(std::span<const uint8_t>(guestResult)
                                .subspan(4, std::min<size_t>(4, guestResult.size() - 4))));
     }
-    return scheduleLifecycle();
+    return scheduleUIKitCallbacks();
 }
 
 core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, Arm32State& state) {
     if (const auto* contract = cAbiCatalog_.find(symbol);
         contract != nullptr && !contract->recipe.empty()) {
+        if (contract->recipe == "cf-uuid-create" || contract->recipe == "cf-uuid-create-string") {
+            if (!objcRuntime_)
+                return unsupported("Legacy32 CoreFoundation UUID bridge requires Foundation");
+            if (state.r[0] != 0U)
+                return unsupported(
+                    "Legacy32 CoreFoundation UUID custom allocators are unsupported");
+            Legacy32CoreFoundationRuntime coreFoundation(*objcRuntime_);
+            uintptr_t hostObject = 0;
+            if (contract->recipe == "cf-uuid-create") {
+                auto status = coreFoundation.createUUID(hostObject);
+                if (!status)
+                    return status;
+            } else {
+                uintptr_t hostUUID = 0;
+                ObjC32ProxyKind uuidKind = ObjC32ProxyKind::Object;
+                auto status = resolveReceiver(state.r[1], hostUUID, uuidKind);
+                if (!status)
+                    return status;
+                if (uuidKind != ObjC32ProxyKind::Object || hostUUID == 0U)
+                    return invalid("CFUUIDCreateString received an invalid guest UUID");
+                status = coreFoundation.createUUIDString(hostUUID, hostObject);
+                if (!status)
+                    return status;
+            }
+            return proxyForHost(hostObject, ObjC32ProxyKind::Object, state.r[0]);
+        }
         auto recipeStatus = cAbiRecipes_.invoke(
             *contract, state,
             [this](std::string_view format, Arm32State& guestState, uint32_t firstWord,
@@ -2629,6 +3010,65 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
         state.r[0] = block;
         state.lr = kDispatchOnceContinuation;
         pendingGuestTransfer_ = AOT32GuestTransfer{invoke};
+        return core::Status::ok();
+    }
+    if (symbol == "gzopen") {
+        if (files_ == nullptr)
+            return unsupported("Legacy32 gzopen requires the guest file service");
+        std::string guestPath;
+        auto status = memory_.readCString(state.r[0], kMaximumCString, guestPath);
+        if (!status)
+            return status;
+        std::string mode;
+        status = memory_.readCString(state.r[1], 32U, mode);
+        if (!status)
+            return status;
+        const auto hostPath = files_->resolveGuestPath(guestPath);
+        if (!hostPath.has_value()) {
+            state.r[0] = 0;
+            return core::Status::ok();
+        }
+        gzFile stream = ::gzopen(hostPath->c_str(), mode.c_str());
+        if (stream == nullptr) {
+            state.r[0] = 0;
+            return core::Status::ok();
+        }
+        if (nextGzipHandle_ < 0xf0ff8000U) {
+            ::gzclose(stream);
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "Legacy32 gzip handle range exhausted");
+        }
+        const uint32_t handle = nextGzipHandle_;
+        nextGzipHandle_ -= 4U;
+        gzipStreams_.emplace(handle, static_cast<void*>(stream));
+        state.r[0] = handle;
+        return core::Status::ok();
+    }
+    if (symbol == "gzread") {
+        const auto it = gzipStreams_.find(state.r[0]);
+        if (it == gzipStreams_.end()) {
+            state.r[0] = static_cast<uint32_t>(-1);
+            return core::Status::ok();
+        }
+        const uint32_t destination = state.r[1];
+        const uint32_t length = state.r[2];
+        auto status = memory_.validate(destination, length, MemoryAccess::Write);
+        if (!status)
+            return status;
+        const int count =
+            ::gzread(static_cast<gzFile>(it->second), memory_.base() + destination, length);
+        state.r[0] = static_cast<uint32_t>(count);
+        return core::Status::ok();
+    }
+    if (symbol == "gzclose") {
+        const auto it = gzipStreams_.find(state.r[0]);
+        if (it == gzipStreams_.end()) {
+            state.r[0] = static_cast<uint32_t>(Z_STREAM_ERROR);
+            return core::Status::ok();
+        }
+        const int result = ::gzclose(static_cast<gzFile>(it->second));
+        gzipStreams_.erase(it);
+        state.r[0] = static_cast<uint32_t>(result);
         return core::Status::ok();
     }
     if (stdio_ != nullptr && stdio_->handles(symbol))

@@ -7,6 +7,7 @@
 #include <mosaic/vfs/VirtualFileSystem.h>
 
 #include <array>
+#include <cerrno>
 #include <cassert>
 #include <cstdint>
 #include <filesystem>
@@ -117,6 +118,60 @@ int main() {
     state.r[12] = 6;
     assert(runtimeDispatcher.dispatch(state, 0x80, outcome));
     assert(state.r[0] == 0);
+
+    // Random devices are virtual runtime services, not VFS passthroughs. They
+    // must work through the same descriptor path used by libc stdio.
+    const std::string randomPath = "/dev/urandom";
+    assert(memory.write(0x1000,
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(randomPath.c_str()),
+                                 randomPath.size() + 1)));
+    state = {};
+    state.r[0] = 0x1000;
+    state.r[1] = 0;
+    state.r[2] = 0;
+    state.r[12] = 5;
+    assert(dispatcher.dispatch(state, 0x80, outcome));
+    assert((state.cpsr & (1U << 29U)) == 0);
+    const uint32_t randomFd = state.r[0];
+    assert(randomFd >= 3);
+
+    std::array<uint8_t, 32> randomA{};
+    std::array<uint8_t, 32> randomB{};
+    for (uint32_t address : {0x1400U, 0x1440U}) {
+        state = {};
+        state.r[0] = randomFd;
+        state.r[1] = address;
+        state.r[2] = 32;
+        state.r[12] = 3;
+        assert(dispatcher.dispatch(state, 0x80, outcome));
+        assert(state.r[0] == 32);
+    }
+    assert(memory.read(0x1400, randomA));
+    assert(memory.read(0x1440, randomB));
+    assert(randomA != randomB);
+
+    state = {};
+    state.r[0] = randomFd;
+    state.r[12] = 6;
+    assert(dispatcher.dispatch(state, 0x80, outcome));
+    assert(state.r[0] == 0);
+
+    state = {};
+    state.r[0] = 0x1000;
+    state.r[1] = 4;  // R_OK
+    state.r[12] = 33;
+    assert(dispatcher.dispatch(state, 0x80, outcome));
+    assert((state.cpsr & (1U << 29U)) == 0);
+
+    // Opening the virtual entropy source writable must fail closed.
+    state = {};
+    state.r[0] = 0x1000;
+    state.r[1] = 1;  // O_WRONLY
+    state.r[2] = 0;
+    state.r[12] = 5;
+    assert(dispatcher.dispatch(state, 0x80, outcome));
+    assert((state.cpsr & (1U << 29U)) != 0);
+    assert(state.r[0] == EACCES);
 
     // Unknown syscall must fail through Darwin carry semantics, not crash.
     state = {};
