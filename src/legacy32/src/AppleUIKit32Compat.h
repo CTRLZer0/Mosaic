@@ -27,6 +27,7 @@ void bindAppleUIKit32CompatGuestObject(uintptr_t hostObject, uint32_t guestObjec
 bool installAppleUIKit32CompatGuestCallback(uintptr_t hostObject, std::string_view selector,
                                              size_t objectArgumentCount);
 bool consumeAppleUIKit32CompatLifecycleRequest(AppleUIKit32LifecycleRequest& request);
+void applyAppleUIKit32CompatImageToView(uintptr_t hostView, uintptr_t hostImage);
 void enqueueAppleUIKit32CompatTableReload(uintptr_t tableHostObject, uintptr_t dataSourceHostObject);
 bool consumeAppleUIKit32CompatTableReloadRequest(AppleUIKit32TableReloadRequest& request);
 

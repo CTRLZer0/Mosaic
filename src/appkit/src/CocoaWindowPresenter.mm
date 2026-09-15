@@ -142,6 +142,50 @@ public:
         }
     }
 
+    NSView* presentationView(void* object) {
+        if (object == nullptr) return nil;
+        id native = (__bridge id)object;
+        if ([native isKindOfClass:NSWindow.class])
+            return [(NSWindow*)native contentView];
+        return [native isKindOfClass:NSView.class] ? (NSView*)native : nil;
+    }
+
+    void setViewImageData(void* view, const void* bytes, size_t length) override {
+        if (view == nullptr || bytes == nullptr || length == 0) return;
+        NSData* data = [NSData dataWithBytes:bytes length:length];
+        NSImage* image = [[NSImage alloc] initWithData:data];
+        if (image == nil) return;
+        NSView* nativeView = presentationView(view);
+        if (nativeView == nil) return;
+        nativeView.wantsLayer = YES;
+        NSRect proposed = NSMakeRect(0, 0, std::max(1.0, nativeView.bounds.size.width),
+                                     std::max(1.0, nativeView.bounds.size.height));
+        CGImageRef cgImage = [image CGImageForProposedRect:&proposed context:nil hints:nil];
+        if (cgImage != nullptr) {
+            nativeView.layer.contents = (__bridge id)cgImage;
+            nativeView.layer.masksToBounds = YES;
+            [nativeView setNeedsDisplay:YES];
+        }
+    }
+
+    void setViewAlpha(void* view, double alpha) override {
+        NSView* nativeView = presentationView(view);
+        if (nativeView == nil) return;
+        nativeView.alphaValue = std::clamp(alpha, 0.0, 1.0);
+    }
+
+    void setViewBackgroundRGBA(void* view, double red, double green, double blue,
+                               double alpha) override {
+        NSView* nativeView = presentationView(view);
+        if (nativeView == nil) return;
+        nativeView.wantsLayer = YES;
+        NSColor* color = [NSColor colorWithSRGBRed:std::clamp(red, 0.0, 1.0)
+                                              green:std::clamp(green, 0.0, 1.0)
+                                               blue:std::clamp(blue, 0.0, 1.0)
+                                              alpha:std::clamp(alpha, 0.0, 1.0)];
+        nativeView.layer.backgroundColor = color.CGColor;
+    }
+
     void setTitle(void* window, void* title) override {
         if (window != nullptr && title != nullptr) {
             ((__bridge NSWindow*)window).title = (__bridge NSString*)title;

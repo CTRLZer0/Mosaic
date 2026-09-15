@@ -41,6 +41,10 @@ MosaicUIKitRect MosaicUIKitPresenterFrame(MosaicUIKitHandle object);
 void MosaicUIKitPresenterAddSubview(MosaicUIKitHandle parent, MosaicUIKitHandle child);
 void MosaicUIKitPresenterSetLabelText(MosaicUIKitHandle label, const char* utf8Text);
 void MosaicUIKitPresenterSetLabelAlignment(MosaicUIKitHandle label, uint64_t alignment);
+void MosaicUIKitPresenterSetViewImageData(MosaicUIKitHandle object, const void* bytes, size_t length);
+void MosaicUIKitPresenterSetViewAlpha(MosaicUIKitHandle object, double alpha);
+void MosaicUIKitPresenterSetViewBackgroundRGBA(MosaicUIKitHandle object, double red, double green,
+                                               double blue, double alpha);
 void MosaicUIKitPresenterSetTitle(MosaicUIKitHandle window, const char* utf8Title);
 void MosaicUIKitPresenterPresent(MosaicUIKitHandle window);
 void MosaicUIKitPresenterHide(MosaicUIKitHandle window);

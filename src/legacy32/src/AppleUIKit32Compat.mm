@@ -2,6 +2,7 @@
 
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #import <TargetConditionals.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -101,6 +102,7 @@ char gColorRedKey;
 char gColorGreenKey;
 char gColorBlueKey;
 char gColorAlphaKey;
+char gHostImageKey;
 
 std::mutex gLifecycleRequestMutex;
 std::deque<AppleUIKit32LifecycleRequest> gLifecycleRequests;
@@ -264,6 +266,9 @@ BOOL viewClearsContextBeforeDrawing(id self, SEL) {
 
 void viewSetAlpha(id self, SEL, double alpha) {
     objc_setAssociatedObject(self, &gAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    const MosaicUIKitHandle handle = presenterHandle(self);
+    if (handle != 0)
+        MosaicUIKitPresenterSetViewAlpha(handle, alpha);
 }
 
 double viewAlpha(id self, SEL) {
@@ -282,6 +287,17 @@ NSInteger viewTag(id self, SEL) {
 
 void viewSetBackgroundColor(id self, SEL, id color) {
     objc_setAssociatedObject(self, &gBackgroundColorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    const MosaicUIKitHandle handle = presenterHandle(self);
+    if (handle == 0 || color == nil)
+        return;
+    NSNumber* red = objc_getAssociatedObject(color, &gColorRedKey);
+    NSNumber* green = objc_getAssociatedObject(color, &gColorGreenKey);
+    NSNumber* blue = objc_getAssociatedObject(color, &gColorBlueKey);
+    NSNumber* alpha = objc_getAssociatedObject(color, &gColorAlphaKey);
+    MosaicUIKitPresenterSetViewBackgroundRGBA(handle, red != nil ? red.doubleValue : 0.0,
+                                               green != nil ? green.doubleValue : 0.0,
+                                               blue != nil ? blue.doubleValue : 0.0,
+                                               alpha != nil ? alpha.doubleValue : 1.0);
 }
 
 id viewBackgroundColor(id self, SEL) {
@@ -343,7 +359,9 @@ void viewAddGestureRecognizer(id, SEL, id) {
 }
 NSArray* viewSubviews(id self, SEL) {
     NSArray* children = mutableSubviews(self, false);
-    return children != nil ? [children copy] : @[];
+    // UIKit returns an immutable snapshot without transferring ownership.
+    // arrayWithArray: preserves that contract under both ARC and MRC.
+    return children != nil ? [NSArray arrayWithArray:children] : @[];
 }
 
 id viewWithTag(id self, SEL, NSInteger tag) {
@@ -985,35 +1003,65 @@ id objectFactoryRect(id receiver, SEL, CGRect) {
 id objectFactoryRoundedRect(id receiver, SEL, CGRect, double) {
     return objectFactory(receiver, nullptr);
 }
-id objectFactoryObject(id receiver, SEL, id) {
-    return objectFactory(receiver, nullptr);
-}
-id objectFactoryObjectDouble(id receiver, SEL, id, double) {
-    return objectFactory(receiver, nullptr);
-}
-id objectFactoryObjectDoubleInteger(id receiver, SEL, id, double, int32_t) {
-    return objectFactory(receiver, nullptr);
-}
-double imageScale(id, SEL) {
-    return 1.0;
-}
-CGSize imageSize(id, SEL) {
-    return CGSizeZero;
-}
-void* imageCGImage(id, SEL) {
-    return nullptr;
-}
-id imageStretchable(id self, SEL, int32_t, int32_t) {
+id imageStoreHostImage(id self, NSImage* image) {
+    if (self == nil || image == nil)
+        return nil;
+    objc_setAssociatedObject(self, &gHostImageKey, image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return self;
 }
-id imageInitObject(id self, SEL, id) {
-    return self;
+NSImage* imageHostImage(id self) {
+    return (NSImage*)objc_getAssociatedObject(self, &gHostImageKey);
 }
-id imageInitObjectDouble(id self, SEL, id, double) {
-    return self;
+id imageWithContentsOfFile(id receiver, SEL, id pathObject) {
+    if (![pathObject isKindOfClass:NSString.class])
+        return nil;
+    NSImage* host = [[[NSImage alloc] initWithContentsOfFile:(NSString*)pathObject] autorelease];
+    if (host == nil)
+        return nil;
+    return imageStoreHostImage(objectFactory(receiver, nullptr), host);
 }
-void imageDrawInRect(id, SEL, CGRect) {
+id imageWithData(id receiver, SEL, id dataObject) {
+    if (![dataObject isKindOfClass:NSData.class])
+        return nil;
+    NSImage* host = [[[NSImage alloc] initWithData:(NSData*)dataObject] autorelease];
+    return host != nil ? imageStoreHostImage(objectFactory(receiver, nullptr), host) : nil;
 }
+id imageWithDataScale(id receiver, SEL, id dataObject, double) {
+    return imageWithData(receiver, nullptr, dataObject);
+}
+id imageWithCGImage(id receiver, SEL, void* cgImage) {
+    if (cgImage == nullptr)
+        return nil;
+    NSImage* host = [[[NSImage alloc] initWithCGImage:(CGImageRef)cgImage size:NSZeroSize] autorelease];
+    return imageStoreHostImage(objectFactory(receiver, nullptr), host);
+}
+id imageWithCGImageScaleOrientation(id receiver, SEL, void* cgImage, double, int32_t) {
+    return imageWithCGImage(receiver, nullptr, cgImage);
+}
+double imageScale(id, SEL) { return 1.0; }
+CGSize imageSize(id self, SEL) {
+    NSImage* host = imageHostImage(self);
+    return host != nil ? CGSizeMake(host.size.width, host.size.height) : CGSizeZero;
+}
+void* imageCGImage(id self, SEL) {
+    NSImage* host = imageHostImage(self);
+    if (host == nil) return nullptr;
+    NSRect proposed = NSMakeRect(0, 0, std::max(1.0, host.size.width), std::max(1.0, host.size.height));
+    return (void*)[host CGImageForProposedRect:&proposed context:nil hints:nil];
+}
+id imageStretchable(id self, SEL, int32_t, int32_t) { return self; }
+id imageInitContentsOfFile(id self, SEL, id pathObject) {
+    if (![pathObject isKindOfClass:NSString.class]) return nil;
+    NSImage* host = [[[NSImage alloc] initWithContentsOfFile:(NSString*)pathObject] autorelease];
+    return imageStoreHostImage(self, host);
+}
+id imageInitData(id self, SEL, id dataObject) {
+    if (![dataObject isKindOfClass:NSData.class]) return nil;
+    NSImage* host = [[[NSImage alloc] initWithData:(NSData*)dataObject] autorelease];
+    return imageStoreHostImage(self, host);
+}
+id imageInitDataScale(id self, SEL, id dataObject, double) { return imageInitData(self, nullptr, dataObject); }
+void imageDrawInRect(id, SEL, CGRect) {}
 void pathPoint(id, SEL, CGPoint) {
 }
 void pathVoid(id, SEL) {
@@ -1600,19 +1648,19 @@ void registerUIImage() {
     Class cls = createClass("UIImage", "NSObject");
     if (cls == Nil)
         return;
-    addClassMethod(cls, "imageNamed:", reinterpret_cast<IMP>(objectFactoryObject), "@@:@");
-    addClassMethod(cls, "imageWithContentsOfFile:", reinterpret_cast<IMP>(objectFactoryObject),
+    addClassMethod(cls, "imageNamed:", reinterpret_cast<IMP>(imageWithContentsOfFile), "@@:@");
+    addClassMethod(cls, "imageWithContentsOfFile:", reinterpret_cast<IMP>(imageWithContentsOfFile),
                    "@@:@");
-    addClassMethod(cls, "imageWithData:", reinterpret_cast<IMP>(objectFactoryObject), "@@:@");
-    addClassMethod(cls, "imageWithData:scale:", reinterpret_cast<IMP>(objectFactoryObjectDouble),
+    addClassMethod(cls, "imageWithData:", reinterpret_cast<IMP>(imageWithData), "@@:@");
+    addClassMethod(cls, "imageWithData:scale:", reinterpret_cast<IMP>(imageWithDataScale),
                    "@@:@d");
-    addClassMethod(cls, "imageWithCGImage:", reinterpret_cast<IMP>(objectFactoryObject), "@@:^v");
+    addClassMethod(cls, "imageWithCGImage:", reinterpret_cast<IMP>(imageWithCGImage), "@@:^v");
     addClassMethod(cls, "imageWithCGImage:scale:orientation:",
-                   reinterpret_cast<IMP>(objectFactoryObjectDoubleInteger), "@@:^vdi");
-    addInstanceMethod(cls, "initWithContentsOfFile:", reinterpret_cast<IMP>(imageInitObject),
+                   reinterpret_cast<IMP>(imageWithCGImageScaleOrientation), "@@:^vdi");
+    addInstanceMethod(cls, "initWithContentsOfFile:", reinterpret_cast<IMP>(imageInitContentsOfFile),
                       "@@:@");
-    addInstanceMethod(cls, "initWithData:", reinterpret_cast<IMP>(imageInitObject), "@@:@");
-    addInstanceMethod(cls, "initWithData:scale:", reinterpret_cast<IMP>(imageInitObjectDouble),
+    addInstanceMethod(cls, "initWithData:", reinterpret_cast<IMP>(imageInitData), "@@:@");
+    addInstanceMethod(cls, "initWithData:scale:", reinterpret_cast<IMP>(imageInitDataScale),
                       "@@:@d");
     addInstanceMethod(cls, "scale", reinterpret_cast<IMP>(imageScale), "d@:");
     addInstanceMethod(cls, "size", reinterpret_cast<IMP>(imageSize), "{CGSize=dd}@:");
@@ -1846,6 +1894,22 @@ bool installAppleUIKit32CompatGuestCallback(uintptr_t hostObject, std::string_vi
     (void)selector;
     (void)objectArgumentCount;
     return false;
+#endif
+}
+
+void applyAppleUIKit32CompatImageToView(uintptr_t hostView, uintptr_t hostImage) {
+#if TARGET_OS_OSX
+    id view = (__bridge id)reinterpret_cast<void*>(hostView);
+    id image = (__bridge id)reinterpret_cast<void*>(hostImage);
+    if (view == nil || image == nil) return;
+    const MosaicUIKitHandle handle = presenterHandle(view);
+    NSImage* native = imageHostImage(image);
+    if (handle == 0 || native == nil) return;
+    NSData* encoded = [native TIFFRepresentation];
+    if (encoded.length != 0)
+        MosaicUIKitPresenterSetViewImageData(handle, encoded.bytes, encoded.length);
+#else
+    (void)hostView; (void)hostImage;
 #endif
 }
 

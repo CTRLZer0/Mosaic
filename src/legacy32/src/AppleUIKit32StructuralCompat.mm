@@ -175,11 +175,18 @@ id classFactory(Class cls, SEL) {
     return [[cls alloc] init];
 }
 
+void imageViewSetImage(id self, SEL selector, id image) {
+    objectSet(self, selector, image);
+    applyAppleUIKit32CompatImageToView(
+        reinterpret_cast<uintptr_t>((__bridge void*)self),
+        reinterpret_cast<uintptr_t>((__bridge void*)image));
+}
+
 id imageViewInitWithImage(id self, SEL, id image) {
     using InitFn = id (*)(id, SEL);
     self = reinterpret_cast<InitFn>(objc_msgSend)(self, sel_registerName("init"));
     if (self != nil)
-        objectSet(self, sel_registerName("setImage:"), image);
+        imageViewSetImage(self, sel_registerName("setImage:"), image);
     return self;
 }
 
@@ -520,7 +527,9 @@ void registerVisualFamily() {
     addMethod(imageView, "initWithImage:", reinterpret_cast<IMP>(imageViewInitWithImage), "@@:@");
     addMethod(imageView, "initWithImage:highlightedImage:",
               reinterpret_cast<IMP>(imageViewInitWithImages), "@@:@@");
-    addObjectProperty(imageView, "image", "setImage:");
+    bindPropertyKey("image", "setImage:");
+    addMethod(imageView, "image", reinterpret_cast<IMP>(objectGet), "@@:");
+    addMethod(imageView, "setImage:", reinterpret_cast<IMP>(imageViewSetImage), "v@:@");
     addObjectProperty(imageView, "highlightedImage", "setHighlightedImage:");
     addIntegerProperty(imageView, "contentMode", "setContentMode:");
 

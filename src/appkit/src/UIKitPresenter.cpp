@@ -54,7 +54,12 @@ public:
     MosaicUIKitHandle createView(const MosaicUIKitRect& rect) {
         std::scoped_lock lock(mutex_);
         void* host = platformWindowPresenter().createView(toPlatformRect(rect));
-        return insert(MOSAIC_UIKIT_OBJECT_VIEW, rect, host);
+        const MosaicUIKitHandle handle = insert(MOSAIC_UIKIT_OBJECT_VIEW, rect, host);
+        if (presenterTraceEnabled())
+            std::fprintf(stderr, "[uikit-presenter] create-view handle=%llu host=%p frame=%.0f,%.0f %.0fx%.0f\n",
+                         static_cast<unsigned long long>(handle), host, rect.x, rect.y,
+                         rect.width, rect.height);
+        return handle;
     }
 
     MosaicUIKitHandle createLabel(const MosaicUIKitRect& rect, const char* text) {
@@ -107,6 +112,14 @@ public:
         }
         platformWindowPresenter().addSubview(hostParent, childState->hostObject);
         childState->superview = parent;
+        if (presenterTraceEnabled())
+            std::fprintf(stderr,
+                         "[uikit-presenter] add-subview parent=%llu kind=%u child=%llu kind=%u child-frame=%.0f,%.0f %.0fx%.0f\n",
+                         static_cast<unsigned long long>(parent),
+                         static_cast<unsigned>(parentState->kind),
+                         static_cast<unsigned long long>(child),
+                         static_cast<unsigned>(childState->kind), childState->frame.x,
+                         childState->frame.y, childState->frame.width, childState->frame.height);
     }
 
     void setLabelText(MosaicUIKitHandle label, const char* text) {
@@ -121,6 +134,28 @@ public:
         auto* state = find(label);
         if (state == nullptr || state->kind != MOSAIC_UIKIT_OBJECT_LABEL) return;
         platformWindowPresenter().setLabelAlignment(state->hostObject, alignment);
+    }
+
+    void setViewImageData(MosaicUIKitHandle object, const void* bytes, size_t length) {
+        std::scoped_lock lock(mutex_);
+        auto* state = find(object);
+        if (state == nullptr || state->kind == MOSAIC_UIKIT_OBJECT_WINDOW) return;
+        platformWindowPresenter().setViewImageData(state->hostObject, bytes, length);
+    }
+
+    void setViewAlpha(MosaicUIKitHandle object, double alpha) {
+        std::scoped_lock lock(mutex_);
+        auto* state = find(object);
+        if (state == nullptr) return;
+        platformWindowPresenter().setViewAlpha(state->hostObject, alpha);
+    }
+
+    void setViewBackgroundRGBA(MosaicUIKitHandle object, double red, double green, double blue,
+                               double alpha) {
+        std::scoped_lock lock(mutex_);
+        auto* state = find(object);
+        if (state == nullptr) return;
+        platformWindowPresenter().setViewBackgroundRGBA(state->hostObject, red, green, blue, alpha);
     }
 
     void setTitle(MosaicUIKitHandle window, const char* title) {
@@ -277,6 +312,20 @@ void MosaicUIKitPresenterSetLabelText(MosaicUIKitHandle label, const char* utf8T
 
 void MosaicUIKitPresenterSetLabelAlignment(MosaicUIKitHandle label, uint64_t alignment) {
     mosaic::appkit::detail::UIKitPresenter::shared().setLabelAlignment(label, alignment);
+}
+
+void MosaicUIKitPresenterSetViewImageData(MosaicUIKitHandle object, const void* bytes, size_t length) {
+    mosaic::appkit::detail::UIKitPresenter::shared().setViewImageData(object, bytes, length);
+}
+
+void MosaicUIKitPresenterSetViewAlpha(MosaicUIKitHandle object, double alpha) {
+    mosaic::appkit::detail::UIKitPresenter::shared().setViewAlpha(object, alpha);
+}
+
+void MosaicUIKitPresenterSetViewBackgroundRGBA(MosaicUIKitHandle object, double red, double green,
+                                               double blue, double alpha) {
+    mosaic::appkit::detail::UIKitPresenter::shared().setViewBackgroundRGBA(object, red, green, blue,
+                                                                            alpha);
 }
 
 void MosaicUIKitPresenterSetTitle(MosaicUIKitHandle window, const char* utf8Title) {

@@ -17,8 +17,14 @@ struct PathArgumentSet {
     size_t count = 0;
 };
 
-std::optional<PathArgumentSet> pathArgumentsForSelector(std::string_view selector) {
+std::optional<PathArgumentSet> pathArgumentsForSelector(std::string_view className,
+                                                        std::string_view selector) {
     PathArgumentSet one{{0U, 0U}, 1U};
+    if (className == "UIImage" &&
+        (selector == "imageWithContentsOfFile:" || selector == "initWithContentsOfFile:"))
+        return one;
+    if (className != "NSFileManager")
+        return std::nullopt;
     if (selector == "fileExistsAtPath:" || selector == "fileExistsAtPath:isDirectory:" ||
         selector == "attributesOfItemAtPath:error:" ||
         selector == "attributesOfFileSystemForPath:error:" ||
@@ -57,26 +63,24 @@ void encodePointer(uintptr_t value, std::vector<uint8_t>& bytes) {
 core::Status Legacy32FoundationFileBridge::rewritePathArguments(
     std::string_view className, std::string_view selectorName,
     std::vector<ObjC32HostArgument>& arguments) const {
-    if (className != "NSFileManager")
-        return core::Status::ok();
-    const auto pathArguments = pathArgumentsForSelector(selectorName);
+    const auto pathArguments = pathArgumentsForSelector(className, selectorName);
     if (!pathArguments.has_value())
         return core::Status::ok();
     if (files_ == nullptr || objcRuntime_ == nullptr) {
         return core::Status::error(core::StatusCode::Unsupported,
-                                   "Legacy32 NSFileManager bridge has no VFS service");
+                                   "Legacy32 Objective-C file bridge has no VFS service");
     }
 
     for (size_t position = 0; position < pathArguments->count; ++position) {
         const size_t index = pathArguments->indices[position];
         if (index >= arguments.size()) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
-                                       "Legacy32 NSFileManager path argument index is invalid");
+                                       "Legacy32 Objective-C file path argument index is invalid");
         }
         auto& argument = arguments[index];
         if (argument.type.kind != BridgeValueKind::Object || argument.bytes.empty()) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
-                                       "Legacy32 NSFileManager path argument is not an object");
+                                       "Legacy32 Objective-C file path argument is not an object");
         }
         const uintptr_t pathObject = decodePointer(argument.bytes);
         if (pathObject == 0U)
@@ -89,7 +93,7 @@ core::Status Legacy32FoundationFileBridge::rewritePathArguments(
         const auto hostPath = files_->resolveGuestPath(guestPath);
         if (!hostPath.has_value()) {
             return core::Status::error(core::StatusCode::NotFound,
-                                       "Legacy32 NSFileManager path is outside mounted VFS: " +
+                                       "Legacy32 Objective-C file path is outside mounted VFS: " +
                                            guestPath);
         }
         uintptr_t hostPathObject = 0;

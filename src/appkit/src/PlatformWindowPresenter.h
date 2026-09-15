@@ -37,6 +37,9 @@ public:
     virtual void setLabelText(void* label, void* text) = 0;
     virtual void setLabelTextUTF8(void*, std::string_view) {}
     virtual void setLabelAlignment(void* label, uint64_t alignment) = 0;
+    virtual void setViewImageData(void*, const void*, size_t) {}
+    virtual void setViewAlpha(void*, double) {}
+    virtual void setViewBackgroundRGBA(void*, double, double, double, double) {}
     virtual void setTitle(void* window, void* title) = 0;
     virtual void setTitleUTF8(void*, std::string_view) {}
     virtual void present(void* window) = 0;
