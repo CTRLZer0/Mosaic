@@ -8,6 +8,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 namespace fs = std::filesystem;
@@ -53,6 +54,47 @@ int main() {
     require(second.variables["CUSTOM_PATH_FRAGMENT"] == "/work/tools", "custom variable persists");
     require(second.variables["PWD"] == "/home/admin", "PWD regenerated from capability root");
     require(!second.variables.contains("MOSAIC_RUNNER_SECRET"), "runner internals do not persist");
+
+    const fs::path attackRoot = fs::temp_directory_path() / "mosaic-userland-environment-attack";
+    const fs::path outside = fs::temp_directory_path() / "mosaic-userland-environment-outside";
+    fs::remove_all(attackRoot, ec);
+    fs::remove_all(outside, ec);
+    fs::create_directories(outside, ec);
+    require(!ec, "create outside victim directory");
+    UserlandEnvironmentProfile attacked(attackRoot, "admin");
+    require(static_cast<bool>(attacked.prepare()), "prepare attacked profile");
+    const fs::path profileParent = attackRoot / "home/admin/.config/mosaic";
+    fs::remove_all(profileParent, ec);
+    fs::create_directory_symlink(outside, profileParent, ec);
+    require(!ec, "replace profile directory with escaping symlink");
+    CommandEnvironment hostile = attacked.makeEnvironment();
+    hostile.variables["ATTACK_MARKER"] = "must-stay-contained";
+    require(!static_cast<bool>(attacked.save(hostile)),
+            "reject environment profile parent that escapes through symlink");
+    require(!fs::exists(outside / "environment"),
+            "environment save cannot create files outside the userland root");
+    fs::remove_all(attackRoot, ec);
+    fs::remove_all(outside, ec);
+
+    const fs::path loadAttackRoot = fs::temp_directory_path() / "mosaic-userland-environment-load-attack";
+    const fs::path loadOutside = fs::temp_directory_path() / "mosaic-userland-environment-load-outside";
+    fs::remove_all(loadAttackRoot, ec);
+    fs::remove_all(loadOutside, ec);
+    fs::create_directories(loadOutside, ec);
+    UserlandEnvironmentProfile loadAttacked(loadAttackRoot, "admin");
+    require(static_cast<bool>(loadAttacked.prepare()), "prepare load attacked profile");
+    const fs::path loadParent = loadAttackRoot / "home/admin/.config/mosaic";
+    fs::remove_all(loadParent, ec);
+    fs::create_directory_symlink(loadOutside, loadParent, ec);
+    require(!ec, "replace load profile directory with escaping symlink");
+    std::ofstream(loadOutside / "environment") << "HOST_SECRET=must-not-import\n";
+    CommandEnvironment injected;
+    require(!static_cast<bool>(loadAttacked.load(injected)),
+            "reject environment profile read through escaping parent symlink");
+    require(!injected.variables.contains("HOST_SECRET"),
+            "external environment content cannot be imported into guest state");
+    fs::remove_all(loadAttackRoot, ec);
+    fs::remove_all(loadOutside, ec);
 
     fs::remove_all(root, ec);
     std::cout << "userland environment tests passed\n";

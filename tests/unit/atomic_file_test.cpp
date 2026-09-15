@@ -66,6 +66,21 @@ int main() {
     require(!std::filesystem::exists(attackedStaging),
             "abandon safely removes a substituted staging payload");
 
+    const auto outsideParent = std::filesystem::temp_directory_path() /
+        ("mosaic-atomic-file-outside-" + std::to_string(getpid()));
+    std::filesystem::remove_all(outsideParent, ec);
+    std::filesystem::create_directories(outsideParent, ec);
+    require(!ec, "create external atomic-file parent");
+    const auto redirectedParent = root / "redirected";
+    std::filesystem::create_directory_symlink(outsideParent, redirectedParent, ec);
+    require(!ec, "plant atomic parent symlink");
+    AtomicFilePublisher redirected;
+    status = AtomicFilePublisher::prepare(redirectedParent / "artifact.bin", redirected);
+    require(!static_cast<bool>(status), "atomic publisher rejects a symlink parent");
+    require(std::filesystem::is_empty(outsideParent),
+            "rejected atomic publication creates nothing outside the intended parent");
+    std::filesystem::remove_all(outsideParent, ec);
+
     std::filesystem::remove_all(root, ec);
     std::cout << "atomic file security contracts passed\n";
     return 0;

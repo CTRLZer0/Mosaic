@@ -10,13 +10,20 @@
  * - 2026-08-29: initial implementation.
  */
 #include <mosaic/runtime/UserlandEnvironment.h>
+#include <mosaic/core/AtomicFile.h>
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <fstream>
-#include <random>
 #include <system_error>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace mosaic::runtime {
 namespace {
@@ -55,9 +62,15 @@ std::string guestHome(std::string_view user) {
     return "/home/" + std::string(user);
 }
 
-std::string randomSuffix() {
-    std::random_device source;
-    return std::to_string((static_cast<unsigned long long>(source()) << 32) ^ source());
+bool pathContained(const std::filesystem::path& root, const std::filesystem::path& candidate) {
+    const auto normalizedRoot = root.lexically_normal();
+    const auto normalizedCandidate = candidate.lexically_normal();
+    auto rootIt = normalizedRoot.begin();
+    auto candidateIt = normalizedCandidate.begin();
+    for (; rootIt != normalizedRoot.end(); ++rootIt, ++candidateIt) {
+        if (candidateIt == normalizedCandidate.end() || *rootIt != *candidateIt) return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -116,22 +129,81 @@ process::CommandEnvironment UserlandEnvironmentProfile::makeEnvironment() const 
 
 Status UserlandEnvironmentProfile::load(process::CommandEnvironment& environment) const {
     environment = makeEnvironment();
-    std::ifstream stream(paths_.profileFile, std::ios::binary);
-    if (!stream) return Status::ok();
-    std::string line;
-    size_t lines = 0;
-    while (std::getline(stream, line)) {
+    auto consumeLine = [&](std::string line, size_t& lines) -> Status {
         if (++lines > 4096 || line.size() > 64 * 1024) {
             return Status::error(StatusCode::InvalidFormat, "persistent environment exceeds limits");
         }
-        if (line.empty() || line.front() == '#') continue;
+        if (line.empty() || line.front() == '#') return Status::ok();
         const size_t separator = line.find('=');
-        if (separator == std::string::npos) continue;
+        if (separator == std::string::npos) return Status::ok();
         const std::string key = line.substr(0, separator);
         const std::string value = line.substr(separator + 1);
-        if (!validKey(key) || !safeValue(value) || !persistentKey(key)) continue;
-        environment.variables[key] = value;
+        if (validKey(key) && safeValue(value) && persistentKey(key)) environment.variables[key] = value;
+        return Status::ok();
+    };
+
+    size_t lines = 0;
+#if !defined(_WIN32)
+    int directory = ::open(root_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (directory < 0) return Status::error(StatusCode::IntegrityFailure, "userland root is unavailable or unsafe");
+    const auto relativeParent = paths_.profileFile.parent_path().lexically_relative(root_);
+    if (relativeParent.empty() || relativeParent.is_absolute()) {
+        ::close(directory);
+        return Status::error(StatusCode::IntegrityFailure, "environment profile directory escapes userland root");
     }
+    for (const auto& component : relativeParent) {
+        if (component == ".") continue;
+        if (component == ".." || component.empty()) {
+            ::close(directory);
+            return Status::error(StatusCode::IntegrityFailure, "environment profile directory escapes userland root");
+        }
+        const int next = ::openat(directory, component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        const int openError = next < 0 ? errno : 0;
+        ::close(directory);
+        if (next < 0) return openError == ENOENT ? Status::ok()
+            : Status::error(StatusCode::IntegrityFailure, "environment profile directory is unsafe");
+        directory = next;
+    }
+    const int fd = ::openat(directory, paths_.profileFile.filename().c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    const int openError = fd < 0 ? errno : 0;
+    ::close(directory);
+    if (fd < 0) return openError == ENOENT ? Status::ok()
+        : Status::error(StatusCode::IntegrityFailure, "environment profile is unsafe");
+    struct stat attributes{};
+    if (::fstat(fd, &attributes) != 0 || !S_ISREG(attributes.st_mode) || attributes.st_nlink != 1) {
+        ::close(fd);
+        return Status::error(StatusCode::IntegrityFailure, "environment profile is not a private regular file");
+    }
+    FILE* file = ::fdopen(fd, "r");
+    if (file == nullptr) { ::close(fd); return Status::error(StatusCode::InternalError, "cannot read persistent environment"); }
+    char* rawLine = nullptr;
+    size_t capacity = 0;
+    ssize_t length = 0;
+    Status readStatus = Status::ok();
+    while ((length = ::getline(&rawLine, &capacity, file)) >= 0) {
+        size_t size = static_cast<size_t>(length);
+        if (size != 0 && rawLine[size - 1] == '\n') --size;
+        if (size != 0 && rawLine[size - 1] == '\r') --size;
+        readStatus = consumeLine(std::string(rawLine, size), lines);
+        if (!readStatus) break;
+    }
+    std::free(rawLine);
+    if (::ferror(file) != 0 && readStatus) readStatus = Status::error(StatusCode::InternalError, "cannot read persistent environment");
+    ::fclose(file);
+    if (!readStatus) return readStatus;
+#else
+    std::error_code ec;
+    const auto canonicalRoot = std::filesystem::weakly_canonical(root_, ec);
+    const auto canonicalParent = std::filesystem::canonical(paths_.profileFile.parent_path(), ec);
+    if (ec || !pathContained(canonicalRoot, canonicalParent)) return Status::ok();
+    std::ifstream stream(paths_.profileFile, std::ios::binary);
+    if (!stream) return Status::ok();
+    std::string line;
+    while (std::getline(stream, line)) {
+        const auto status = consumeLine(std::move(line), lines);
+        if (!status) return status;
+    }
+#endif
     environment.root = root_;
     environment.cwd = paths_.home;
     environment.variables["PWD"] = guestHome(userName_);
@@ -149,37 +221,27 @@ Status UserlandEnvironmentProfile::save(const process::CommandEnvironment& envir
         if (validKey(key) && safeValue(value) && persistentKey(key)) values.emplace_back(key, value);
     }
     std::sort(values.begin(), values.end());
-    const auto temporary = paths_.profileFile.string() + ".tmp-" + randomSuffix();
+    const auto canonicalRoot = std::filesystem::weakly_canonical(root_, ec);
+    if (ec) return Status::error(StatusCode::IntegrityFailure, "cannot validate userland root");
+    const auto canonicalParent = std::filesystem::canonical(paths_.profileFile.parent_path(), ec);
+    if (ec || !pathContained(canonicalRoot, canonicalParent)) {
+        return Status::error(StatusCode::IntegrityFailure,
+                             "environment profile directory escapes userland root");
+    }
+
+    mosaic::core::AtomicFilePublisher publisher;
+    auto publishStatus = mosaic::core::AtomicFilePublisher::prepare(paths_.profileFile, publisher);
+    if (!publishStatus) return publishStatus;
     {
-        std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+        std::ofstream stream(publisher.temporaryPath(), std::ios::binary | std::ios::trunc);
         if (!stream) return Status::error(StatusCode::InternalError, "cannot write persistent environment");
         stream << "# Mosaic persistent userland environment v1\n";
         for (const auto& [key, value] : values) stream << key << '=' << value << '\n';
         stream.flush();
-        if (!stream) {
-            std::filesystem::remove(temporary, ec);
-            return Status::error(StatusCode::InternalError, "cannot flush persistent environment");
-        }
+        if (!stream) return Status::error(StatusCode::InternalError, "cannot flush persistent environment");
     }
-#if !defined(_WIN32)
-    std::filesystem::permissions(temporary,
-        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-        std::filesystem::perm_options::replace, ec);
-    if (ec) {
-        std::filesystem::remove(temporary, ec);
-        return Status::error(StatusCode::InternalError, "cannot restrict environment profile permissions");
-    }
-#endif
-    std::filesystem::rename(temporary, paths_.profileFile, ec);
-    if (ec) {
-        std::filesystem::remove(paths_.profileFile, ec);
-        ec.clear();
-        std::filesystem::rename(temporary, paths_.profileFile, ec);
-    }
-    if (ec) {
-        std::filesystem::remove(temporary, ec);
-        return Status::error(StatusCode::InternalError, "cannot atomically persist environment");
-    }
+    publishStatus = publisher.commit();
+    if (!publishStatus) return publishStatus;
     return Status::ok();
 }
 

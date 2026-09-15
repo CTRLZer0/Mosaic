@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <mosaic/runtime/DarwinMainABI.h>
@@ -182,8 +183,18 @@ bool attachInput(NSDictionary* context, NSString* bundlePath, NSString* root,
             path = [bundlePath stringByAppendingPathComponent:requested].stringByStandardizingPath;
         }
     }
-    const int input = open(path.fileSystemRepresentation, O_RDONLY);
-    if (input < 0 || dup2(input, STDIN_FILENO) < 0) {
+    int inputFlags = O_RDONLY | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+    if (contextRelativeIO(context)) inputFlags |= O_NOFOLLOW;
+#endif
+    const int input = open(path.fileSystemRepresentation, inputFlags);
+    bool safeInput = input >= 0;
+    if (safeInput && contextRelativeIO(context)) {
+        struct stat attributes = {};
+        safeInput = fstat(input, &attributes) == 0 && S_ISREG(attributes.st_mode) &&
+            attributes.st_nlink == 1;
+    }
+    if (!safeInput || dup2(input, STDIN_FILENO) < 0) {
         if (input >= 0) close(input);
         writeDiagnostic(@"cannot attach stdin");
         return false;
@@ -206,9 +217,15 @@ bool attachOutput(NSDictionary* context, NSString* key, NSString* root,
         writeDiagnostic([NSString stringWithFormat:@"invalid %@ path", label]);
         return false;
     }
-    const int output = open(path.fileSystemRepresentation,
-                            O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (output < 0 || dup2(output, descriptor) < 0) {
+    int flags = O_WRONLY | O_CREAT | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    const int output = open(path.fileSystemRepresentation, flags, 0600);
+    struct stat attributes = {};
+    const bool safeOutput = output >= 0 && fstat(output, &attributes) == 0 &&
+        S_ISREG(attributes.st_mode) && attributes.st_nlink == 1;
+    if (!safeOutput || ftruncate(output, 0) != 0 || dup2(output, descriptor) < 0) {
         if (output >= 0) close(output);
         writeDiagnostic([NSString stringWithFormat:@"cannot attach %@", label]);
         return false;

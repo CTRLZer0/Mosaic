@@ -211,7 +211,17 @@ int main() {
     fs::create_directories(stage / "lib", ec);
     require(!ec, "create first staging directory");
     std::ofstream(stage / "lib/NodeProvider.dylib") << "verified-test-provider";
+
+    const fs::path manifestVictim = root / "manifest-victim";
+    std::ofstream(manifestVictim) << "victim-must-survive";
+    fs::create_symlink(manifestVictim, stage / "mosaic.runtime.manifest", ec);
+    require(!ec, "plant staged manifest symlink");
     require(static_cast<bool>(store.installVerified(parsed, stage)), "finalize verified v1");
+    std::ifstream victimInput(manifestVictim);
+    std::string victimContents;
+    victimInput >> victimContents;
+    require(victimContents == "victim-must-survive",
+            "staged manifest symlink cannot overwrite an external file");
     require(fs::is_regular_file(store.packageVersionRoot(parsed.packageID, parsed.version) /
                                 "mosaic.runtime.manifest"),
             "installed version persists canonical manifest");
@@ -264,6 +274,38 @@ int main() {
     fs::create_directories(foreign, ec);
     require(!static_cast<bool>(store.installVerified(second, foreign)),
             "reject foreign staging roots");
+
+    RuntimePackageManifest symlinked;
+    require(static_cast<bool>(parseRuntimePackageManifest(manifest("24.22.0"), symlinked)),
+            "parse symlink staging version");
+    const fs::path externalProvider = root / "external-provider.dylib";
+    std::ofstream(externalProvider) << "external-unverified-provider";
+    auto symlinkStage = store.createStagingPath(symlinked.packageID, symlinked.version);
+    fs::create_directories(symlinkStage / "lib", ec);
+    require(!ec, "create symlink staging directory");
+    fs::create_symlink(externalProvider, symlinkStage / "lib/NodeProvider.dylib", ec);
+    require(!ec, "plant escaping provider symlink");
+    require(!static_cast<bool>(store.installVerified(symlinked, symlinkStage)),
+            "reject staged artifacts that escape through symlinks");
+
+    RuntimePackageManifest redirectedPackage;
+    require(static_cast<bool>(parseRuntimePackageManifest(manifest("24.23.0"), redirectedPackage)),
+            "parse redirected package version");
+    auto redirectedStage = store.createStagingPath(redirectedPackage.packageID, redirectedPackage.version);
+    fs::create_directories(redirectedStage / "lib", ec);
+    require(!ec, "create redirected staging directory");
+    std::ofstream(redirectedStage / "lib/NodeProvider.dylib") << "redirected-provider";
+    const fs::path outsidePackageRoot = fs::temp_directory_path() / "mosaic-runtime-package-outside";
+    fs::remove_all(outsidePackageRoot, ec);
+    fs::create_directories(outsidePackageRoot, ec);
+    fs::remove_all(root / redirectedPackage.packageID, ec);
+    fs::create_directory_symlink(outsidePackageRoot, root / redirectedPackage.packageID, ec);
+    require(!ec, "plant runtime package-root symlink");
+    require(!static_cast<bool>(store.installVerified(redirectedPackage, redirectedStage)),
+            "reject package installation through redirected package root");
+    require(!fs::exists(outsidePackageRoot / "versions" / redirectedPackage.version),
+            "runtime package install cannot escape store through package-root symlink");
+    fs::remove_all(outsidePackageRoot, ec);
 
     fs::remove_all(root, ec);
     std::cout << "runtime package/update tests passed\n";

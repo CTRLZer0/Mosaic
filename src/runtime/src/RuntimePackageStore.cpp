@@ -9,6 +9,7 @@
  * - 2026-08-29: initial implementation.
  */
 #include <mosaic/runtime/RuntimePackageStore.h>
+#include <mosaic/core/AtomicFile.h>
 
 #include <cctype>
 #include <fstream>
@@ -27,6 +28,82 @@ std::string randomSuffix() {
     return std::to_string(generator());
 }
 
+bool pathContained(const std::filesystem::path& root, const std::filesystem::path& candidate) {
+    const auto normalizedRoot = root.lexically_normal();
+    const auto normalizedCandidate = candidate.lexically_normal();
+    auto rootIt = normalizedRoot.begin();
+    auto candidateIt = normalizedCandidate.begin();
+    for (; rootIt != normalizedRoot.end(); ++rootIt, ++candidateIt) {
+        if (candidateIt == normalizedCandidate.end() || *rootIt != *candidateIt) return false;
+    }
+    return true;
+}
+
+Status ensureDirectoryHierarchy(const std::filesystem::path& root,
+                                std::initializer_list<std::string_view> components) {
+    std::error_code ec;
+    auto status = std::filesystem::symlink_status(root, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory)
+        return Status::error(StatusCode::IntegrityFailure, "runtime store root cannot be inspected");
+    if (!std::filesystem::exists(status)) {
+        ec.clear();
+        std::filesystem::create_directories(root, ec);
+        if (ec) return Status::error(StatusCode::InternalError, "runtime store root cannot be created");
+        status = std::filesystem::symlink_status(root, ec);
+    }
+    if (ec || std::filesystem::is_symlink(status) || !std::filesystem::is_directory(status))
+        return Status::error(StatusCode::IntegrityFailure, "runtime store root is unsafe");
+
+    std::filesystem::path current = root;
+    for (std::string_view component : components) {
+        current /= std::string(component);
+        ec.clear();
+        auto currentStatus = std::filesystem::symlink_status(current, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory)
+            return Status::error(StatusCode::IntegrityFailure, "runtime store directory cannot be inspected");
+        if (!std::filesystem::exists(currentStatus)) {
+            ec.clear();
+            if (!std::filesystem::create_directory(current, ec) || ec)
+                return Status::error(StatusCode::InternalError, "runtime store directory cannot be created");
+            currentStatus = std::filesystem::symlink_status(current, ec);
+        }
+        if (ec || std::filesystem::is_symlink(currentStatus) ||
+            !std::filesystem::is_directory(currentStatus))
+            return Status::error(StatusCode::IntegrityFailure, "runtime store directory is unsafe");
+    }
+    return Status::ok();
+}
+
+Status validateStagedTree(const std::filesystem::path& staged) {
+    std::error_code ec;
+    const auto canonicalRoot = std::filesystem::canonical(staged, ec);
+    if (ec) return Status::error(StatusCode::IntegrityFailure, "runtime staging root cannot be canonicalized");
+    std::filesystem::recursive_directory_iterator iterator(staged, ec), end;
+    if (ec) return Status::error(StatusCode::IntegrityFailure, "runtime staging tree cannot be inspected");
+    while (iterator != end) {
+        const auto path = iterator->path();
+        const auto status = std::filesystem::symlink_status(path, ec);
+        if (ec) return Status::error(StatusCode::IntegrityFailure, "runtime staging entry cannot be inspected");
+        if (std::filesystem::is_symlink(status)) {
+            const auto target = std::filesystem::read_symlink(path, ec);
+            if (ec || target.is_absolute())
+                return Status::error(StatusCode::IntegrityFailure, "runtime staging contains unsafe symlink");
+            const auto resolved = std::filesystem::canonical(path, ec);
+            if (ec || !pathContained(canonicalRoot, resolved))
+                return Status::error(StatusCode::IntegrityFailure, "runtime staging symlink escapes package tree");
+            iterator.disable_recursion_pending();
+        } else if (std::filesystem::is_regular_file(status)) {
+            if (std::filesystem::hard_link_count(path, ec) != 1 || ec)
+                return Status::error(StatusCode::IntegrityFailure, "runtime staging contains unsafe hard link");
+        } else if (!std::filesystem::is_directory(status)) {
+            return Status::error(StatusCode::IntegrityFailure, "runtime staging contains unsupported file type");
+        }
+        iterator.increment(ec);
+        if (ec) return Status::error(StatusCode::IntegrityFailure, "runtime staging tree changed during inspection");
+    }
+    return Status::ok();
+}
+
 }  // namespace
 
 RuntimePackageStore::RuntimePackageStore(std::filesystem::path root)
@@ -41,10 +118,7 @@ bool RuntimePackageStore::validComponent(std::string_view value) const {
 }
 
 Status RuntimePackageStore::prepare() {
-    std::error_code ec;
-    std::filesystem::create_directories(root_ / ".staging", ec);
-    if (ec) return Status::error(StatusCode::InternalError, "cannot create runtime package store");
-    return Status::ok();
+    return ensureDirectoryHierarchy(root_, {".staging"});
 }
 
 std::filesystem::path RuntimePackageStore::createStagingPath(std::string_view packageID,
@@ -75,13 +149,17 @@ Status RuntimePackageStore::installVerified(const RuntimePackageManifest& manife
     if (ec || staged.parent_path() != stagingRoot || !std::filesystem::is_directory(staged, ec) || ec) {
         return Status::error(StatusCode::IntegrityFailure, "runtime staging directory is outside package store");
     }
-
     std::string manifestText;
     const auto serialization = serializeRuntimePackageManifest(manifest, manifestText);
     if (!serialization) return serialization;
     const auto manifestPath = staged / "mosaic.runtime.manifest";
+    mosaic::core::AtomicFilePublisher manifestPublisher;
+    auto manifestPublishStatus =
+        mosaic::core::AtomicFilePublisher::prepare(manifestPath, manifestPublisher);
+    if (!manifestPublishStatus) return manifestPublishStatus;
     {
-        std::ofstream manifestFile(manifestPath, std::ios::binary | std::ios::trunc);
+        std::ofstream manifestFile(manifestPublisher.temporaryPath(),
+                                   std::ios::binary | std::ios::trunc);
         if (!manifestFile || !manifestFile.write(manifestText.data(),
                                                   static_cast<std::streamsize>(manifestText.size()))) {
             return Status::error(StatusCode::InternalError, "cannot persist runtime package manifest");
@@ -91,10 +169,15 @@ Status RuntimePackageStore::installVerified(const RuntimePackageManifest& manife
             return Status::error(StatusCode::InternalError, "cannot flush runtime package manifest");
         }
     }
+    manifestPublishStatus = manifestPublisher.commit();
+    if (!manifestPublishStatus) return manifestPublishStatus;
+
+    const auto stagedTreeStatus = validateStagedTree(staged);
+    if (!stagedTreeStatus) return stagedTreeStatus;
 
     const auto destination = packageVersionRoot(manifest.packageID, manifest.version);
-    std::filesystem::create_directories(destination.parent_path(), ec);
-    if (ec) return Status::error(StatusCode::InternalError, "cannot create runtime version directory");
+    const auto hierarchyStatus = ensureDirectoryHierarchy(root_, {manifest.packageID, "versions"});
+    if (!hierarchyStatus) return hierarchyStatus;
     const bool destinationExists = std::filesystem::exists(destination, ec);
     if (ec) {
         return Status::error(StatusCode::InternalError, "cannot inspect runtime version directory");
@@ -128,33 +211,18 @@ Status RuntimePackageStore::installVerified(const RuntimePackageManifest& manife
 
 Status RuntimePackageStore::writePointerAtomically(const std::filesystem::path& path,
                                                     std::string_view value) const {
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    if (ec) return Status::error(StatusCode::InternalError, "cannot create runtime metadata directory");
-    const auto temporary = path.string() + ".tmp-" + randomSuffix();
+    mosaic::core::AtomicFilePublisher publisher;
+    auto status = mosaic::core::AtomicFilePublisher::prepare(path, publisher);
+    if (!status) return status;
     {
-        std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
-        if (!stream || !(stream << value << '\n')) {
-            std::filesystem::remove(temporary, ec);
+        std::ofstream stream(publisher.temporaryPath(), std::ios::binary | std::ios::trunc);
+        if (!stream || !(stream << value << '\n'))
             return Status::error(StatusCode::InternalError, "cannot write runtime activation pointer");
-        }
         stream.flush();
-        if (!stream) {
-            std::filesystem::remove(temporary, ec);
+        if (!stream)
             return Status::error(StatusCode::InternalError, "cannot flush runtime activation pointer");
-        }
     }
-    std::filesystem::rename(temporary, path, ec);
-    if (ec) {
-        std::filesystem::remove(path, ec);
-        ec.clear();
-        std::filesystem::rename(temporary, path, ec);
-    }
-    if (ec) {
-        std::filesystem::remove(temporary, ec);
-        return Status::error(StatusCode::InternalError, "cannot activate runtime atomically");
-    }
-    return Status::ok();
+    return publisher.commit();
 }
 
 std::optional<std::string> RuntimePackageStore::readPointer(

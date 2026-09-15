@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 // macOS exposes several non-portable spawn file-actions that the iOS SDK
@@ -527,9 +528,17 @@ static void mosaicWriteFault(const char* reason, int status) {
         (void)write(STDERR_FILENO, line, (size_t)length);
         const char* path = getenv("MOSAIC_COMMAND_FAULT_LOG");
         if (path != NULL && path[0] != '\0') {
-            const int logFD = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+            int flags = O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+            flags |= O_NOFOLLOW;
+#endif
+            const int logFD = open(path, flags, 0600);
             if (logFD >= 0) {
-                (void)write(logFD, line, (size_t)length);
+                struct stat attributes = {0};
+                if (fstat(logFD, &attributes) == 0 && S_ISREG(attributes.st_mode) &&
+                    attributes.st_nlink == 1) {
+                    (void)write(logFD, line, (size_t)length);
+                }
                 (void)close(logFD);
             }
         }

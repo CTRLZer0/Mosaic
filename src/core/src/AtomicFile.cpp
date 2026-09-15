@@ -130,13 +130,17 @@ AtomicFilePublisher::~AtomicFilePublisher() {
 
 AtomicFilePublisher::AtomicFilePublisher(AtomicFilePublisher&& other) noexcept
     : destinationPath_(std::move(other.destinationPath_)),
+      parentDirectory_(std::move(other.parentDirectory_)),
       stagingDirectory_(std::move(other.stagingDirectory_)),
-      temporaryPath_(std::move(other.temporaryPath_)), stagingIdentityA_(other.stagingIdentityA_),
+      temporaryPath_(std::move(other.temporaryPath_)), parentIdentityA_(other.parentIdentityA_),
+      parentIdentityB_(other.parentIdentityB_), stagingIdentityA_(other.stagingIdentityA_),
       stagingIdentityB_(other.stagingIdentityB_), temporaryIdentityA_(other.temporaryIdentityA_),
       temporaryIdentityB_(other.temporaryIdentityB_) {
     other.destinationPath_.clear();
+    other.parentDirectory_.clear();
     other.stagingDirectory_.clear();
     other.temporaryPath_.clear();
+    other.parentIdentityA_ = other.parentIdentityB_ = 0;
     other.stagingIdentityA_ = other.stagingIdentityB_ = 0;
     other.temporaryIdentityA_ = other.temporaryIdentityB_ = 0;
 }
@@ -146,15 +150,20 @@ AtomicFilePublisher& AtomicFilePublisher::operator=(AtomicFilePublisher&& other)
         return *this;
     abandon();
     destinationPath_ = std::move(other.destinationPath_);
+    parentDirectory_ = std::move(other.parentDirectory_);
     stagingDirectory_ = std::move(other.stagingDirectory_);
     temporaryPath_ = std::move(other.temporaryPath_);
+    parentIdentityA_ = other.parentIdentityA_;
+    parentIdentityB_ = other.parentIdentityB_;
     stagingIdentityA_ = other.stagingIdentityA_;
     stagingIdentityB_ = other.stagingIdentityB_;
     temporaryIdentityA_ = other.temporaryIdentityA_;
     temporaryIdentityB_ = other.temporaryIdentityB_;
     other.destinationPath_.clear();
+    other.parentDirectory_.clear();
     other.stagingDirectory_.clear();
     other.temporaryPath_.clear();
+    other.parentIdentityA_ = other.parentIdentityB_ = 0;
     other.stagingIdentityA_ = other.stagingIdentityB_ = 0;
     other.temporaryIdentityA_ = other.temporaryIdentityB_ = 0;
     return *this;
@@ -173,6 +182,10 @@ Status AtomicFilePublisher::prepare(const std::filesystem::path& destination,
     if (error)
         return failure(StatusCode::InternalError,
                        "unable to create atomic file destination directory");
+    uint64_t parentA = 0, parentB = 0;
+    if (!captureIdentity(parent, true, parentA, parentB))
+        return failure(StatusCode::IntegrityFailure,
+                       "atomic file destination directory identity is unsafe");
 
     static std::atomic<uint64_t> sequence{0};
     AtomicFilePublisher publisher;
@@ -189,6 +202,13 @@ Status AtomicFilePublisher::prepare(const std::filesystem::path& destination,
                 continue;
             return failure(StatusCode::InternalError, "unable to create atomic staging directory");
         }
+        uint64_t currentParentA = 0, currentParentB = 0;
+        if (!captureIdentity(parent, true, currentParentA, currentParentB) ||
+            currentParentA != parentA || currentParentB != parentB) {
+            std::filesystem::remove(staging, error);
+            return failure(StatusCode::IntegrityFailure,
+                           "atomic file destination directory changed during preparation");
+        }
         uint64_t stagingA = 0, stagingB = 0;
         if (!captureIdentity(staging, true, stagingA, stagingB)) {
             std::filesystem::remove(staging, error);
@@ -203,8 +223,11 @@ Status AtomicFilePublisher::prepare(const std::filesystem::path& destination,
                            "unable to create atomic temporary file securely");
         }
         publisher.destinationPath_ = destination;
+        publisher.parentDirectory_ = parent;
         publisher.stagingDirectory_ = staging;
         publisher.temporaryPath_ = temporary;
+        publisher.parentIdentityA_ = parentA;
+        publisher.parentIdentityB_ = parentB;
         publisher.stagingIdentityA_ = stagingA;
         publisher.stagingIdentityB_ = stagingB;
         publisher.temporaryIdentityA_ = temporaryA;
@@ -220,8 +243,10 @@ Status AtomicFilePublisher::commit() {
     if (!isPrepared()) {
         return Status::error(StatusCode::InvalidFormat, "atomic file publisher is not prepared");
     }
-    uint64_t stagingA = 0, stagingB = 0, temporaryA = 0, temporaryB = 0;
-    if (!captureIdentity(stagingDirectory_, true, stagingA, stagingB) ||
+    uint64_t parentA = 0, parentB = 0, stagingA = 0, stagingB = 0, temporaryA = 0, temporaryB = 0;
+    if (!captureIdentity(parentDirectory_, true, parentA, parentB) ||
+        parentA != parentIdentityA_ || parentB != parentIdentityB_ ||
+        !captureIdentity(stagingDirectory_, true, stagingA, stagingB) ||
         stagingA != stagingIdentityA_ || stagingB != stagingIdentityB_ ||
         !captureIdentity(temporaryPath_, false, temporaryA, temporaryB) ||
         temporaryA != temporaryIdentityA_ || temporaryB != temporaryIdentityB_) {
@@ -233,9 +258,11 @@ Status AtomicFilePublisher::commit() {
     if (error)
         return failure(StatusCode::InternalError, "unable to publish atomic file");
     std::filesystem::remove(stagingDirectory_, error);
+    parentDirectory_.clear();
     stagingDirectory_.clear();
     temporaryPath_.clear();
     destinationPath_.clear();
+    parentIdentityA_ = parentIdentityB_ = 0;
     stagingIdentityA_ = stagingIdentityB_ = 0;
     temporaryIdentityA_ = temporaryIdentityB_ = 0;
     return Status::ok();
@@ -257,7 +284,9 @@ void AtomicFilePublisher::abandon() noexcept {
     }
     temporaryPath_.clear();
     stagingDirectory_.clear();
+    parentDirectory_.clear();
     destinationPath_.clear();
+    parentIdentityA_ = parentIdentityB_ = 0;
     stagingIdentityA_ = stagingIdentityB_ = 0;
     temporaryIdentityA_ = temporaryIdentityB_ = 0;
 }

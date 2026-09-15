@@ -37,8 +37,11 @@ public:
 
 private:
     std::filesystem::path destinationPath_;
+    std::filesystem::path parentDirectory_;
     std::filesystem::path stagingDirectory_;
     std::filesystem::path temporaryPath_;
+    uint64_t parentIdentityA_ = 0;
+    uint64_t parentIdentityB_ = 0;
     uint64_t stagingIdentityA_ = 0;
     uint64_t stagingIdentityB_ = 0;
     uint64_t temporaryIdentityA_ = 0;

@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <mutex>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <memory>
@@ -123,8 +124,17 @@ public:
 private:
     bool append(const std::string& path, const void* bytes, size_t length) {
         std::lock_guard<std::mutex> lock(writeMutex_);
-        int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
-        if (fd < 0) return false;
+        int flags = O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+        flags |= O_NOFOLLOW;
+#endif
+        int fd = open(path.c_str(), flags, 0600);
+        struct stat attributes = {};
+        if (fd < 0 || fstat(fd, &attributes) != 0 || !S_ISREG(attributes.st_mode) ||
+            attributes.st_nlink != 1) {
+            if (fd >= 0) close(fd);
+            return false;
+        }
         const unsigned char* cursor = static_cast<const unsigned char*>(bytes);
         size_t remaining = length;
         while (remaining != 0) {
@@ -139,15 +149,34 @@ private:
     }
 
     bool touch(const std::string& path) {
-        int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-        if (fd < 0) return false;
+        int flags = O_WRONLY | O_CREAT | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+        flags |= O_NOFOLLOW;
+#endif
+        int fd = open(path.c_str(), flags, 0600);
+        struct stat attributes = {};
+        const bool safe = fd >= 0 && fstat(fd, &attributes) == 0 &&
+            S_ISREG(attributes.st_mode) && attributes.st_nlink == 1;
+        if (!safe || ftruncate(fd, 0) != 0) {
+            if (fd >= 0) close(fd);
+            return false;
+        }
         close(fd);
         return true;
     }
 
     void drainOnce() {
-        int fd = open(outputPath_.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd < 0) return;
+        int flags = O_RDONLY | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+        flags |= O_NOFOLLOW;
+#endif
+        int fd = open(outputPath_.c_str(), flags);
+        struct stat attributes = {};
+        if (fd < 0 || fstat(fd, &attributes) != 0 || !S_ISREG(attributes.st_mode) ||
+            attributes.st_nlink != 1) {
+            if (fd >= 0) close(fd);
+            return;
+        }
         unsigned char buffer[8192];
         for (;;) {
             ssize_t count = pread(fd, buffer, sizeof(buffer), outputOffset_);
@@ -196,6 +225,18 @@ struct BrokerOutputCollector {
     std::string stderrText;
 };
 
+bool SafeControlToken(NSString* value) {
+    if (value.length == 0 || [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 128) return false;
+    const char* bytes = value.UTF8String;
+    if (bytes == nullptr || bytes[0] == '\0') return false;
+    for (const unsigned char* cursor = reinterpret_cast<const unsigned char*>(bytes); *cursor != 0; ++cursor) {
+        const unsigned char c = *cursor;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
+
 int CollectBrokerOutput(void* opaque, MosaicBrokerStream stream,
                         const void* bytes, size_t length) {
     auto* collector = static_cast<BrokerOutputCollector*>(opaque);
@@ -232,7 +273,7 @@ void ProcessCommandBrokerRequests(NSURL* requestDirectory,
         NSData* stdinData = [request[@"stdin"] isKindOfClass:NSData.class] ? request[@"stdin"] : [NSData data];
         NSNumber* protocol = [request[@"protocol"] isKindOfClass:NSNumber.class] ? request[@"protocol"] : nil;
         if (protocol.unsignedIntegerValue != 1 || ![requestTransport isEqualToString:transportID] ||
-            nonce.length == 0 || rawArgv.count == 0 || rawArgv.count > 512 ||
+            !SafeControlToken(nonce) || rawArgv.count == 0 || rawArgv.count > 512 ||
             rawEnv.count > 4096 || stdinData.length > 16 * 1024 * 1024) {
             [fm removeItemAtURL:url error:nil];
             continue;
