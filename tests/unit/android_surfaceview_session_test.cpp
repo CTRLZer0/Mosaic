@@ -105,9 +105,10 @@ std::vector<uint8_t> makeSurfaceViewDex() {
     constexpr uint32_t stringIdsOffset = 0x70;
     constexpr uint32_t typeIdsOffset = 0xb0;
     constexpr uint32_t protoIdsOffset = 0xd4;
-    constexpr uint32_t methodIdsOffset = 0x110;
-    constexpr uint32_t classDefsOffset = 0x140;
-    constexpr uint32_t dataOffset = 0x160;
+    constexpr uint32_t methodIdsOffset = 0x11c;
+    constexpr uint32_t classDefsOffset = 0x154;
+    constexpr uint32_t dataOffset = 0x174;
+    constexpr uint32_t constructorCodeOffset = 0x2e0;
     constexpr uint32_t codeOffset = 0x300;
     constexpr uint32_t finalSize = 0x340;
 
@@ -138,9 +139,9 @@ std::vector<uint8_t> makeSurfaceViewDex() {
     write32(bytes, 56, static_cast<uint32_t>(strings.size()));
     write32(bytes, 60, stringIdsOffset);
     write32(bytes, 64, 9); write32(bytes, 68, typeIdsOffset);
-    write32(bytes, 72, 5); write32(bytes, 76, protoIdsOffset);
+    write32(bytes, 72, 6); write32(bytes, 76, protoIdsOffset);
     write32(bytes, 80, 0); write32(bytes, 84, 0);
-    write32(bytes, 88, 6); write32(bytes, 92, methodIdsOffset);
+    write32(bytes, 88, 7); write32(bytes, 92, methodIdsOffset);
     write32(bytes, 96, 1); write32(bytes, 100, classDefsOffset);
 
     for (size_t index = 0; index < strings.size(); ++index) {
@@ -162,13 +163,17 @@ std::vector<uint8_t> makeSurfaceViewDex() {
     const uint32_t classDataOffset = static_cast<uint32_t>(bytes.size());
     appendUleb128(bytes, 0);
     appendUleb128(bytes, 0);
-    appendUleb128(bytes, 0);
     appendUleb128(bytes, 1);
+    appendUleb128(bytes, 1);
+    appendUleb128(bytes, 6);  // method_id[6] MainActivity.<init>
+    appendUleb128(bytes, 0x10001u);  // public | constructor
+    appendUleb128(bytes, constructorCodeOffset);
     appendUleb128(bytes, 1);  // method_id[1] MainActivity.onCreate
     appendUleb128(bytes, 1);  // public
     appendUleb128(bytes, codeOffset);
 
-    require(bytes.size() < codeOffset, "SurfaceView DEX metadata fits before code_item");
+    require(bytes.size() < constructorCodeOffset,
+            "SurfaceView DEX metadata fits before constructor code_item");
     bytes.resize(finalSize, 0);
 
     const uint32_t typeStringIndexes[] = {0, 1, 3, 4, 6, 7, 9, 11, 13};
@@ -196,6 +201,10 @@ std::vector<uint8_t> makeSurfaceViewDex() {
     write32(bytes, protoIdsOffset + 48, 5);
     write32(bytes, protoIdsOffset + 52, 2);
     write32(bytes, protoIdsOffset + 56, viewParams);
+    // ()V
+    write32(bytes, protoIdsOffset + 60, 3);
+    write32(bytes, protoIdsOffset + 64, 2);
+    write32(bytes, protoIdsOffset + 68, 0);
 
     // Activity.onCreate(Bundle)V
     write16(bytes, methodIdsOffset + 0, 1); write16(bytes, methodIdsOffset + 2, 0);
@@ -215,6 +224,9 @@ std::vector<uint8_t> makeSurfaceViewDex() {
     // Activity.setContentView(View)V
     write16(bytes, methodIdsOffset + 40, 1); write16(bytes, methodIdsOffset + 42, 4);
     write32(bytes, methodIdsOffset + 44, 14);
+    // MainActivity.<init>()V
+    write16(bytes, methodIdsOffset + 48, 0); write16(bytes, methodIdsOffset + 50, 5);
+    write32(bytes, methodIdsOffset + 52, 8);
 
     write32(bytes, classDefsOffset + 0, 0);
     write32(bytes, classDefsOffset + 4, 1);
@@ -224,6 +236,15 @@ std::vector<uint8_t> makeSurfaceViewDex() {
     write32(bytes, classDefsOffset + 20, 0);
     write32(bytes, classDefsOffset + 24, classDataOffset);
     write32(bytes, classDefsOffset + 28, 0);
+
+    // MainActivity.<init>()V: constructor existence is part of the runtime contract.
+    write16(bytes, constructorCodeOffset + 0, 1);
+    write16(bytes, constructorCodeOffset + 2, 1);
+    write16(bytes, constructorCodeOffset + 4, 0);
+    write16(bytes, constructorCodeOffset + 6, 0);
+    write32(bytes, constructorCodeOffset + 8, 0);
+    write32(bytes, constructorCodeOffset + 12, 1);
+    write16(bytes, constructorCodeOffset + 16, 0x000e);  // return-void
 
     // v0 SurfaceView, v1 SurfaceHolder, v2 Surface, p0=v3 Activity, p1=v4 Bundle.
     write16(bytes, codeOffset + 0, 5);
