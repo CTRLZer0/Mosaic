@@ -51,9 +51,7 @@ core::Status unsupported(std::string_view message) {
     return core::Status::error(core::StatusCode::Unsupported, message);
 }
 
-core::Status readULEB128(std::span<const uint8_t> bytes,
-                         size_t& cursor,
-                         uint64_t& out) {
+core::Status readULEB128(std::span<const uint8_t> bytes, size_t& cursor, uint64_t& out) {
     uint64_t value = 0;
     unsigned shift = 0;
     while (cursor < bytes.size()) {
@@ -72,19 +70,20 @@ core::Status readULEB128(std::span<const uint8_t> bytes,
     return invalid("ARM32 dyld bind ULEB128 is truncated");
 }
 
-core::Status readSLEB32(std::span<const uint8_t> bytes,
-                        size_t& cursor,
-                        int64_t& out) {
+core::Status readSLEB32(std::span<const uint8_t> bytes, size_t& cursor, int64_t& out) {
     int64_t value = 0;
     unsigned shift = 0;
     uint8_t byte = 0;
     for (unsigned count = 0; count < 5U; ++count) {
-        if (cursor >= bytes.size()) return invalid("ARM32 dyld bind SLEB128 is truncated");
+        if (cursor >= bytes.size())
+            return invalid("ARM32 dyld bind SLEB128 is truncated");
         byte = bytes[cursor++];
         value |= static_cast<int64_t>(byte & 0x7fU) << shift;
         shift += 7U;
-        if ((byte & 0x80U) != 0U) continue;
-        if ((byte & 0x40U) != 0U && shift < 63U) value |= -(int64_t{1} << shift);
+        if ((byte & 0x80U) != 0U)
+            continue;
+        if ((byte & 0x40U) != 0U && shift < 63U)
+            value |= -(int64_t{1} << shift);
         if (value < std::numeric_limits<int32_t>::min() ||
             value > std::numeric_limits<int32_t>::max()) {
             return invalid("ARM32 dyld bind addend exceeds signed 32-bit range");
@@ -96,23 +95,25 @@ core::Status readSLEB32(std::span<const uint8_t> bytes,
 }
 
 const LinkeditDataInfo* streamRange(const ImageInfo& image, MachO32BindStream stream) {
-    if (!image.dyldInfo.has_value()) return nullptr;
+    if (!image.dyldInfo.has_value())
+        return nullptr;
     switch (stream) {
-        case MachO32BindStream::Regular: return &image.dyldInfo->bind;
-        case MachO32BindStream::Weak: return &image.dyldInfo->weakBind;
-        case MachO32BindStream::Lazy: return &image.dyldInfo->lazyBind;
+    case MachO32BindStream::Regular:
+        return &image.dyldInfo->bind;
+    case MachO32BindStream::Weak:
+        return &image.dyldInfo->weakBind;
+    case MachO32BindStream::Lazy:
+        return &image.dyldInfo->lazyBind;
     }
     return nullptr;
 }
 
-core::Status readStream(const std::string& path,
-                        const ImageInfo& image,
-                        const LinkeditDataInfo& range,
-                        std::vector<uint8_t>& out) {
+core::Status readStream(const std::string& path, const ImageInfo& image,
+                        const LinkeditDataInfo& range, std::vector<uint8_t>& out) {
     out.clear();
-    if (range.size == 0) return core::Status::ok();
-    if (range.size > kMaximumOpcodeBytes ||
-        range.fileOffset > image.sliceSize ||
+    if (range.size == 0)
+        return core::Status::ok();
+    if (range.size > kMaximumOpcodeBytes || range.fileOffset > image.sliceSize ||
         range.size > image.sliceSize - range.fileOffset) {
         return invalid("ARM32 dyld bind stream exceeds selected slice");
     }
@@ -131,12 +132,12 @@ core::Status readStream(const std::string& path,
                                    "unable to open ARM32 image for dyld bind decoding: " + path);
     }
     file.seekg(static_cast<std::streamoff>(absoluteOffset), std::ios::beg);
-    if (!file) return invalid("unable to seek to ARM32 dyld bind stream");
+    if (!file)
+        return invalid("unable to seek to ARM32 dyld bind stream");
 
     out.resize(static_cast<size_t>(range.size));
     if (!out.empty() &&
-        !file.read(reinterpret_cast<char*>(out.data()),
-                   static_cast<std::streamsize>(out.size()))) {
+        !file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()))) {
         return invalid("unable to read complete ARM32 dyld bind stream");
     }
     return core::Status::ok();
@@ -166,25 +167,35 @@ core::Status validateOrdinal(const ImageInfo& image, int32_t ordinal) {
 }
 
 core::Status advance(BindState& state, uint64_t amount) {
-    // Classic 32-bit dyld performs bind-address arithmetic in uintptr_t. Old
-    // linkers therefore encode backwards moves as a 64-bit ULEB whose low
-    // 32 bits are a negative delta. Preserve that ARM32 modulo-2^32 behavior
-    // here, then let emitOperation() validate the resulting segment offset.
+    // Classic ARM32 dyld arithmetic is modulo 2^32. Some old linkers encode
+    // backwards pointer moves as a sign-extended 64-bit ULEB (for example
+    // UINT64_MAX-11 for -12). Accept only that narrow, pointer-aligned legacy
+    // form; arbitrary 64-bit values must never be silently truncated.
+    uint32_t delta = 0;
+    if (amount <= std::numeric_limits<uint32_t>::max()) {
+        delta = static_cast<uint32_t>(amount);
+    } else {
+        const uint32_t low = static_cast<uint32_t>(amount);
+        const int32_t signedDelta = static_cast<int32_t>(low);
+        const uint64_t canonical = static_cast<uint64_t>(static_cast<int64_t>(signedDelta));
+        if (signedDelta >= 0 || amount != canonical || (low % kPointerSize) != 0U) {
+            return invalid("ARM32 dyld bind address advance is not a canonical 32-bit delta");
+        }
+        delta = low;
+    }
     const uint32_t current = static_cast<uint32_t>(state.segmentOffset);
-    const uint32_t delta = static_cast<uint32_t>(amount);
     state.segmentOffset = static_cast<uint32_t>(current + delta);
     return core::Status::ok();
 }
 
 core::Status advancePastPointer(BindState& state, uint64_t extra) {
     auto status = advance(state, kPointerSize);
-    if (!status) return status;
+    if (!status)
+        return status;
     return advance(state, extra);
 }
 
-core::Status readSymbol(std::span<const uint8_t> bytes,
-                        size_t& cursor,
-                        uint8_t flags,
+core::Status readSymbol(std::span<const uint8_t> bytes, size_t& cursor, uint8_t flags,
                         BindState& state) {
     if ((flags & ~kKnownSymbolFlags) != 0U) {
         return unsupported("ARM32 dyld bind symbol uses unsupported flags");
@@ -196,22 +207,21 @@ core::Status readSymbol(std::span<const uint8_t> bytes,
         }
         ++cursor;
     }
-    if (cursor >= bytes.size()) return invalid("ARM32 dyld bind symbol name is not terminated");
-    if (cursor == start) return invalid("ARM32 dyld bind symbol name is empty");
+    if (cursor >= bytes.size())
+        return invalid("ARM32 dyld bind symbol name is not terminated");
+    if (cursor == start)
+        return invalid("ARM32 dyld bind symbol name is empty");
 
-    state.symbolName.assign(
-        reinterpret_cast<const char*>(bytes.data() + start), cursor - start);
+    state.symbolName.assign(reinterpret_cast<const char*>(bytes.data() + start), cursor - start);
     state.symbolFlags = flags;
     ++cursor;
     return core::Status::ok();
 }
 
-core::Status emitOperation(const ImageInfo& image,
-                           const BindState& state,
-                           MachO32BindStream stream,
-                           const MachO32BindVisitor& visitor,
-                           uint64_t& operationCount) {
-    if (!state.segmentSelected) return invalid("ARM32 dyld bind has no selected segment");
+core::Status emitOperation(const ImageInfo& image, const BindState& state, MachO32BindStream stream,
+                           const MachO32BindVisitor& visitor, uint64_t& operationCount) {
+    if (!state.segmentSelected)
+        return invalid("ARM32 dyld bind has no selected segment");
     if (!state.typeSelected)
         return invalid("ARM32 dyld bind has no selected bind type");
     if (state.segmentIndex >= image.segments.size()) {
@@ -222,10 +232,13 @@ core::Status emitOperation(const ImageInfo& image,
         state.segmentOffset > segment.virtualSize - kPointerSize) {
         return invalid("ARM32 dyld bind location exceeds selected segment");
     }
-    if (!state.libraryOrdinalSet) return invalid("ARM32 dyld bind has no library ordinal");
-    if (state.symbolName.empty()) return invalid("ARM32 dyld bind has no symbol name");
+    if (!state.libraryOrdinalSet)
+        return invalid("ARM32 dyld bind has no library ordinal");
+    if (state.symbolName.empty())
+        return invalid("ARM32 dyld bind has no symbol name");
     auto status = validateOrdinal(image, state.libraryOrdinal);
-    if (!status) return status;
+    if (!status)
+        return status;
     if (++operationCount > kMaximumBindOperations) {
         return invalid("ARM32 dyld bind operation count exceeds safety limit");
     }
@@ -243,10 +256,8 @@ core::Status emitOperation(const ImageInfo& image,
     return visitor(operation);
 }
 
-core::Status decodeBytes(std::span<const uint8_t> bytes,
-                         const ImageInfo& image,
-                         MachO32BindStream stream,
-                         const MachO32BindVisitor& visitor,
+core::Status decodeBytes(std::span<const uint8_t> bytes, const ImageInfo& image,
+                         MachO32BindStream stream, const MachO32BindVisitor& visitor,
                          uint64_t& operationCount) {
     BindState state;
     if (stream != MachO32BindStream::Lazy)
@@ -264,146 +275,165 @@ core::Status decodeBytes(std::span<const uint8_t> bytes,
         auto status = core::Status::ok();
 
         switch (opcode) {
-            case kDone:
-                if (stream != MachO32BindStream::Lazy) return core::Status::ok();
-                state = {};
-                break;
+        case kDone:
+            if (stream != MachO32BindStream::Lazy)
+                return core::Status::ok();
+            state = {};
+            break;
 
-            case kSetDylibOrdinalImm:
-                state.libraryOrdinal = immediate;
-                state.libraryOrdinalSet = true;
-                break;
+        case kSetDylibOrdinalImm:
+            state.libraryOrdinal = immediate;
+            state.libraryOrdinalSet = true;
+            break;
 
-            case kSetDylibOrdinalULEB: {
-                uint64_t ordinal = 0;
-                status = readULEB128(bytes, cursor, ordinal);
-                if (!status) return status;
-                if (ordinal > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
-                    return invalid("ARM32 dyld bind library ordinal exceeds signed range");
-                }
-                state.libraryOrdinal = static_cast<int32_t>(ordinal);
-                state.libraryOrdinalSet = true;
-                break;
+        case kSetDylibOrdinalULEB: {
+            uint64_t ordinal = 0;
+            status = readULEB128(bytes, cursor, ordinal);
+            if (!status)
+                return status;
+            if (ordinal > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+                return invalid("ARM32 dyld bind library ordinal exceeds signed range");
             }
+            state.libraryOrdinal = static_cast<int32_t>(ordinal);
+            state.libraryOrdinalSet = true;
+            break;
+        }
 
-            case kSetDylibSpecialImm:
-                // dyld encodes negative special ordinals in the low nibble.
-                // Avoid implementation-defined uint8_t -> int8_t narrowing.
-                state.libraryOrdinal = immediate == 0U ? 0 : static_cast<int32_t>(immediate) - 16;
-                state.libraryOrdinalSet = true;
+        case kSetDylibSpecialImm:
+            // dyld encodes negative special ordinals in the low nibble.
+            // Avoid implementation-defined uint8_t -> int8_t narrowing.
+            state.libraryOrdinal = immediate == 0U ? 0 : static_cast<int32_t>(immediate) - 16;
+            state.libraryOrdinalSet = true;
+            break;
+
+        case kSetSymbolTrailingFlagsImm:
+            status = readSymbol(bytes, cursor, immediate, state);
+            if (!status)
+                return status;
+            break;
+
+        case kSetTypeImm:
+            switch (immediate) {
+            case static_cast<uint8_t>(MachO32BindType::Pointer):
+                state.type = MachO32BindType::Pointer;
                 break;
-
-            case kSetSymbolTrailingFlagsImm:
-                status = readSymbol(bytes, cursor, immediate, state);
-                if (!status) return status;
+            case static_cast<uint8_t>(MachO32BindType::TextAbsolute32):
+                state.type = MachO32BindType::TextAbsolute32;
                 break;
-
-            case kSetTypeImm:
-                switch (immediate) {
-                case static_cast<uint8_t>(MachO32BindType::Pointer):
-                    state.type = MachO32BindType::Pointer;
-                    break;
-                case static_cast<uint8_t>(MachO32BindType::TextAbsolute32):
-                    state.type = MachO32BindType::TextAbsolute32;
-                    break;
-                case static_cast<uint8_t>(MachO32BindType::TextPCRelative32):
-                    state.type = MachO32BindType::TextPCRelative32;
-                    break;
-                default:
-                    return unsupported("ARM32 dyld bind selects an unsupported bind type");
-                }
-                state.typeSelected = true;
+            case static_cast<uint8_t>(MachO32BindType::TextPCRelative32):
+                state.type = MachO32BindType::TextPCRelative32;
                 break;
-
-            case kSetAddendSLEB:
-                status = readSLEB32(bytes, cursor, state.addend);
-                if (!status) return status;
-                break;
-
-            case kSetSegmentAndOffsetULEB: {
-                if (immediate >= image.segments.size()) {
-                    return invalid("ARM32 dyld bind selects an invalid segment");
-                }
-                state.segmentIndex = immediate;
-                state.segmentSelected = true;
-                uint64_t offset = 0;
-                status = readULEB128(bytes, cursor, offset);
-                if (!status) return status;
-                state.segmentOffset = static_cast<uint32_t>(offset);
-                break;
-            }
-
-            case kAddAddressULEB: {
-                uint64_t amount = 0;
-                status = readULEB128(bytes, cursor, amount);
-                if (!status) return status;
-                status = advance(state, amount);
-                if (!status) return status;
-                break;
-            }
-
-            case kDoBind:
-                status = emitOperation(image, state, stream, visitor, operationCount);
-                if (!status) return status;
-                status = advancePastPointer(state, 0);
-                if (!status) return status;
-                break;
-
-            case kDoBindAddAddressULEB: {
-                status = emitOperation(image, state, stream, visitor, operationCount);
-                if (!status) return status;
-                uint64_t skip = 0;
-                status = readULEB128(bytes, cursor, skip);
-                if (!status) return status;
-                status = advancePastPointer(state, skip);
-                if (!status) return status;
-                break;
-            }
-
-            case kDoBindAddAddressImmScaled:
-                status = emitOperation(image, state, stream, visitor, operationCount);
-                if (!status) return status;
-                status = advancePastPointer(state, static_cast<uint64_t>(immediate) * kPointerSize);
-                if (!status) return status;
-                break;
-
-            case kDoBindULEBTimesSkippingULEB: {
-                uint64_t count = 0;
-                uint64_t skip = 0;
-                status = readULEB128(bytes, cursor, count);
-                if (!status) return status;
-                status = readULEB128(bytes, cursor, skip);
-                if (!status) return status;
-                if (count > kMaximumBindOperations - operationCount) {
-                    return invalid("ARM32 dyld bind repeat count exceeds safety limit");
-                }
-                for (uint64_t index = 0; index < count; ++index) {
-                    status = emitOperation(image, state, stream, visitor, operationCount);
-                    if (!status) return status;
-                    status = advancePastPointer(state, skip);
-                    if (!status) return status;
-                }
-                break;
-            }
-
-            case kThreaded:
-                return unsupported("ARM32 dyld bind stream contains threaded/arm64e opcodes");
-
             default:
-                return invalid("ARM32 dyld bind stream contains an unknown opcode");
+                return unsupported("ARM32 dyld bind selects an unsupported bind type");
+            }
+            state.typeSelected = true;
+            break;
+
+        case kSetAddendSLEB:
+            status = readSLEB32(bytes, cursor, state.addend);
+            if (!status)
+                return status;
+            break;
+
+        case kSetSegmentAndOffsetULEB: {
+            if (immediate >= image.segments.size()) {
+                return invalid("ARM32 dyld bind selects an invalid segment");
+            }
+            state.segmentIndex = immediate;
+            state.segmentSelected = true;
+            uint64_t offset = 0;
+            status = readULEB128(bytes, cursor, offset);
+            if (!status)
+                return status;
+            if (offset > std::numeric_limits<uint32_t>::max())
+                return invalid("ARM32 dyld bind segment offset exceeds 32-bit range");
+            state.segmentOffset = static_cast<uint32_t>(offset);
+            break;
+        }
+
+        case kAddAddressULEB: {
+            uint64_t amount = 0;
+            status = readULEB128(bytes, cursor, amount);
+            if (!status)
+                return status;
+            status = advance(state, amount);
+            if (!status)
+                return status;
+            break;
+        }
+
+        case kDoBind:
+            status = emitOperation(image, state, stream, visitor, operationCount);
+            if (!status)
+                return status;
+            status = advancePastPointer(state, 0);
+            if (!status)
+                return status;
+            break;
+
+        case kDoBindAddAddressULEB: {
+            status = emitOperation(image, state, stream, visitor, operationCount);
+            if (!status)
+                return status;
+            uint64_t skip = 0;
+            status = readULEB128(bytes, cursor, skip);
+            if (!status)
+                return status;
+            status = advancePastPointer(state, skip);
+            if (!status)
+                return status;
+            break;
+        }
+
+        case kDoBindAddAddressImmScaled:
+            status = emitOperation(image, state, stream, visitor, operationCount);
+            if (!status)
+                return status;
+            status = advancePastPointer(state, static_cast<uint64_t>(immediate) * kPointerSize);
+            if (!status)
+                return status;
+            break;
+
+        case kDoBindULEBTimesSkippingULEB: {
+            uint64_t count = 0;
+            uint64_t skip = 0;
+            status = readULEB128(bytes, cursor, count);
+            if (!status)
+                return status;
+            status = readULEB128(bytes, cursor, skip);
+            if (!status)
+                return status;
+            if (count > kMaximumBindOperations - operationCount) {
+                return invalid("ARM32 dyld bind repeat count exceeds safety limit");
+            }
+            for (uint64_t index = 0; index < count; ++index) {
+                status = emitOperation(image, state, stream, visitor, operationCount);
+                if (!status)
+                    return status;
+                status = advancePastPointer(state, skip);
+                if (!status)
+                    return status;
+            }
+            break;
+        }
+
+        case kThreaded:
+            return unsupported("ARM32 dyld bind stream contains threaded/arm64e opcodes");
+
+        default:
+            return invalid("ARM32 dyld bind stream contains an unknown opcode");
         }
     }
     return core::Status::ok();
 }
 
-}  // namespace
+} // namespace
 
-core::Status MachO32BindDecoder::decode(const std::string& path,
-                                        const ImageInfo& image,
-                                        MachO32BindStream stream,
-                                        const MachO32BindVisitor& visitor,
+core::Status MachO32BindDecoder::decode(const std::string& path, const ImageInfo& image,
+                                        MachO32BindStream stream, const MachO32BindVisitor& visitor,
                                         MachO32BindDecodeReport* report) {
-    if (report != nullptr) *report = {};
+    if (report != nullptr)
+        *report = {};
     if (!is32BitArchitecture(image.architecture)) {
         return unsupported("ARM32 bind decoder requires an armv7/armv7s image");
     }
@@ -413,15 +443,18 @@ core::Status MachO32BindDecoder::decode(const std::string& path,
     }
 
     const LinkeditDataInfo* range = streamRange(image, stream);
-    if (range == nullptr || range->size == 0) return core::Status::ok();
+    if (range == nullptr || range->size == 0)
+        return core::Status::ok();
 
     std::vector<uint8_t> bytes;
     auto status = readStream(path, image, *range, bytes);
-    if (!status) return status;
+    if (!status)
+        return status;
 
     uint64_t operationCount = 0;
     status = decodeBytes(bytes, image, stream, visitor, operationCount);
-    if (!status) return status;
+    if (!status)
+        return status;
     if (report != nullptr) {
         report->opcodeBytes = bytes.size();
         report->bindOperations = operationCount;
@@ -429,4 +462,4 @@ core::Status MachO32BindDecoder::decode(const std::string& path,
     return core::Status::ok();
 }
 
-}  // namespace mosaic::loader
+} // namespace mosaic::loader
