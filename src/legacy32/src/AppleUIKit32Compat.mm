@@ -42,6 +42,10 @@ char gRootViewControllerKey;
 char gTitleKey;
 char gBadgeValueKey;
 char gApplicationDelegateKey;
+char gStatusBarHiddenKey;
+char gStatusBarAnimationKey;
+char gStatusBarOrientationKey;
+char gIdleTimerDisabledKey;
 char gNavigationControllersKey;
 char gTabBarItemKey;
 char gImageKey;
@@ -954,6 +958,36 @@ id applicationDelegate(id self, SEL) {
     return objc_getAssociatedObject(self, &gApplicationDelegateKey);
 }
 
+void applicationSetStatusBarHidden(id self, SEL, BOOL hidden, int32_t animation) {
+    objc_setAssociatedObject(self, &gStatusBarHiddenKey, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(self, &gStatusBarAnimationKey, @(animation), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+BOOL applicationStatusBarHidden(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gStatusBarHiddenKey);
+    return value != nil ? value.boolValue : NO;
+}
+void applicationSetStatusBarOrientation(id self, SEL, int32_t orientation) {
+    objc_setAssociatedObject(self, &gStatusBarOrientationKey, @(orientation),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+int32_t applicationStatusBarOrientation(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gStatusBarOrientationKey);
+    return value != nil ? value.intValue : 1; // UIInterfaceOrientationPortrait
+}
+void applicationSetIdleTimerDisabled(id self, SEL, BOOL disabled) {
+    objc_setAssociatedObject(self, &gIdleTimerDisabledKey, @(disabled),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+BOOL applicationIdleTimerDisabled(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gIdleTimerDisabledKey);
+    return value != nil ? value.boolValue : NO;
+}
+BOOL applicationOpenURL(id, SEL, id) {
+    // Keep guest URL requests deterministic and side-effect free. A future
+    // frontend policy may broker them to Mosaic's browser after user consent.
+    return NO;
+}
+
 id makeColor(id receiver, float red, float green, float blue, float alpha) {
     id color = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(receiver, sel_registerName("new"));
     if (color != nil) {
@@ -1493,6 +1527,19 @@ void registerUIApplication() {
     addInstanceMethod(cls, "windows", reinterpret_cast<IMP>(applicationWindows), "@@:");
     addInstanceMethod(cls, "setDelegate:", reinterpret_cast<IMP>(applicationSetDelegate), "v@:@");
     addInstanceMethod(cls, "delegate", reinterpret_cast<IMP>(applicationDelegate), "@@:");
+    addInstanceMethod(cls, "setStatusBarHidden:withAnimation:",
+                      reinterpret_cast<IMP>(applicationSetStatusBarHidden), "v@:ci");
+    addInstanceMethod(cls, "isStatusBarHidden", reinterpret_cast<IMP>(applicationStatusBarHidden),
+                      "c@:");
+    addInstanceMethod(cls, "setStatusBarOrientation:",
+                      reinterpret_cast<IMP>(applicationSetStatusBarOrientation), "v@:i");
+    addInstanceMethod(cls, "statusBarOrientation",
+                      reinterpret_cast<IMP>(applicationStatusBarOrientation), "i@:");
+    addInstanceMethod(cls, "setIdleTimerDisabled:",
+                      reinterpret_cast<IMP>(applicationSetIdleTimerDisabled), "v@:c");
+    addInstanceMethod(cls, "isIdleTimerDisabled",
+                      reinterpret_cast<IMP>(applicationIdleTimerDisabled), "c@:");
+    addInstanceMethod(cls, "openURL:", reinterpret_cast<IMP>(applicationOpenURL), "c@:@");
 }
 
 void registerUIColor() {

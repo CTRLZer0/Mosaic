@@ -60,8 +60,13 @@ class Darwin32SyscallDispatcher {
     core::Status writeFile(int guestFd, std::span<const uint8_t> data, size_t& transferred,
                            int& errorNumber);
     core::Status closeFile(int guestFd, int& errorNumber);
+    core::Status seekFile(int guestFd, int64_t offset, int whence, int64_t& position,
+                          int& errorNumber);
+    core::Status changeWorkingDirectory(std::string_view guestPath, int& errorNumber);
+    core::Status makeDirectory(std::string_view guestPath, uint32_t mode, int& errorNumber);
     [[nodiscard]] std::optional<std::string> resolveGuestPath(std::string_view guestPath) const;
     [[nodiscard]] std::optional<std::string> virtualizeHostPath(std::string_view hostPath) const;
+    [[nodiscard]] const std::string& workingDirectory() const noexcept { return workingDirectory_; }
 
   private:
     core::Status dispatchBsd(Arm32State& state, int32_t number, SyscallOutcome& outcome);
@@ -77,6 +82,7 @@ class Darwin32SyscallDispatcher {
     core::Status memoryWrite(uint32_t address, std::span<const uint8_t> data);
     core::Status memoryReadCString(uint32_t address, size_t maximumBytes, std::string& out) const;
     core::Status memoryValidate(uint32_t address, size_t size, MemoryAccess access) const;
+    [[nodiscard]] std::optional<std::string> normalizeGuestPath(std::string_view guestPath) const;
 
     void setSuccess(Arm32State& state, uint32_t value, uint32_t second = 0);
     void setError(Arm32State& state, int errorNumber);
@@ -95,6 +101,7 @@ class Darwin32SyscallDispatcher {
     AOT32MemoryArena* directMemory_ = nullptr;
     const vfs::VirtualFileSystem& vfs_;
     std::unordered_map<int, Descriptor> fileDescriptors_;
+    std::string workingDirectory_ = "/";
     int nextGuestFd_ = 3;
 };
 

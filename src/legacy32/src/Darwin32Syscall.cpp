@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -217,7 +218,13 @@ core::Status Darwin32SyscallDispatcher::openFile(std::string_view guestPath, uin
         return core::Status::ok();
     }
 
-    if (isSecureRandomDevice(guestPath)) {
+    const auto normalized = normalizeGuestPath(guestPath);
+    if (!normalized.has_value()) {
+        errorNumber = EINVAL;
+        return core::Status::ok();
+    }
+
+    if (isSecureRandomDevice(*normalized)) {
         if (options->access != host::OpenAccess::ReadOnly) {
             errorNumber = EACCES;
             return core::Status::ok();
@@ -228,12 +235,12 @@ core::Status Darwin32SyscallDispatcher::openFile(std::string_view guestPath, uin
         return core::Status::ok();
     }
 
-    auto resolved = vfs_.resolve(guestPath);
+    auto resolved = vfs_.resolve(*normalized);
     if (!resolved.has_value()) {
         if (const char* trace = std::getenv("MOSAIC_LEGACY32_TRACE");
             trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
             std::fprintf(stderr, "[legacy32-vfs] open guest=%.*s -> UNMOUNTED flags=0x%x\n",
-                         static_cast<int>(guestPath.size()), guestPath.data(), darwinFlags);
+                         static_cast<int>(normalized->size()), normalized->data(), darwinFlags);
         }
         errorNumber = ENOENT;
         return core::Status::ok();
@@ -244,7 +251,7 @@ core::Status Darwin32SyscallDispatcher::openFile(std::string_view guestPath, uin
         if (const char* trace = std::getenv("MOSAIC_LEGACY32_TRACE");
             trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
             std::fprintf(stderr, "[legacy32-vfs] open guest=%.*s host=%s flags=0x%x errno=%d\n",
-                         static_cast<int>(guestPath.size()), guestPath.data(), resolved->c_str(),
+                         static_cast<int>(normalized->size()), normalized->data(), resolved->c_str(),
                          darwinFlags, errorNumber);
         }
         return core::Status::ok();
@@ -252,7 +259,7 @@ core::Status Darwin32SyscallDispatcher::openFile(std::string_view guestPath, uin
     if (const char* trace = std::getenv("MOSAIC_LEGACY32_TRACE");
         trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
         std::fprintf(stderr, "[legacy32-vfs] open guest=%.*s host=%s flags=0x%x -> fd=%d\n",
-                     static_cast<int>(guestPath.size()), guestPath.data(), resolved->c_str(),
+                     static_cast<int>(normalized->size()), normalized->data(), resolved->c_str(),
                      darwinFlags, hostFd);
     }
     guestFd = allocateGuestFd(Descriptor{DescriptorKind::HostFile, hostFd});
@@ -329,9 +336,105 @@ core::Status Darwin32SyscallDispatcher::writeFile(int guestFd, std::span<const u
     return core::Status::ok();
 }
 
+core::Status Darwin32SyscallDispatcher::seekFile(
+    int guestFd, int64_t offset, int whence, int64_t& position, int& errorNumber) {
+    position = -1;
+    errorNumber = 0;
+    const Descriptor* descriptor = descriptorForGuest(guestFd);
+    if (descriptor == nullptr) {
+        errorNumber = EBADF;
+        return core::Status::ok();
+    }
+    if (descriptor->kind != DescriptorKind::HostFile) {
+        errorNumber = ESPIPE;
+        return core::Status::ok();
+    }
+    const int64_t result = host::seekFile(descriptor->hostFd, offset, whence);
+    if (result < 0) {
+        errorNumber = errno;
+        return core::Status::ok();
+    }
+    position = result;
+    return core::Status::ok();
+}
+
+std::optional<std::string>
+Darwin32SyscallDispatcher::normalizeGuestPath(std::string_view guestPath) const {
+    if (guestPath.empty() || guestPath.find('\0') != std::string_view::npos)
+        return std::nullopt;
+    std::filesystem::path path{std::string(guestPath)};
+    if (!path.is_absolute())
+        path = std::filesystem::path(workingDirectory_) / path;
+    path = path.lexically_normal();
+    const std::string normalized = path.generic_string();
+    if (normalized.empty() || normalized.front() != '/')
+        return std::nullopt;
+    return normalized;
+}
+
 std::optional<std::string>
 Darwin32SyscallDispatcher::resolveGuestPath(std::string_view guestPath) const {
-    return vfs_.resolve(guestPath);
+    const auto normalized = normalizeGuestPath(guestPath);
+    return normalized.has_value() ? vfs_.resolve(*normalized) : std::nullopt;
+}
+
+core::Status Darwin32SyscallDispatcher::changeWorkingDirectory(
+    std::string_view guestPath, int& errorNumber) {
+    errorNumber = 0;
+    const auto normalized = normalizeGuestPath(guestPath);
+    if (!normalized.has_value()) {
+        errorNumber = EINVAL;
+        return core::Status::ok();
+    }
+    const auto resolved = vfs_.resolve(*normalized);
+    if (!resolved.has_value()) {
+        errorNumber = ENOENT;
+        return core::Status::ok();
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(*resolved, ec)) {
+        errorNumber = ec ? EIO : ENOENT;
+        return core::Status::ok();
+    }
+    if (!std::filesystem::is_directory(*resolved, ec)) {
+        errorNumber = ec ? EIO : ENOTDIR;
+        return core::Status::ok();
+    }
+    workingDirectory_ = *normalized;
+    return core::Status::ok();
+}
+
+core::Status Darwin32SyscallDispatcher::makeDirectory(
+    std::string_view guestPath, uint32_t mode, int& errorNumber) {
+    errorNumber = 0;
+    const auto normalized = normalizeGuestPath(guestPath);
+    if (!normalized.has_value()) {
+        errorNumber = EINVAL;
+        return core::Status::ok();
+    }
+    const auto resolved = vfs_.resolve(*normalized);
+    if (!resolved.has_value()) {
+        errorNumber = ENOENT;
+        return core::Status::ok();
+    }
+    std::error_code ec;
+    if (std::filesystem::exists(*resolved, ec)) {
+        errorNumber = ec ? EIO : EEXIST;
+        return core::Status::ok();
+    }
+    if (!std::filesystem::create_directory(*resolved, ec)) {
+        errorNumber = ec ? ec.value() : EIO;
+        return core::Status::ok();
+    }
+    // Respect the guest's POSIX permission intent without allowing it to widen
+    // access beyond the host user's sandbox ownership.
+    const auto perms = static_cast<std::filesystem::perms>(mode & 0777U);
+    std::filesystem::permissions(*resolved, perms, std::filesystem::perm_options::replace, ec);
+    if (ec) {
+        std::filesystem::remove(*resolved, ec);
+        errorNumber = EACCES;
+    }
+    return core::Status::ok();
 }
 
 std::optional<std::string>

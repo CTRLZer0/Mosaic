@@ -95,6 +95,14 @@ std::ptrdiff_t writeFile(int fd, const void* data, size_t size) {
 #endif
 }
 
+std::int64_t seekFile(int fd, std::int64_t offset, int whence) noexcept {
+#if defined(_WIN32)
+    return static_cast<std::int64_t>(_lseeki64(fd, offset, whence));
+#else
+    return static_cast<std::int64_t>(::lseek(fd, static_cast<off_t>(offset), whence));
+#endif
+}
+
 int closeFile(int fd) noexcept {
 #if defined(_WIN32)
     return _close(fd);

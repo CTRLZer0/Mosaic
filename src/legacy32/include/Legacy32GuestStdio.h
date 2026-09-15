@@ -32,7 +32,10 @@ private:
     core::Status open(Arm32State& state);
     core::Status close(Arm32State& state);
     core::Status read(Arm32State& state);
+    core::Status readLine(Arm32State& state);
     core::Status write(Arm32State& state);
+    core::Status seek(Arm32State& state);
+    core::Status tell(Arm32State& state);
     core::Status putString(Arm32State& state);
     core::Status putCharacter(Arm32State& state);
     Stream* stream(uint32_t handle);

@@ -28,13 +28,24 @@ class CAbi32RecipeRuntime final {
     CAbi32RecipeRuntime(AOT32MemoryArena& memory, Legacy32GuestHeap& heap,
                         Darwin32SyscallDispatcher* files = nullptr)
         : memory_(memory), heap_(heap), blocks_(memory, heap), sockets_(memory), pthreads_(memory),
-          sqlite_(memory, heap, files) {}
+          sqlite_(memory, heap, files), files_(files) {}
 
     core::Status invoke(const CAbi32Record& contract, Arm32State& state,
                         const CAbi32VariadicFormatter& formatter);
 
   private:
     core::Status invokePrintfBuffer(Arm32State& state, const CAbi32VariadicFormatter& formatter);
+    core::Status invokeFortifiedPrintfBuffer(Arm32State& state,
+                                             const CAbi32VariadicFormatter& formatter);
+    core::Status invokeVfsChdir(Arm32State& state);
+    core::Status invokeVfsMkdir(Arm32State& state);
+    core::Status invokePrintfStdout(Arm32State& state, const CAbi32VariadicFormatter& formatter);
+    core::Status invokeStdoutPrimitive(std::string_view recipe, Arm32State& state);
+    core::Status invokeGuestHeap(std::string_view recipe, Arm32State& state);
+    core::Status invokeGuestMemory(std::string_view recipe, Arm32State& state);
+    core::Status invokeGuestString(std::string_view recipe, Arm32State& state);
+    core::Status invokeMathF32Unary(const CAbi32Record& contract, Arm32State& state);
+    core::Status invokeStdlibParse(std::string_view recipe, Arm32State& state);
     core::Status invokeCheckedMemoryCopy(Arm32State& state);
     core::Status invokeCheckedMemorySet(Arm32State& state);
     core::Status invokeTimeSeconds(Arm32State& state);
@@ -63,8 +74,10 @@ class CAbi32RecipeRuntime final {
     Legacy32SocketTable sockets_;
     Legacy32PthreadRuntime pthreads_;
     Legacy32SQLiteRuntime sqlite_;
+    Darwin32SyscallDispatcher* files_ = nullptr;
     std::unordered_map<uint32_t, std::vector<uint32_t>> addrinfoAllocations_;
     std::unordered_map<int32_t, uint32_t> gaiStrings_;
+    uint32_t strtokNext_ = 0U;
 };
 
 } // namespace mosaic::legacy32

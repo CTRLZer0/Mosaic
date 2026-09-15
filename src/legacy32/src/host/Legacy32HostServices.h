@@ -25,6 +25,7 @@ struct OpenOptions {
 int openFile(const std::filesystem::path& path, const OpenOptions& options);
 std::ptrdiff_t readFile(int fd, void* data, size_t size);
 std::ptrdiff_t writeFile(int fd, const void* data, size_t size);
+std::int64_t seekFile(int fd, std::int64_t offset, int whence) noexcept;
 int closeFile(int fd) noexcept;
 int accessPath(const std::filesystem::path& path, int mode) noexcept;
 bool secureRandomBytes(std::span<uint8_t> out) noexcept;

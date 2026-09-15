@@ -53,7 +53,8 @@ bool Legacy32GuestStdio::handles(std::string_view symbol) const {
            symbol == "fwrite" || symbol == "fflush" || symbol == "fileno" ||
            symbol == "fputs" || symbol == "fputc" || symbol == "feof" ||
            symbol == "ferror" || symbol == "clearerr" || symbol == "setbuf" ||
-           symbol == "setvbuf";
+           symbol == "setvbuf" || symbol == "fgets" || symbol == "fseek" ||
+           symbol == "ftell";
 }
 
 Legacy32GuestStdio::Stream* Legacy32GuestStdio::stream(uint32_t handle) {
@@ -112,6 +113,50 @@ core::Status Legacy32GuestStdio::read(Arm32State& state) {
     state.r[0]=size==0?0:static_cast<uint32_t>(transferred/size); return core::Status::ok();
 }
 
+core::Status Legacy32GuestStdio::readLine(Arm32State& state) {
+    const uint32_t destination = state.r[0];
+    const int32_t requested = static_cast<int32_t>(state.r[1]);
+    Stream* current = stream(state.r[2]);
+    if (current == nullptr || requested <= 0) {
+        state.r[0] = 0U;
+        return core::Status::ok();
+    }
+    if (static_cast<uint32_t>(requested) > kMaxIO)
+        return invalid("Legacy32 fgets size exceeds limit");
+    std::vector<uint8_t> bytes;
+    bytes.reserve(static_cast<size_t>(requested));
+    while (bytes.size() + 1U < static_cast<size_t>(requested)) {
+        uint8_t byte = 0U;
+        size_t transferred = 0U;
+        int error = 0;
+        auto status = files_.readFile(current->guestFd, std::span<uint8_t>(&byte, 1U),
+                                      transferred, error);
+        if (!status) return status;
+        if (error != 0) {
+            current->error = true;
+            if (bytes.empty()) state.r[0] = 0U;
+            break;
+        }
+        if (transferred == 0U) {
+            current->eof = true;
+            break;
+        }
+        bytes.push_back(byte);
+        if (byte == '\n') break;
+    }
+    if (bytes.empty() && current->eof) {
+        state.r[0] = 0U;
+        return core::Status::ok();
+    }
+    bytes.push_back(0U);
+    auto status = memory_.validate(destination, bytes.size(), MemoryAccess::Write);
+    if (!status) return status;
+    status = memory_.write(destination, bytes);
+    if (!status) return status;
+    state.r[0] = destination;
+    return core::Status::ok();
+}
+
 core::Status Legacy32GuestStdio::write(Arm32State& state) {
     const uint32_t ptr=state.r[0], size=state.r[1], count=state.r[2];
     Stream* s=stream(state.r[3]);
@@ -124,6 +169,46 @@ core::Status Legacy32GuestStdio::write(Arm32State& state) {
     size_t transferred=0;int error=0;status=files_.writeFile(s->guestFd,bytes,transferred,error);if(!status)return status;
     if(error){s->error=true;state.r[0]=0;return core::Status::ok();}
     state.r[0]=size==0?0:static_cast<uint32_t>(transferred/size);return core::Status::ok();
+}
+
+core::Status Legacy32GuestStdio::seek(Arm32State& state) {
+    Stream* current = stream(state.r[0]);
+    if (current == nullptr) {
+        state.r[0] = static_cast<uint32_t>(-1);
+        return core::Status::ok();
+    }
+    int64_t position = -1;
+    int error = 0;
+    auto status = files_.seekFile(current->guestFd, static_cast<int32_t>(state.r[1]),
+                                  static_cast<int32_t>(state.r[2]), position, error);
+    if (!status) return status;
+    if (error != 0) {
+        current->error = true;
+        state.r[0] = static_cast<uint32_t>(-1);
+    } else {
+        current->eof = false;
+        state.r[0] = 0U;
+    }
+    return core::Status::ok();
+}
+
+core::Status Legacy32GuestStdio::tell(Arm32State& state) {
+    Stream* current = stream(state.r[0]);
+    if (current == nullptr) {
+        state.r[0] = static_cast<uint32_t>(-1);
+        return core::Status::ok();
+    }
+    int64_t position = -1;
+    int error = 0;
+    auto status = files_.seekFile(current->guestFd, 0, SEEK_CUR, position, error);
+    if (!status) return status;
+    if (error != 0 || position < 0 || position > std::numeric_limits<int32_t>::max()) {
+        if (error != 0) current->error = true;
+        state.r[0] = static_cast<uint32_t>(-1);
+    } else {
+        state.r[0] = static_cast<uint32_t>(position);
+    }
+    return core::Status::ok();
 }
 
 core::Status Legacy32GuestStdio::putString(Arm32State& state) {
@@ -143,7 +228,10 @@ core::Status Legacy32GuestStdio::invoke(std::string_view symbol, Arm32State& sta
     if (symbol == "fopen") return open(state);
     if (symbol == "fclose") return close(state);
     if (symbol == "fread") return read(state);
+    if (symbol == "fgets") return readLine(state);
     if (symbol == "fwrite") return write(state);
+    if (symbol == "fseek") return seek(state);
+    if (symbol == "ftell") return tell(state);
     if (symbol == "fputs") return putString(state);
     if (symbol == "fputc") return putCharacter(state);
 

@@ -1,14 +1,19 @@
 #include <AOT32MemoryArena.h>
 #include <CAbi32Catalog.h>
 #include <CAbi32RecipeRuntime.h>
+#include <Darwin32Syscall.h>
+#include <mosaic/vfs/VirtualFileSystem.h>
 #include <Legacy32GuestHeap.h>
 
 #include <array>
 #include <cassert>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <span>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 #if defined(__APPLE__)
 #include <sys/socket.h>
@@ -97,6 +102,84 @@ void testPrintfBufferRecipe() {
     status = runtime.invoke(contract, state, formatter);
     assert(status);
     assert(state.r[0] == 6U);
+}
+
+void testFortifiedPrintfBufferRecipe() {
+    AOT32MemoryArena memory;
+    assert(memory.reserve());
+    assert(memory.mapDataRegion(kDataBase, kPageSize, MemoryAccess::Read | MemoryAccess::Write));
+
+    const std::string format = "%s";
+    std::vector<uint8_t> formatBytes(format.begin(), format.end());
+    formatBytes.push_back(0U);
+    assert(memory.write(kDataBase + 0x180U, formatBytes));
+
+    CAbi32Record contract;
+    contract.kind = CAbi32SymbolKind::Function;
+    contract.recipe = "printf-buffer-fortified";
+    Legacy32GuestHeap heap(memory);
+    CAbi32RecipeRuntime runtime(memory, heap);
+    Arm32State state{};
+    state.r[0] = kDataBase + 0x280U;
+    state.r[1] = 0U;
+    state.r[2] = 8U;
+    state.r[3] = kDataBase + 0x180U;
+
+    const auto formatter = [](std::string_view, Arm32State&, uint32_t firstWord, bool allowObjects,
+                              std::string& output) {
+        assert(firstWord == 4U);
+        assert(!allowObjects);
+        output = "mosaic";
+        return mosaic::core::Status::ok();
+    };
+    auto status = runtime.invoke(contract, state, formatter);
+    assert(status && state.r[0] == 6U);
+    std::vector<uint8_t> bytes(7U);
+    assert(memory.read(kDataBase + 0x280U, bytes));
+    assert(std::string(reinterpret_cast<const char*>(bytes.data()), 6U) == "mosaic");
+    assert(bytes[6] == 0U);
+
+    state.r[0] = kDataBase + 0x280U;
+    state.r[2] = 4U;
+    status = runtime.invoke(contract, state, formatter);
+    assert(!status && status.code == mosaic::core::StatusCode::IntegrityFailure);
+}
+
+void testVfsChdirRecipe() {
+    const auto root = std::filesystem::temp_directory_path() /
+        ("mosaic-cabi-chdir-" + std::to_string(static_cast<long long>(::getpid())));
+    const auto nested = root / "roms";
+    std::filesystem::create_directories(nested);
+    {
+        std::ofstream stream(nested / "game.dat", std::ios::binary);
+        stream << "mame";
+    }
+
+    mosaic::vfs::VirtualFileSystem vfs;
+    vfs.mount("/sandbox", root.string());
+    AOT32MemoryArena memory;
+    assert(memory.reserve());
+    assert(memory.mapDataRegion(kDataBase, kPageSize, MemoryAccess::Read | MemoryAccess::Write));
+    Darwin32SyscallDispatcher files(memory, vfs);
+    Legacy32GuestHeap heap(memory);
+    CAbi32RecipeRuntime runtime(memory, heap, &files);
+
+    const std::string path = "/sandbox/roms";
+    assert(memory.write(kDataBase + 0x300U,
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(path.c_str()), path.size() + 1U)));
+    CAbi32Record contract;
+    contract.kind = CAbi32SymbolKind::Function;
+    contract.recipe = "vfs-chdir";
+    Arm32State state{};
+    state.r[0] = kDataBase + 0x300U;
+    assert(runtime.invoke(contract, state, {}));
+    assert(state.r[0] == 0U);
+    assert(files.workingDirectory() == "/sandbox/roms");
+    const auto relative = files.resolveGuestPath("game.dat");
+    assert(relative.has_value() && *relative == (nested / "game.dat").string());
+
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
 }
 
 void testFortifiedMemoryRecipes() {
@@ -322,6 +405,8 @@ void testBlockByrefRecipe() {
 int main() {
     testCatalogContracts();
     testPrintfBufferRecipe();
+    testFortifiedPrintfBufferRecipe();
+    testVfsChdirRecipe();
     testFortifiedMemoryRecipes();
     testCompilerArithmeticRecipes();
     testRandomRecipes();

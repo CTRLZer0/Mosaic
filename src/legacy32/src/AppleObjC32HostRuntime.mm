@@ -11,6 +11,18 @@
 #include <cstring>
 #include <string>
 
+@interface MosaicLegacy32AutoreleasePool : NSObject
+- (void)drain;
+@end
+
+@implementation MosaicLegacy32AutoreleasePool
+- (void)drain {
+    // The guest pool lifetime belongs to the isolated Legacy32 generation.
+    // Modern Foundation intentionally rejects retaining NSAutoreleasePool,
+    // while historical MRC binaries legitimately allocate and drain one.
+}
+@end
+
 namespace mosaic::legacy32 {
 namespace {
 
@@ -76,10 +88,14 @@ core::Status describeType(const char* type, ObjC32HostType& out) {
 class AppleObjC32HostRuntime final : public ObjC32HostRuntime {
 public:
     uintptr_t resolveClass(std::string_view className) override {
+        if (className == "NSAutoreleasePool")
+            return reinterpret_cast<uintptr_t>([MosaicLegacy32AutoreleasePool class]);
         return reinterpret_cast<uintptr_t>(detail::resolveAppleUIKit32CompatClass(className));
     }
 
     uintptr_t resolveMetaClass(std::string_view className) override {
+        if (className == "NSAutoreleasePool")
+            return reinterpret_cast<uintptr_t>(object_getClass([MosaicLegacy32AutoreleasePool class]));
         return reinterpret_cast<uintptr_t>(detail::resolveAppleUIKit32CompatMetaClass(className));
     }
 
@@ -166,6 +182,10 @@ public:
         const char* name = cls == Nil ? nullptr : class_getName(cls);
         if (name != nullptr && std::strcmp(name, "MosaicLegacy32UIFont") == 0) {
             out = "UIFont";
+            return core::Status::ok();
+        }
+        if (name != nullptr && std::strcmp(name, "MosaicLegacy32AutoreleasePool") == 0) {
+            out = "NSAutoreleasePool";
             return core::Status::ok();
         }
         if (name == nullptr || name[0] == '\0') {

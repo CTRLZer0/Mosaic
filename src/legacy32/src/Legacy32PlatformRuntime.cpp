@@ -1731,7 +1731,13 @@ core::Status Legacy32PlatformRuntime::invokeUIKit(std::string_view symbol, Arm32
     uiDelegateObject_ = delegateObject;
 
     constexpr std::string_view didFinish = "application:didFinishLaunchingWithOptions:";
-    const auto method = objcCatalog_.lookupGuest(uiDelegateClass_, didFinish, false);
+    constexpr std::string_view legacyDidFinish = "applicationDidFinishLaunching:";
+    auto method = objcCatalog_.lookupGuest(uiDelegateClass_, didFinish, false);
+    bool legacyLaunch = false;
+    if (!method.has_value()) {
+        method = objcCatalog_.lookupGuest(uiDelegateClass_, legacyDidFinish, false);
+        legacyLaunch = method.has_value();
+    }
     if (!method.has_value()) {
         uiLifecycleStage_ = kUILifecycleRunning;
         state.r[0] = 0;
@@ -1744,9 +1750,9 @@ core::Status Legacy32PlatformRuntime::invokeUIKit(std::string_view symbol, Arm32
     }
 
     // UIApplication/launchOptions are nil until the synthetic UIKit object model
-    // is requested by a real guest. The ABI remains exact: self/_cmd/application/
-    // launchOptions occupy r0-r3, and the delegate returns to Mosaic's lifecycle
-    // continuation rather than directly to the caller of UIApplicationMain.
+    // is requested by a real guest. The ABI remains exact for both the modern
+    // four-word launch callback and the pre-iOS-3 applicationDidFinishLaunching:
+    // callback still used by historical ARMv7 applications.
     state.r[0] = uiDelegateObject_;
     state.r[1] = method->guestSelectorAddress;
     state.r[2] = 0;
@@ -1754,6 +1760,7 @@ core::Status Legacy32PlatformRuntime::invokeUIKit(std::string_view symbol, Arm32
     state.lr = kUIKitLifecycleContinuation;
     uiLifecycleStage_ = kUILifecycleDidFinish;
     pendingGuestTransfer_ = AOT32GuestTransfer{method->guestIMP};
+    (void)legacyLaunch;
     return core::Status::ok();
 }
 

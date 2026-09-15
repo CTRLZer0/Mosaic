@@ -77,6 +77,13 @@ int main() {
     mainToA.targetNode = 1U;
     main.dependencies.push_back(mainToA);
 
+    Dyld32DependencyEdge mainToLibstdcxx;
+    mainToLibstdcxx.ordinalIndex = 1U;
+    mainToLibstdcxx.installName = "/usr/lib/libstdc++.6.dylib";
+    mainToLibstdcxx.resolvedGuestPath = mainToLibstdcxx.installName;
+    mainToLibstdcxx.platform = true;
+    main.dependencies.push_back(mainToLibstdcxx);
+
     auto& a = graph.nodes[1];
     a.guestPath = "/Applications/Legacy.app/Frameworks/A.framework/A";
     a.image.type = mosaic::loader::ImageType::DynamicLibrary;
@@ -149,6 +156,24 @@ int main() {
     assert(Dyld32GraphSymbolResolver::resolve(
         graph, layouts, 0U, request("_coalesced", -3), address));
     assert(address == 0x38060U);
+
+    // Old ARMv7 libstdc++ RTTI is commonly emitted through weak-bind with no
+    // dylib ordinal. A unique C++ runtime platform dependency is authoritative.
+    bool sawCxxPlatform = false;
+    const Dyld32ExternalSymbolResolver platformResolver =
+        [&](std::string_view installName, const Dyld32BindRequest& bind, uint32_t& out) {
+            sawCxxPlatform = installName == "/usr/lib/libstdc++.6.dylib" &&
+                             bind.symbolName == "__ZTISt9exception";
+            out = 0xf0000040U;
+            return mosaic::core::Status::ok();
+        };
+    assert(Dyld32GraphSymbolResolver::resolve(
+        graph, layouts, 0U, request("__ZTISt9exception", -3), address, platformResolver));
+    assert(sawCxxPlatform && address == 0xf0000040U);
+
+    // Application-defined C++ manglings must not be stolen by libstdc++.
+    assert(!Dyld32GraphSymbolResolver::resolve(
+        graph, layouts, 0U, request("__Z10fatalerrorPKcz", -3), address, platformResolver));
 
     // Absolute exports are not slid.
     assert(Dyld32GraphSymbolResolver::resolve(

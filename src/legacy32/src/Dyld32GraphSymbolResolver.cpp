@@ -234,6 +234,52 @@ core::Status resolveFromSingleNode(const Dyld32DependencyGraph& graph,
                        recursionStack, externalResolver, runtimeAddress);
 }
 
+bool isStandardCxxRuntimeSymbol(std::string_view symbolName) {
+    while (!symbolName.empty() && symbolName.front() == '_')
+        symbolName.remove_prefix(1);
+    return symbolName.starts_with("ZNSt") || symbolName.starts_with("ZNKSt") ||
+           symbolName.starts_with("ZNSs") || symbolName.starts_with("ZNKSs") ||
+           symbolName.starts_with("ZSt") || symbolName.starts_with("ZTISt") ||
+           symbolName.starts_with("ZTVSt") ||
+           symbolName.starts_with("ZTIN10__cxxabiv1") ||
+           symbolName.starts_with("ZTVN10__cxxabiv1") ||
+           symbolName.starts_with("cxa_") || symbolName.starts_with("gxx_") ||
+           symbolName == "dynamic_cast";
+}
+
+core::Status resolveUniqueCxxPlatformProvider(
+    const Dyld32DependencyGraph& graph, std::string_view symbolName,
+    const Dyld32ExternalSymbolResolver& externalResolver, uint32_t& runtimeAddress) {
+    if (!externalResolver || !isStandardCxxRuntimeSymbol(symbolName))
+        return notFound(symbolName);
+
+    const Dyld32DependencyEdge* selected = nullptr;
+    std::string_view selectedPath;
+    for (const auto& node : graph.nodes) {
+        for (const auto& edge : node.dependencies) {
+            if (!edge.platform)
+                continue;
+            const std::string_view path = edge.resolvedGuestPath.empty()
+                ? std::string_view(edge.installName)
+                : std::string_view(edge.resolvedGuestPath);
+            if (path.find("/libstdc++") == std::string_view::npos &&
+                path.find("/libc++") == std::string_view::npos)
+                continue;
+            if (selected != nullptr && path != selectedPath)
+                return notFound(symbolName);
+            selected = &edge;
+            selectedPath = path;
+        }
+    }
+    if (selected == nullptr)
+        return notFound(symbolName);
+
+    Dyld32BindRequest request;
+    request.symbolName = symbolName;
+    request.libraryOrdinal = kWeakLookupOrdinal;
+    return resolvePlatformEdge(*selected, request, externalResolver, runtimeAddress);
+}
+
 core::Status resolveLoadOrder(const Dyld32DependencyGraph& graph,
                               std::span<const Dyld32ImageRuntimeLayout> layouts,
                               std::string_view symbolName,
@@ -261,10 +307,13 @@ core::Status resolveLoadOrder(const Dyld32DependencyGraph& graph,
             if (status.code != core::StatusCode::NotFound) return status;
         }
     }
-    // Flat/weak lookup has no authoritative install-name ordinal. Do not guess
-    // a platform framework: callers must provide an explicit positive ordinal
-    // for virtual platform imports or the bind remains fail-closed.
-    return notFound(symbolName);
+    // Most flat/weak platform imports remain fail-closed because there is no
+    // authoritative install-name ordinal. The C++ ABI is a useful exception:
+    // an image graph can name exactly one libstdc++/libc++ provider, and the
+    // Itanium/std symbol namespace identifies that runtime without guessing a
+    // Cocoa framework. This matches old dyld weak coalescing used by ARMv7 apps.
+    return resolveUniqueCxxPlatformProvider(
+        graph, symbolName, externalResolver, runtimeAddress);
 }
 
 }  // namespace
