@@ -32,6 +32,15 @@ if(APPLE)
     add_test(NAME guest_dependency_anchor_contracts COMMAND mosaic_guest_dependency_anchor_test)
     set_tests_properties(guest_dependency_anchor_contracts PROPERTIES LABELS "loader;compatibility;unit;host")
 
+    add_executable(mosaic_mobile_macho_security_test mobile_macho_security_test.mm
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/src/packaging/macho/MosaicMachO.mm")
+    target_include_directories(mosaic_mobile_macho_security_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/include/packaging/macho")
+    target_compile_options(mosaic_mobile_macho_security_test PRIVATE -fobjc-arc -UNDEBUG)
+    target_link_libraries(mosaic_mobile_macho_security_test PRIVATE mosaic::compatibility "-framework Foundation")
+    add_test(NAME mobile_macho_security_contracts COMMAND mosaic_mobile_macho_security_test)
+    set_tests_properties(mobile_macho_security_contracts PROPERTIES LABELS "security;loader;mobile;unit;host")
+
     add_executable(mosaic_mobile_control_plane_test mobile_control_plane_test.mm)
     target_include_directories(mosaic_mobile_control_plane_test PRIVATE
         "${PROJECT_SOURCE_DIR}/apps/mobile-host/include/runtime/runner")

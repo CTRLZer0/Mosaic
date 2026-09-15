@@ -208,6 +208,40 @@ static BOOL IsMachO64Magic(uint32_t magic) {
     return magic == MH_MAGIC_64 || magic == MH_CIGAM_64;
 }
 
+static uint32_t MinimumLoadCommandSize(uint32_t command) {
+    switch (command) {
+        case LC_SEGMENT_64: return (uint32_t)sizeof(struct segment_command_64);
+        case LC_SYMTAB: return (uint32_t)sizeof(struct symtab_command);
+        case LC_LOAD_DYLIB:
+        case LC_ID_DYLIB:
+        case LC_LOAD_WEAK_DYLIB:
+        case LC_REEXPORT_DYLIB:
+        case LC_LAZY_LOAD_DYLIB:
+        case LC_LOAD_UPWARD_DYLIB:
+            return (uint32_t)sizeof(struct dylib_command);
+        case LC_LOAD_DYLINKER:
+        case LC_ID_DYLINKER:
+            return (uint32_t)sizeof(struct dylinker_command);
+        case LC_RPATH: return (uint32_t)sizeof(struct rpath_command);
+        case LC_CODE_SIGNATURE:
+        case LC_DYLD_CHAINED_FIXUPS:
+#ifdef LC_DYLD_EXPORTS_TRIE
+        case LC_DYLD_EXPORTS_TRIE:
+#endif
+        case LC_FUNCTION_STARTS:
+        case LC_DATA_IN_CODE:
+            return (uint32_t)sizeof(struct linkedit_data_command);
+        case LC_MAIN: return (uint32_t)sizeof(struct entry_point_command);
+        case kLCBuildVersion: return (uint32_t)sizeof(struct build_version_command);
+        case LC_VERSION_MIN_MACOSX:
+        case LC_VERSION_MIN_IPHONEOS:
+        case LC_VERSION_MIN_TVOS:
+        case LC_VERSION_MIN_WATCHOS:
+            return (uint32_t)sizeof(struct version_min_command);
+        default: return (uint32_t)sizeof(struct load_command);
+    }
+}
+
 static uint32_t LoadCommandSlack(const struct mach_header_64* header, size_t imageLength) {
     if (header == nullptr || imageLength < sizeof(*header) ||
         header->sizeofcmds > imageLength - sizeof(*header)) return 0;
@@ -576,26 +610,40 @@ MOSAICMachOInfo* MOSAICParseMachO(NSData* data, NSError** error) {
 
     const uint8_t* cursor = bytes + sizeof(struct mach_header_64);
     const uint8_t* commandsEnd = cursor + header->sizeofcmds;
-    for (uint32_t i = 0; i < header->ncmds && cursor + sizeof(struct load_command) <= commandsEnd; ++i) {
+    if (header->ncmds > header->sizeofcmds / sizeof(struct load_command)) {
+        if (error != nullptr) *error = MachOError(@"Numero di load command incoerente con sizeofcmds.");
+        return nil;
+    }
+    for (uint32_t i = 0; i < header->ncmds; ++i) {
+        const size_t remaining = (size_t)(commandsEnd - cursor);
+        if (remaining < sizeof(struct load_command)) {
+            if (error != nullptr) *error = MachOError(@"Tabella load command troncata.");
+            return nil;
+        }
         const struct load_command* command = (const struct load_command*)cursor;
-        if (command->cmdsize < sizeof(struct load_command) ||
-            cursor + command->cmdsize > commandsEnd) {
-            break;
+        const uint32_t minimumSize = MinimumLoadCommandSize(command->cmd);
+        if (command->cmdsize < minimumSize || command->cmdsize > remaining) {
+            if (error != nullptr) *error = MachOError(@"Load command con dimensione non valida.");
+            return nil;
         }
         const uint32_t commandOffset = (uint32_t)(cursor - bytes);
         switch (command->cmd) {
             case LC_SEGMENT_64: {
                 const struct segment_command_64* segment =
                     (const struct segment_command_64*)cursor;
+                const uint32_t availableSections =
+                    (command->cmdsize - (uint32_t)sizeof(struct segment_command_64)) /
+                    (uint32_t)sizeof(struct section_64);
+                if (segment->nsects > availableSections) {
+                    if (error != nullptr) *error = MachOError(@"LC_SEGMENT_64 con tabella sezioni troncata.");
+                    return nil;
+                }
                 if (strncmp(segment->segname, "__TEXT", 16) == 0) {
                     info.textVMSize = segment->vmsize;
                     info.textVMAddress = segment->vmaddr;
                     const struct section_64* section =
                         (const struct section_64*)(cursor + sizeof(struct segment_command_64));
-                    const uint32_t sectionCount =
-                        (command->cmdsize - sizeof(struct segment_command_64)) /
-                        sizeof(struct section_64);
-                    for (uint32_t j = 0; j < sectionCount; ++j) {
+                    for (uint32_t j = 0; j < segment->nsects; ++j) {
                         if (strncmp(section[j].sectname, "__text", 16) == 0) {
                             if (section[j].offset > sizeof(struct mach_header_64) + header->sizeofcmds) {
                                 info.loadCommandFreeSpace =
@@ -624,6 +672,10 @@ MOSAICMachOInfo* MOSAICParseMachO(NSData* data, NSError** error) {
             case LC_CODE_SIGNATURE: {
                 const struct linkedit_data_command* cs =
                     (const struct linkedit_data_command*)cursor;
+                if ((uint64_t)cs->dataoff + cs->datasize > data.length) {
+                    if (error != nullptr) *error = MachOError(@"LC_CODE_SIGNATURE fuori dai limiti del file.");
+                    return nil;
+                }
                 info.hasCodeSignature = YES;
                 info.codeSignatureCommandOffset = commandOffset;
                 info.codeSignatureDataOffset = cs->dataoff;
@@ -639,6 +691,12 @@ MOSAICMachOInfo* MOSAICParseMachO(NSData* data, NSError** error) {
             case kLCBuildVersion: {
                 const struct build_version_command* build =
                     (const struct build_version_command*)cursor;
+                const uint64_t required = (uint64_t)sizeof(struct build_version_command) +
+                    (uint64_t)build->ntools * sizeof(struct build_tool_version);
+                if (required > command->cmdsize) {
+                    if (error != nullptr) *error = MachOError(@"LC_BUILD_VERSION con tool list troncata.");
+                    return nil;
+                }
                 info.platform = build->platform;
                 info.buildVersionCommandOffset = commandOffset;
                 break;
@@ -653,6 +711,10 @@ MOSAICMachOInfo* MOSAICParseMachO(NSData* data, NSError** error) {
                 break;
         }
         cursor += command->cmdsize;
+    }
+    if (cursor != commandsEnd) {
+        if (error != nullptr) *error = MachOError(@"sizeofcmds non coincide con la tabella load command.");
+        return nil;
     }
 
     // If a code signature already exists the blob lives at dataoff and the
