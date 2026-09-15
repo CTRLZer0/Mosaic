@@ -40,7 +40,19 @@ using mosaic::process::CommandResult;
 using mosaic::process::ExecutableLauncher;
 
 static constexpr NSTimeInterval kCLICompletionTimeout = 10.0 * 60.0;
+static constexpr NSUInteger kCLIOutputMaximumBytes = 64ull * 1024ull * 1024ull;
 static NSString* const kCLIBundleVersion = @"2";
+
+class ScopedFD final {
+public:
+    explicit ScopedFD(int fd = -1) noexcept : fd_(fd) {}
+    ~ScopedFD() { if (fd_ >= 0) close(fd_); }
+    ScopedFD(const ScopedFD&) = delete;
+    ScopedFD& operator=(const ScopedFD&) = delete;
+    int get() const noexcept { return fd_; }
+private:
+    int fd_ = -1;
+};
 
 CommandResult Failure(int code, NSString* message) {
     CommandResult result;
@@ -448,10 +460,17 @@ public:
                 [NSString stringWithFormat:@"tmp/.mosaic-cli/%@", NSUUID.UUID.UUIDString]];
             if (![fm createDirectoryAtPath:invocationRoot withIntermediateDirectories:YES attributes:nil error:&error])
                 return Failure(74, error.localizedDescription ?: @"cannot create CLI invocation directory");
+            int invocationFlags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+            invocationFlags |= O_NOFOLLOW;
+#endif
+            ScopedFD invocationFD(open(invocationRoot.fileSystemRepresentation, invocationFlags));
+            if (invocationFD.get() < 0) {
+                [fm removeItemAtPath:invocationRoot error:nil];
+                return Failure(74, @"cannot anchor CLI invocation directory");
+            }
 
             NSString* stdinPath = [invocationRoot stringByAppendingPathComponent:@"stdin"];
-            NSString* stdoutPath = [invocationRoot stringByAppendingPathComponent:@"stdout"];
-            NSString* stderrPath = [invocationRoot stringByAppendingPathComponent:@"stderr"];
             NSString* contextPath = [invocationRoot stringByAppendingPathComponent:@"context.plist"];
             if (!standardInput.empty()) {
                 NSData* input = [NSData dataWithBytes:standardInput.data() length:standardInput.size()];
@@ -545,9 +564,9 @@ public:
                 // deleting the invocation directory; otherwise fatal signals
                 // collapse into a generic runner error and hide the guest fault.
                 NSData* partialOutput = interactiveTerminal ? nil
-                    : [NSData dataWithContentsOfFile:stdoutPath];
+                    : MOSAICReadControlDataAt(invocationFD.get(), @"stdout", kCLIOutputMaximumBytes);
                 NSData* partialDiagnostic = interactiveTerminal ? nil
-                    : [NSData dataWithContentsOfFile:stderrPath];
+                    : MOSAICReadControlDataAt(invocationFD.get(), @"stderr", kCLIOutputMaximumBytes);
                 NSArray<NSString*>* diagnostics = nil;
                 @synchronized (diagnosticsLock) { diagnostics = [runnerDiagnostics copy]; }
                 NSString* message = launch.message ?: launch.title;
@@ -606,8 +625,10 @@ public:
 
             CommandResult result;
             result.exitCode = (int)finalResult.exitCode;
-            NSData* output = interactiveTerminal ? nil : [NSData dataWithContentsOfFile:stdoutPath];
-            NSData* diagnostic = interactiveTerminal ? nil : [NSData dataWithContentsOfFile:stderrPath];
+            NSData* output = interactiveTerminal ? nil
+                : MOSAICReadControlDataAt(invocationFD.get(), @"stdout", kCLIOutputMaximumBytes);
+            NSData* diagnostic = interactiveTerminal ? nil
+                : MOSAICReadControlDataAt(invocationFD.get(), @"stderr", kCLIOutputMaximumBytes);
             if (output.length != 0)
                 result.stdoutText.assign((const char*)output.bytes, output.length);
             if (diagnostic.length != 0)

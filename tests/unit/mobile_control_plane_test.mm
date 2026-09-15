@@ -112,6 +112,25 @@ int main() {
                     MOSAICReadControlPlist(redirectedURL, @"victim.plist", 4096) == nil,
                 "control I/O refuses redirected service directory");
 
+        const fs::path anchorParent = root / "anchor-parent";
+        const fs::path movedParent = root / "anchor-parent-moved";
+        fs::create_directories(anchorParent / "invocation", ec);
+        fs::create_directories(outside / "invocation", ec);
+        { std::ofstream stream(anchorParent / "invocation" / "stdout"); stream << "guest-output"; }
+        { std::ofstream stream(outside / "invocation" / "stdout"); stream << "host-secret"; }
+        const int anchoredFD = open((anchorParent / "invocation").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        require(anchoredFD >= 0, "anchor invocation directory before guest execution");
+        fs::rename(anchorParent, movedParent, ec);
+        require(!ec, "move invocation ancestor after anchoring");
+        fs::create_directory_symlink(outside, anchorParent, ec);
+        require(!ec, "replace invocation ancestor with hostile symlink");
+        NSData* anchoredOutput = MOSAICReadControlDataAt(anchoredFD, @"stdout", 4096);
+        close(anchoredFD);
+        NSString* anchoredText = anchoredOutput == nil ? nil :
+            [[NSString alloc] initWithData:anchoredOutput encoding:NSUTF8StringEncoding];
+        require([anchoredText isEqualToString:@"guest-output"],
+                "descriptor-anchored output read survives hostile ancestor replacement");
+
         fs::remove_all(root, ec);
         fs::remove_all(outside, ec);
         fs::remove(redirected, ec);

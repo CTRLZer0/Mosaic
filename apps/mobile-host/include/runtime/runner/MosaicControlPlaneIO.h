@@ -49,17 +49,14 @@ static inline int MOSAICOpenControlDirectory(NSURL* _Nullable directory) {
     return fd;
 }
 
-static inline NSData* _Nullable MOSAICReadControlData(
-    NSURL* _Nullable directory, NSString* _Nullable fileName, NSUInteger maximumBytes) {
-    if (!MOSAICControlFileNameIsSafe(fileName) || maximumBytes == 0) return nil;
-    const int directoryFD = MOSAICOpenControlDirectory(directory);
-    if (directoryFD < 0) return nil;
+static inline NSData* _Nullable MOSAICReadControlDataAt(
+    int directoryFD, NSString* _Nullable fileName, NSUInteger maximumBytes) {
+    if (directoryFD < 0 || !MOSAICControlFileNameIsSafe(fileName) || maximumBytes == 0) return nil;
     int flags = O_RDONLY | O_CLOEXEC;
 #ifdef O_NOFOLLOW
     flags |= O_NOFOLLOW;
 #endif
     const int fd = openat(directoryFD, fileName.fileSystemRepresentation, flags);
-    close(directoryFD);
     if (fd < 0) return nil;
     struct stat attributes = {};
     if (fstat(fd, &attributes) != 0 || !S_ISREG(attributes.st_mode) ||
@@ -78,6 +75,15 @@ static inline NSData* _Nullable MOSAICReadControlData(
         offset += (NSUInteger)count;
     }
     close(fd);
+    return data;
+}
+
+static inline NSData* _Nullable MOSAICReadControlData(
+    NSURL* _Nullable directory, NSString* _Nullable fileName, NSUInteger maximumBytes) {
+    const int directoryFD = MOSAICOpenControlDirectory(directory);
+    if (directoryFD < 0) return nil;
+    NSData* data = MOSAICReadControlDataAt(directoryFD, fileName, maximumBytes);
+    close(directoryFD);
     return data;
 }
 
