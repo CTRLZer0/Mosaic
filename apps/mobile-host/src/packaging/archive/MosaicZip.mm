@@ -11,6 +11,7 @@
 
 #import <zlib.h>
 #import "MosaicLocalization.h"
+#import "MosaicSecureExtraction.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -18,6 +19,28 @@ static const uint32_t MosaicZipEOCDSignature = 0x06054b50;
 static const uint32_t MosaicZipCentralDirSignature = 0x02014b50;
 static const uint16_t MosaicZipMethodStored = 0;
 static const uint16_t MosaicZipMethodDeflate = 8;
+
+static const NSUInteger MosaicZipMaximumEntryBytes = 512ull * 1024ull * 1024ull;
+
+static BOOL MosaicZipReadU16(const uint8_t* bytes, NSUInteger length, NSUInteger offset,
+                             uint16_t* value) {
+    if (bytes == nullptr || value == nullptr || offset > length || length - offset < sizeof(uint16_t))
+        return NO;
+    uint16_t raw = 0;
+    memcpy(&raw, bytes + offset, sizeof(raw));
+    *value = CFSwapInt16LittleToHost(raw);
+    return YES;
+}
+
+static BOOL MosaicZipReadU32(const uint8_t* bytes, NSUInteger length, NSUInteger offset,
+                             uint32_t* value) {
+    if (bytes == nullptr || value == nullptr || offset > length || length - offset < sizeof(uint32_t))
+        return NO;
+    uint32_t raw = 0;
+    memcpy(&raw, bytes + offset, sizeof(raw));
+    *value = CFSwapInt32LittleToHost(raw);
+    return YES;
+}
 
 @interface MosaicZip ()
 + (nullable NSData*)readArchive:(NSURL*)archiveURL error:(NSError**)error;
@@ -29,154 +52,132 @@ static const uint16_t MosaicZipMethodDeflate = 8;
                                        toDirectory:(NSURL*)destinationDirectory
                                              error:(NSError**)error {
     NSData* data = [self readArchive:archiveURL error:error];
-    if (!data) {
+    if (data == nil) return nil;
+
+    NSFileManager* fileManager = NSFileManager.defaultManager;
+    if (![fileManager createDirectoryAtURL:destinationDirectory
+               withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+    int rootFD = MOSAICOpenExtractionRoot(destinationDirectory);
+    if (rootFD < 0) {
+        if (error != nullptr) *error = [NSError errorWithDomain:@"dev.mosaic.zip" code:3 userInfo:@{
+            NSLocalizedDescriptionKey : @"ZIP destination contains an unsafe directory component."
+        }];
+        return nil;
+    }
+    close(rootFD);
+
+    const uint8_t* bytes = (const uint8_t*)data.bytes;
+    const NSUInteger length = data.length;
+    if (length < 22) {
+        if (error != nullptr) *error = [NSError errorWithDomain:@"dev.mosaic.zip" code:1 userInfo:@{
+            NSLocalizedDescriptionKey : MOSAICL(@"archive.zip.invalid_zip_archive_eocd_not_found")
+        }];
         return nil;
     }
 
-    NSFileManager* fileManager = NSFileManager.defaultManager;
-    [fileManager createDirectoryAtURL:destinationDirectory
-          withIntermediateDirectories:YES
-                           attributes:nil
-                                error:nil];
-
-    const uint8_t* bytes = (const uint8_t*)data.bytes;
-    NSUInteger length = data.length;
-
-    // Locate the End of Central Directory: search backwards over the last
-    // 64KB + 22 bytes for the EOCD signature.
     NSInteger eocdOffset = -1;
-    NSUInteger searchStart = length >= 22 + 65535 ? length - 22 - 65535 : 0;
+    const NSUInteger searchStart = length >= 22 + 65535 ? length - 22 - 65535 : 0;
     for (NSInteger i = (NSInteger)length - 22; i >= (NSInteger)searchStart; --i) {
-        uint32_t signature = CFSwapInt32LittleToHost(*(uint32_t*)(bytes + i));
-        if (signature != MosaicZipEOCDSignature) {
-            continue;
-        }
-        uint16_t commentLength = CFSwapInt16LittleToHost(*(uint16_t*)(bytes + i + 20));
-        if ((NSUInteger)i + 22 + commentLength == length) {
+        uint32_t signature = 0;
+        uint16_t commentLength = 0;
+        if (!MosaicZipReadU32(bytes, length, (NSUInteger)i, &signature) ||
+            signature != MosaicZipEOCDSignature ||
+            !MosaicZipReadU16(bytes, length, (NSUInteger)i + 20, &commentLength)) continue;
+        if ((NSUInteger)i <= length - 22 && commentLength == length - ((NSUInteger)i + 22)) {
             eocdOffset = i;
             break;
         }
     }
     if (eocdOffset < 0) {
-        if (error != nullptr) {
-            *error = [NSError errorWithDomain:@"dev.mosaic.zip" code:1 userInfo:@{
-                NSLocalizedDescriptionKey : MOSAICL(@"archive.zip.invalid_zip_archive_eocd_not_found")
-            }];
-        }
+        if (error != nullptr) *error = [NSError errorWithDomain:@"dev.mosaic.zip" code:1 userInfo:@{
+            NSLocalizedDescriptionKey : MOSAICL(@"archive.zip.invalid_zip_archive_eocd_not_found")
+        }];
         return nil;
     }
 
-    uint16_t entryCount = CFSwapInt16LittleToHost(*(uint16_t*)(bytes + eocdOffset + 10));
-    uint32_t centralDirOffset =
-        CFSwapInt32LittleToHost(*(uint32_t*)(bytes + eocdOffset + 16));
+    uint16_t diskNumber = 0, directoryDisk = 0, entriesOnDisk = 0, entryCount = 0;
+    uint32_t centralDirSize = 0, centralDirOffset = 0;
+    const NSUInteger eocd = (NSUInteger)eocdOffset;
+    if (!MosaicZipReadU16(bytes, length, eocd + 4, &diskNumber) ||
+        !MosaicZipReadU16(bytes, length, eocd + 6, &directoryDisk) ||
+        !MosaicZipReadU16(bytes, length, eocd + 8, &entriesOnDisk) ||
+        !MosaicZipReadU16(bytes, length, eocd + 10, &entryCount) ||
+        !MosaicZipReadU32(bytes, length, eocd + 12, &centralDirSize) ||
+        !MosaicZipReadU32(bytes, length, eocd + 16, &centralDirOffset) ||
+        diskNumber != 0 || directoryDisk != 0 || entriesOnDisk != entryCount ||
+        centralDirOffset > length || centralDirSize > length - centralDirOffset) {
+        if (error != nullptr) *error = [NSError errorWithDomain:@"dev.mosaic.zip" code:2 userInfo:@{
+            NSLocalizedDescriptionKey : MOSAICL(@"archive.zip.corrupted_zip_archive_invalid_directory_entry")
+        }];
+        return nil;
+    }
 
     NSMutableArray<NSString*>* extractedPaths = [NSMutableArray array];
     NSUInteger cursor = centralDirOffset;
-
     for (uint16_t i = 0; i < entryCount; ++i) {
-        if (cursor + 46 > length) {
-            break;
-        }
-        uint32_t signature = CFSwapInt32LittleToHost(*(uint32_t*)(bytes + cursor));
-        if (signature != MosaicZipCentralDirSignature) {
-            if (error != nullptr) {
-                *error = [NSError errorWithDomain:@"dev.mosaic.zip" code:2 userInfo:@{
-                    NSLocalizedDescriptionKey : MOSAICL(@"archive.zip.corrupted_zip_archive_invalid_directory_entry")
-                }];
-            }
-            return nil;
-        }
+        if (cursor > length || length - cursor < 46) return nil;
+        uint32_t signature = 0, compressedSize = 0, uncompressedSize = 0, localHeaderOffset = 0;
+        uint16_t method = 0, flags = 0, nameLength = 0, extraLength = 0, commentLength = 0;
+        if (!MosaicZipReadU32(bytes, length, cursor, &signature) ||
+            !MosaicZipReadU16(bytes, length, cursor + 8, &flags) ||
+            !MosaicZipReadU16(bytes, length, cursor + 10, &method) ||
+            !MosaicZipReadU32(bytes, length, cursor + 20, &compressedSize) ||
+            !MosaicZipReadU32(bytes, length, cursor + 24, &uncompressedSize) ||
+            !MosaicZipReadU16(bytes, length, cursor + 28, &nameLength) ||
+            !MosaicZipReadU16(bytes, length, cursor + 30, &extraLength) ||
+            !MosaicZipReadU16(bytes, length, cursor + 32, &commentLength) ||
+            !MosaicZipReadU32(bytes, length, cursor + 42, &localHeaderOffset) ||
+            signature != MosaicZipCentralDirSignature) return nil;
 
-        uint16_t method = CFSwapInt16LittleToHost(*(uint16_t*)(bytes + cursor + 10));
-        uint16_t flags = CFSwapInt16LittleToHost(*(uint16_t*)(bytes + cursor + 8));
-        uint32_t compressedSize = CFSwapInt32LittleToHost(*(uint32_t*)(bytes + cursor + 20));
-        uint32_t uncompressedSize = CFSwapInt32LittleToHost(*(uint32_t*)(bytes + cursor + 24));
-        uint16_t nameLength = CFSwapInt16LittleToHost(*(uint16_t*)(bytes + cursor + 28));
-        uint16_t extraLength = CFSwapInt16LittleToHost(*(uint16_t*)(bytes + cursor + 30));
-        uint16_t commentLength = CFSwapInt16LittleToHost(*(uint16_t*)(bytes + cursor + 32));
-        uint32_t localHeaderOffset = CFSwapInt32LittleToHost(*(uint32_t*)(bytes + cursor + 42));
+        const uint64_t recordSize64 = 46ull + nameLength + extraLength + commentLength;
+        if (recordSize64 > length - cursor) return nil;
+        NSString* entryName = [[NSString alloc] initWithBytes:bytes + cursor + 46
+            length:nameLength encoding:NSUTF8StringEncoding];
+        if (entryName == nil) entryName = [[NSString alloc] initWithBytes:bytes + cursor + 46
+            length:nameLength encoding:NSISOLatin1StringEncoding];
+        cursor += (NSUInteger)recordSize64;
+        if (entryName.length == 0 || (flags & 1u) != 0) continue;
 
-        NSString* entryName = [[NSString alloc]
-            initWithBytes:bytes + cursor + 46
-                   length:nameLength
-                 encoding:NSUTF8StringEncoding];
-        if (entryName == nil) {
-            entryName = [[NSString alloc]
-                initWithBytes:bytes + cursor + 46
-                       length:nameLength
-                     encoding:NSISOLatin1StringEncoding];
-        }
-
-        cursor += 46 + nameLength + extraLength + commentLength;
-
-        if (entryName.length == 0) {
-            continue;
-        }
-        // Path traversal protection.
-        NSArray<NSString*>* components =
-            [entryName componentsSeparatedByString:@"/"];
-        BOOL unsafe = NO;
+        NSArray<NSString*>* components = [entryName componentsSeparatedByString:@"/"];
+        BOOL unsafe = [entryName hasPrefix:@"/"];
         for (NSString* component in components) {
-            if ([component isEqualToString:@".."] || [component isEqualToString:@"~"]) {
-                unsafe = YES;
-                break;
-            }
+            if ([component isEqualToString:@".."] || [component isEqualToString:@"."] ||
+                [component isEqualToString:@"~"]) { unsafe = YES; break; }
         }
-        if (unsafe || [entryName hasPrefix:@"/"]) {
-            continue;
-        }
+        if (unsafe) continue;
 
-        BOOL isDirectory = [entryName hasSuffix:@"/"];
+        const BOOL isDirectory = [entryName hasSuffix:@"/"];
         NSString* cleanedName = [entryName stringByTrimmingCharactersInSet:
             [NSCharacterSet characterSetWithCharactersInString:@"/"]];
-        NSURL* outputURL = [destinationDirectory URLByAppendingPathComponent:cleanedName];
-
-        if (isDirectory || cleanedName.length == 0) {
-            [fileManager createDirectoryAtURL:outputURL
-                  withIntermediateDirectories:YES
-                                   attributes:nil
-                                        error:nil];
+        if (cleanedName.length == 0) continue;
+        if (isDirectory) {
+            if (!MOSAICSecureEnsureExtractionDirectory(destinationDirectory, cleanedName)) return nil;
             continue;
         }
+        if (uncompressedSize > MosaicZipMaximumEntryBytes) return nil;
 
-        [fileManager createDirectoryAtURL:outputURL.URLByDeletingLastPathComponent
-              withIntermediateDirectories:YES
-                               attributes:nil
-                                    error:nil];
-
-        // Read the local header to find where the payload starts.
-        if (localHeaderOffset + 30 > length) {
-            continue;
-        }
-        uint16_t localNameLength =
-            CFSwapInt16LittleToHost(*(uint16_t*)(bytes + localHeaderOffset + 26));
-        uint16_t localExtraLength =
-            CFSwapInt16LittleToHost(*(uint16_t*)(bytes + localHeaderOffset + 28));
-        NSUInteger payloadOffset = localHeaderOffset + 30 + localNameLength + localExtraLength;
-        if (payloadOffset + compressedSize > length) {
-            continue;
-        }
-
-        NSData* payload = [NSData dataWithBytes:bytes + payloadOffset
-                                         length:compressedSize];
+        uint32_t localSignature = 0;
+        uint16_t localNameLength = 0, localExtraLength = 0;
+        if (!MosaicZipReadU32(bytes, length, localHeaderOffset, &localSignature) ||
+            localSignature != 0x04034b50u ||
+            !MosaicZipReadU16(bytes, length, (NSUInteger)localHeaderOffset + 26, &localNameLength) ||
+            !MosaicZipReadU16(bytes, length, (NSUInteger)localHeaderOffset + 28, &localExtraLength)) return nil;
+        const uint64_t payloadOffset64 = (uint64_t)localHeaderOffset + 30ull + localNameLength + localExtraLength;
+        if (payloadOffset64 > length || compressedSize > length - (NSUInteger)payloadOffset64) return nil;
+        NSData* payload = [NSData dataWithBytes:bytes + (NSUInteger)payloadOffset64 length:compressedSize];
         NSData* output = nil;
-
         if (method == MosaicZipMethodStored) {
+            if (compressedSize != uncompressedSize) return nil;
             output = payload;
         } else if (method == MosaicZipMethodDeflate) {
             output = [self inflate:payload expectedLength:uncompressedSize];
+        } else {
+            continue;
         }
-        (void)flags;  // Data descriptor flag handled implicitly: sizes come
-                      // from the central directory, which is authoritative.
-
-        if (output != nil) {
-            BOOL ok = [output writeToURL:outputURL options:0 error:error];
-            if (ok) {
-                [extractedPaths addObject:cleanedName];
-            }
-        }
+        if (output == nil || output.length != uncompressedSize ||
+            !MOSAICSecureWriteExtractionFile(destinationDirectory, cleanedName, output)) return nil;
+        [extractedPaths addObject:cleanedName];
     }
-
     return [extractedPaths copy];
 }
 
@@ -195,8 +196,9 @@ static const uint16_t MosaicZipMethodDeflate = 8;
         return nil;
     }
 
-    NSMutableData* output =
-        [NSMutableData dataWithCapacity:expectedLength > 0 ? expectedLength : compressed.length * 2];
+    if (expectedLength > MosaicZipMaximumEntryBytes) return nil;
+    NSMutableData* output = [NSMutableData dataWithCapacity:
+        MIN(expectedLength, (NSUInteger)(1024 * 1024))];
     const uint8_t* input = (const uint8_t*)compressed.bytes;
     NSUInteger inputOffset = 0;
     uint8_t buffer[65536];
@@ -218,6 +220,10 @@ static const uint16_t MosaicZipMethodDeflate = 8;
         }
         NSUInteger produced = sizeof(buffer) - stream.avail_out;
         if (produced > 0) {
+            if (output.length > expectedLength || produced > expectedLength - output.length) {
+                inflateEnd(&stream);
+                return nil;
+            }
             [output appendBytes:buffer length:produced];
         }
         if (result == Z_STREAM_END) {
@@ -229,6 +235,7 @@ static const uint16_t MosaicZipMethodDeflate = 8;
     }
 
     inflateEnd(&stream);
+    if (result != Z_STREAM_END || output.length != expectedLength) return nil;
     return [output copy];
 }
 

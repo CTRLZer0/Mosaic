@@ -12,6 +12,7 @@
  */
 
 #import "MosaicPayload.h"
+#import "MosaicSecureExtraction.h"
 
 #include <compression.h>
 
@@ -297,13 +298,19 @@ static BOOL MOSAICSkipPadding(NSFileHandle* input, uint64_t logicalOffset, NSErr
     NSFileManager* fm = NSFileManager.defaultManager;
     if (![fm createDirectoryAtURL:destinationDirectory withIntermediateDirectories:YES
                         attributes:nil error:error]) return NO;
+    int rootFD = MOSAICOpenExtractionRoot(destinationDirectory);
+    if (rootFD < 0) {
+        if (error) *error = MOSAICPayloadError(33, @"Destination CPIO non sicura.");
+        return NO;
+    }
+    close(rootFD);
     NSFileHandle* input = [NSFileHandle fileHandleForReadingFromURL:cpioURL error:error];
     if (input == nil) return NO;
 
     NSMutableArray<NSDictionary*>* symlinks = [NSMutableArray array];
     NSMutableArray<NSDictionary*>* directoryModes = [NSMutableArray array];
     NSMutableArray<NSDictionary*>* deferredHardlinks = [NSMutableArray array];
-    NSMutableDictionary<NSNumber*, NSURL*>* hardlinkSources = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber*, NSString*>* hardlinkSources = [NSMutableDictionary dictionary];
     uint64_t logicalOffset = 0;
     BOOL ok = YES;
 
@@ -324,18 +331,17 @@ static BOOL MOSAICSkipPadding(NSFileHandle* input, uint64_t logicalOffset, NSErr
             if (!parsed || fields[11] == 0 || fields[11] > 1024u * 1024u) {
                 ok = NO; if (error) *error = MOSAICPayloadError(23, @"Campi CPIO non validi."); break;
             }
-            uint32_t inode = fields[0];
-            uint32_t mode = fields[1];
-            uint32_t nlink = fields[4];
-            uint64_t fileSize = fields[6];
-            uint32_t nameSize = fields[11];
+            const uint32_t inode = fields[0];
+            const uint32_t mode = fields[1];
+            const uint32_t nlink = fields[4];
+            const uint64_t fileSize = fields[6];
+            const uint32_t nameSize = fields[11];
             NSData* nameData = MOSAICReadExact(input, nameSize);
             if (nameData == nil || ((const uint8_t*)nameData.bytes)[nameSize - 1] != 0) {
                 ok = NO; if (error) *error = MOSAICPayloadError(24, @"Nome CPIO troncato o non terminato."); break;
             }
             logicalOffset += nameSize;
-            NSString* rawName = [[NSString alloc] initWithBytes:nameData.bytes
-                                                         length:nameSize - 1
+            NSString* rawName = [[NSString alloc] initWithBytes:nameData.bytes length:nameSize - 1
                                                        encoding:NSUTF8StringEncoding];
             if (rawName == nil) { ok = NO; if (error) *error = MOSAICPayloadError(25, @"Nome CPIO non UTF-8."); break; }
             if (!MOSAICSkipPadding(input, logicalOffset, error)) { ok = NO; break; }
@@ -346,43 +352,41 @@ static BOOL MOSAICSkipPadding(NSFileHandle* input, uint64_t logicalOffset, NSErr
             if (safePath == nil) {
                 ok = NO; if (error) *error = MOSAICPayloadError(26, @"Il CPIO contiene un percorso non sicuro."); break;
             }
-            NSURL* outputURL = [destinationDirectory URLByAppendingPathComponent:safePath];
-            NSURL* parent = outputURL.URLByDeletingLastPathComponent;
-            if (![fm createDirectoryAtURL:parent withIntermediateDirectories:YES attributes:nil error:error]) {
-                ok = NO; break;
-            }
-
-            uint32_t type = mode & 0170000u;
+            const uint32_t type = mode & 0170000u;
             if (type == 0040000u) {
-                if (![fm createDirectoryAtURL:outputURL withIntermediateDirectories:YES attributes:nil error:error]) {
-                    ok = NO; break;
+                if (!MOSAICSecureEnsureExtractionDirectory(destinationDirectory, safePath)) {
+                    ok = NO; if (error) *error = MOSAICPayloadError(34, @"Directory CPIO non sicura."); break;
                 }
-                [directoryModes addObject:@{ @"url" : outputURL, @"mode" : @(mode & 07777u) }];
+                [directoryModes addObject:@{ @"path" : safePath, @"mode" : @(mode & 07777u) }];
                 if (fileSize > 0 && MOSAICReadExact(input, (NSUInteger)fileSize) == nil) { ok = NO; break; }
             } else if (type == 0100000u) {
-                BOOL hardlinkOnly = nlink > 1 && fileSize == 0;
+                const BOOL hardlinkOnly = nlink > 1 && fileSize == 0;
                 if (hardlinkOnly) {
-                    [deferredHardlinks addObject:@{ @"url" : outputURL, @"inode" : @(inode), @"mode" : @(mode & 07777u) }];
+                    [deferredHardlinks addObject:@{ @"path" : safePath, @"inode" : @(inode) }];
                 } else {
-                    [fm removeItemAtURL:outputURL error:nil];
-                    if (![fm createFileAtPath:outputURL.path contents:nil attributes:nil]) {
-                        ok = NO; if (error) *error = MOSAICPayloadError(27, @"Impossibile creare un file dal CPIO."); break;
-                    }
-                    NSFileHandle* output = [NSFileHandle fileHandleForWritingToURL:outputURL error:error];
-                    if (output == nil) { ok = NO; break; }
+                    int fd = MOSAICSecureCreateExtractionFile(destinationDirectory, safePath, 0600);
+                    if (fd < 0) { ok = NO; if (error) *error = MOSAICPayloadError(27, @"Impossibile creare un file CPIO in sicurezza."); break; }
                     uint64_t remaining = fileSize;
                     while (remaining > 0) {
-                        NSUInteger amount = (NSUInteger)MIN((uint64_t)kMOSAICPayloadChunk, remaining);
+                        const NSUInteger amount = (NSUInteger)MIN((uint64_t)kMOSAICPayloadChunk, remaining);
                         NSData* chunk = MOSAICReadExact(input, amount);
                         if (chunk == nil) { ok = NO; if (error) *error = MOSAICPayloadError(28, @"Dati file CPIO troncati."); break; }
-                        [output writeData:chunk];
+                        const uint8_t* bytes = (const uint8_t*)chunk.bytes;
+                        NSUInteger offset = 0;
+                        while (offset < chunk.length) {
+                            const ssize_t count = write(fd, bytes + offset, chunk.length - offset);
+                            if (count < 0 && errno == EINTR) continue;
+                            if (count <= 0) { ok = NO; break; }
+                            offset += (NSUInteger)count;
+                        }
+                        if (!ok) break;
                         remaining -= chunk.length;
                     }
-                    [output closeFile];
+                    if (ok && fsync(fd) != 0) ok = NO;
+                    if (close(fd) != 0) ok = NO;
                     if (!ok) break;
-                    [fm setAttributes:@{ NSFilePosixPermissions : @(mode & 07777u) }
-                         ofItemAtPath:outputURL.path error:nil];
-                    if (nlink > 1) hardlinkSources[@(inode)] = outputURL;
+                    if (!MOSAICSecureSetExtractionMode(destinationDirectory, safePath, (mode_t)(mode & 07777u), NO)) { ok = NO; break; }
+                    if (nlink > 1) hardlinkSources[@(inode)] = safePath;
                 }
             } else if (type == 0120000u) {
                 if (fileSize > kMOSAICMaxSymlinkTarget || fileSize > NSUIntegerMax) {
@@ -394,11 +398,11 @@ static BOOL MOSAICSkipPadding(NSFileHandle* input, uint64_t logicalOffset, NSErr
                 if (target == nil || !MOSAICSymlinkTargetStaysInside(safePath, target)) {
                     ok = NO; if (error) *error = MOSAICPayloadError(30, @"Symlink CPIO che esce dallo staging rifiutato."); break;
                 }
-                [symlinks addObject:@{ @"url" : outputURL, @"target" : target }];
+                [symlinks addObject:@{ @"path" : safePath, @"target" : target }];
             } else {
                 uint64_t remaining = fileSize;
                 while (remaining > 0) {
-                    NSUInteger amount = (NSUInteger)MIN((uint64_t)kMOSAICPayloadChunk, remaining);
+                    const NSUInteger amount = (NSUInteger)MIN((uint64_t)kMOSAICPayloadChunk, remaining);
                     if (MOSAICReadExact(input, amount) == nil) { ok = NO; break; }
                     remaining -= amount;
                 }
@@ -411,29 +415,27 @@ static BOOL MOSAICSkipPadding(NSFileHandle* input, uint64_t logicalOffset, NSErr
 
         if (ok) {
             for (NSDictionary* item in deferredHardlinks) {
-                NSURL* source = hardlinkSources[item[@"inode"]];
-                NSURL* destination = item[@"url"];
-                if (source == nil) {
-                    if (error) *error = MOSAICPayloadError(31, @"Hardlink CPIO senza sorgente materializzata.");
+                NSString* source = hardlinkSources[item[@"inode"]];
+                NSString* destination = item[@"path"];
+                if (source.length == 0 || !MOSAICSecureLinkExtractionFile(destinationDirectory, source, destination)) {
+                    if (error) *error = MOSAICPayloadError(31, @"Hardlink CPIO non sicuro o senza sorgente.");
                     ok = NO; break;
                 }
-                [fm removeItemAtURL:destination error:nil];
-                if (![fm linkItemAtURL:source toURL:destination error:error]) { ok = NO; break; }
             }
         }
         if (ok) {
             for (NSDictionary* item in symlinks) {
-                NSURL* destination = item[@"url"];
-                [fm removeItemAtURL:destination error:nil];
-                if (![fm createSymbolicLinkAtPath:destination.path
-                               withDestinationPath:item[@"target"] error:error]) { ok = NO; break; }
+                if (!MOSAICSecureCreateExtractionSymlink(destinationDirectory, item[@"path"], item[@"target"])) {
+                    ok = NO; break;
+                }
             }
         }
         if (ok) {
             for (NSDictionary* item in directoryModes.reverseObjectEnumerator) {
-                NSURL* directory = item[@"url"];
-                [fm setAttributes:@{ NSFilePosixPermissions : item[@"mode"] }
-                     ofItemAtPath:directory.path error:nil];
+                if (!MOSAICSecureSetExtractionMode(destinationDirectory, item[@"path"],
+                                                   (mode_t)[item[@"mode"] unsignedIntValue], YES)) {
+                    ok = NO; break;
+                }
             }
         }
     } @catch (NSException* exception) {

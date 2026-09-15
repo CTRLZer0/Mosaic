@@ -39,6 +39,30 @@ if(APPLE)
     target_link_libraries(mosaic_mobile_control_plane_test PRIVATE "-framework Foundation")
     add_test(NAME mobile_control_plane_security_contracts COMMAND mosaic_mobile_control_plane_test)
     set_tests_properties(mobile_control_plane_security_contracts PROPERTIES LABELS "security;mobile;unit;host")
+
+    add_executable(mosaic_mobile_zip_security_test mobile_zip_security_test.mm
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/src/packaging/archive/MosaicZip.mm")
+    target_include_directories(mosaic_mobile_zip_security_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/include/packaging/archive"
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/include/localization")
+    target_compile_options(mosaic_mobile_zip_security_test PRIVATE -fobjc-arc -UNDEBUG)
+    target_link_libraries(mosaic_mobile_zip_security_test PRIVATE "-framework Foundation" z)
+    add_test(NAME mobile_zip_security_contracts COMMAND mosaic_mobile_zip_security_test)
+    set_tests_properties(mobile_zip_security_contracts PROPERTIES LABELS "security;packaging;mobile;unit;host")
+
+    add_executable(mosaic_mobile_archive_extraction_security_test
+        mobile_archive_extraction_security_test.mm
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/src/packaging/archive/MosaicXar.mm"
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/src/packaging/archive/MosaicPayload.mm")
+    target_include_directories(mosaic_mobile_archive_extraction_security_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/include/packaging/archive")
+    target_compile_options(mosaic_mobile_archive_extraction_security_test PRIVATE -fobjc-arc -UNDEBUG)
+    target_link_libraries(mosaic_mobile_archive_extraction_security_test PRIVATE
+        "-framework Foundation" compression z)
+    add_test(NAME mobile_archive_extraction_security_contracts
+        COMMAND mosaic_mobile_archive_extraction_security_test)
+    set_tests_properties(mobile_archive_extraction_security_contracts PROPERTIES
+        LABELS "security;packaging;mobile;unit;host")
     find_package(LibArchive QUIET)
     if(LibArchive_FOUND)
         add_executable(mosaic_archive_provider_test archive_provider_test.cpp)

@@ -10,6 +10,7 @@
  */
 
 #import "MosaicXar.h"
+#import "MosaicSecureExtraction.h"
 
 #include <zlib.h>
 
@@ -161,17 +162,28 @@ static NSData* _Nullable MOSAICInflateTOC(NSData* compressed, uint64_t expected,
     return output;
 }
 
-static BOOL MOSAICCopyStored(NSFileHandle* input, NSFileHandle* output, uint64_t length, NSError** error) {
+static BOOL MOSAICWriteAllFD(int fd, const void* bytes, NSUInteger length) {
+    const uint8_t* cursor = (const uint8_t*)bytes;
+    NSUInteger offset = 0;
+    while (offset < length) {
+        const ssize_t count = write(fd, cursor + offset, length - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return NO;
+        offset += (NSUInteger)count;
+    }
+    return YES;
+}
+
+static BOOL MOSAICCopyStored(NSFileHandle* input, int outputFD, uint64_t length, NSError** error) {
     uint64_t remaining = length;
     @try {
         while (remaining > 0) {
             NSUInteger amount = (NSUInteger)MIN((uint64_t)kMOSAICCopyChunk, remaining);
             NSData* chunk = [input readDataOfLength:amount];
-            if (chunk.length != amount) {
-                if (error) *error = MOSAICXarError(10, @"Voce XAR troncata durante l'estrazione.");
+            if (chunk.length != amount || !MOSAICWriteAllFD(outputFD, chunk.bytes, chunk.length)) {
+                if (error) *error = MOSAICXarError(10, @"Voce XAR troncata o errore di scrittura durante l'estrazione.");
                 return NO;
             }
-            [output writeData:chunk];
             remaining -= chunk.length;
         }
     } @catch (NSException* exception) {
@@ -181,7 +193,7 @@ static BOOL MOSAICCopyStored(NSFileHandle* input, NSFileHandle* output, uint64_t
     return YES;
 }
 
-static BOOL MOSAICInflateEntry(NSFileHandle* input, NSFileHandle* output,
+static BOOL MOSAICInflateEntry(NSFileHandle* input, int outputFD,
                                uint64_t archivedLength, uint64_t expectedSize,
                                NSError** error) {
     z_stream stream{};
@@ -208,7 +220,7 @@ static BOOL MOSAICInflateEntry(NSFileHandle* input, NSFileHandle* output,
                 if (status != Z_OK && status != Z_STREAM_END) { ok = NO; break; }
                 NSUInteger produced = outBuffer.length - stream.avail_out;
                 if (produced > 0) {
-                    [output writeData:[NSData dataWithBytes:outBuffer.bytes length:produced]];
+                    if (!MOSAICWriteAllFD(outputFD, outBuffer.bytes, produced)) { ok = NO; break; }
                     totalOut += produced;
                 }
                 if (status == Z_STREAM_END) {
@@ -287,6 +299,12 @@ static BOOL MOSAICInflateEntry(NSFileHandle* input, NSFileHandle* output,
                                       withIntermediateDirectories:YES attributes:nil error:error]) {
             return nil;
         }
+        int extractionRoot = MOSAICOpenExtractionRoot(destinationDirectory);
+        if (extractionRoot < 0) {
+            if (error) *error = MOSAICXarError(16, @"Destination XAR non sicura.");
+            return nil;
+        }
+        close(extractionRoot);
         uint64_t heapOffset = (uint64_t)headerSize + tocCompressed;
         NSMutableArray<NSString*>* extracted = [NSMutableArray array];
         for (MOSAICXarEntry* entry in delegate.entries) {
@@ -302,36 +320,26 @@ static BOOL MOSAICInflateEntry(NSFileHandle* input, NSFileHandle* output,
                 if (error) *error = MOSAICXarError(15, @"Voce XAR fuori dai limiti del file.");
                 return nil;
             }
-            NSURL* outputURL = [destinationDirectory URLByAppendingPathComponent:safePath];
-            NSURL* parent = [outputURL URLByDeletingLastPathComponent];
-            if (![NSFileManager.defaultManager createDirectoryAtURL:parent
-                                          withIntermediateDirectories:YES attributes:nil error:error]) {
+            int outputFD = MOSAICSecureCreateExtractionFile(destinationDirectory, safePath, 0600);
+            if (outputFD < 0) {
+                if (error) *error = MOSAICXarError(16, @"Impossibile creare una voce XAR in sicurezza.");
                 return nil;
             }
-            [NSFileManager.defaultManager removeItemAtURL:outputURL error:nil];
-            if (![NSFileManager.defaultManager createFileAtPath:outputURL.path contents:nil attributes:nil]) {
-                if (error) *error = MOSAICXarError(16, @"Impossibile creare una voce estratta dal XAR.");
-                return nil;
-            }
-            NSFileHandle* output = [NSFileHandle fileHandleForWritingToURL:outputURL error:error];
-            if (output == nil) return nil;
             [input seekToFileOffset:absoluteOffset];
             NSString* encoding = entry.encoding.lowercaseString;
             BOOL ok = NO;
             if (encoding.length == 0 || [encoding isEqualToString:@"application/octet-stream"]) {
-                ok = MOSAICCopyStored(input, output, entry.length, error);
+                ok = MOSAICCopyStored(input, outputFD, entry.length, error);
             } else if ([encoding isEqualToString:@"application/x-gzip"] ||
                        [encoding isEqualToString:@"application/gzip"]) {
-                ok = MOSAICInflateEntry(input, output, entry.length, entry.size, error);
+                ok = MOSAICInflateEntry(input, outputFD, entry.length, entry.size, error);
             } else {
                 if (error) *error = MOSAICXarError(17,
                     [NSString stringWithFormat:@"Compressione XAR non supportata: %@.", encoding]);
             }
-            [output closeFile];
-            if (!ok) {
-                [NSFileManager.defaultManager removeItemAtURL:outputURL error:nil];
-                return nil;
-            }
+            if (ok && fsync(outputFD) != 0) ok = NO;
+            if (close(outputFD) != 0) ok = NO;
+            if (!ok) return nil;
             [extracted addObject:safePath];
         }
         return [extracted copy];
