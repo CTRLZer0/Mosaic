@@ -523,7 +523,7 @@ core::Status bindDlsym(std::string_view identity,
                 return core::Status::ok();
             }
             uint64_t address = 0;
-            status = loader.symbol(frame.generalPurpose[0], symbol, address);
+            status = loader.symbol(frame, frame.generalPurpose[0], symbol, address);
             if (!status) {
                 setLoaderError(*state, status.message);
                 frame.generalPurpose[0] = 0;

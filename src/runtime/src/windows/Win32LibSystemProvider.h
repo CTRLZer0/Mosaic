@@ -66,8 +66,8 @@ struct Win32GuestDynamicLoader {
                                std::string_view path,
                                uint64_t mode,
                                uint64_t& handle)> open;
-    std::function<core::Status(uint64_t handle,
-                               std::string_view symbol,
+    std::function<core::Status(exec::AArch64GuestServiceCallFrame& frame,
+                               uint64_t handle, std::string_view symbol,
                                uint64_t& address)> symbol;
     std::function<core::Status(uint64_t handle)> close;
     std::function<core::Status(exec::AArch64GuestServiceCallFrame& frame,

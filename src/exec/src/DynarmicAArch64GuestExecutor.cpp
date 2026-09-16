@@ -104,6 +104,16 @@ public:
     const std::string& fault() const noexcept { return fault_; }
 
     core::Status mapRegions(std::span<const AArch64GuestMemoryRegion> regions) override {
+        return publishRegions(regions, false);
+    }
+
+    core::Status ensureRegions(std::span<const AArch64GuestMemoryRegion> regions) override {
+        return publishRegions(regions, true);
+    }
+
+private:
+    core::Status publishRegions(std::span<const AArch64GuestMemoryRegion> regions,
+                                bool allowIdenticalExisting) {
         if (regions.empty()) return core::Status::ok();
         const auto validRange = [](const AArch64GuestMemoryRegion& region) {
             return region.hostBase != nullptr && region.size != 0 &&
@@ -115,24 +125,41 @@ public:
             const uint64_t rightEnd = right.guestBase + right.size;
             return left.guestBase < rightEnd && right.guestBase < leftEnd;
         };
+        const auto identical = [](const AArch64GuestMemoryRegion& left,
+                                  const AArch64GuestMemoryRegion& right) {
+            return left.guestBase == right.guestBase && left.hostBase == right.hostBase &&
+                   left.size == right.size && left.access == right.access;
+        };
+
+        size_t missing = 0;
         for (size_t index = 0; index < regions.size(); ++index) {
             const auto& region = regions[index];
             if (!validRange(region)) return invalid("dynamic guest mapping is empty or overflows");
+            bool alreadyMapped = false;
             for (const auto& existing : regions_) {
-                if (validRange(existing) && overlaps(region, existing))
-                    return invalid("dynamic guest mapping overlaps an existing region");
+                if (!validRange(existing) || !overlaps(region, existing)) continue;
+                if (allowIdenticalExisting && identical(region, existing)) {
+                    alreadyMapped = true;
+                    continue;
+                }
+                return invalid("dynamic guest mapping overlaps an existing region");
             }
             for (size_t prior = 0; prior < index; ++prior) {
-                if (overlaps(region, regions[prior]))
-                    return invalid("dynamic guest mapping batch overlaps itself");
+                if (!overlaps(region, regions[prior])) continue;
+                if (allowIdenticalExisting && identical(region, regions[prior])) {
+                    alreadyMapped = true;
+                    continue;
+                }
+                return invalid("dynamic guest mapping batch overlaps itself");
             }
+            if (!alreadyMapped) ++missing;
         }
-        if (regions.size() > regions_.max_size() - regions_.size()) {
+        if (missing > regions_.max_size() - regions_.size()) {
             return core::Status::error(core::StatusCode::ResourceExhausted,
                                        "dynamic guest mapping count exceeds host limits");
         }
         try {
-            regions_.reserve(regions_.size() + regions.size());
+            regions_.reserve(regions_.size() + missing);
         } catch (const std::bad_alloc&) {
             return core::Status::error(core::StatusCode::ResourceExhausted,
                                        "unable to reserve dynamic guest mappings");
@@ -140,10 +167,21 @@ public:
             return core::Status::error(core::StatusCode::ResourceExhausted,
                                        "dynamic guest mapping count exceeds host limits");
         }
-        regions_.insert(regions_.end(), regions.begin(), regions.end());
+        for (size_t index = 0; index < regions.size(); ++index) {
+            const auto& region = regions[index];
+            bool alreadyMapped = false;
+            for (const auto& existing : regions_) {
+                if (identical(region, existing)) {
+                    alreadyMapped = true;
+                    break;
+                }
+            }
+            if (!alreadyMapped) regions_.push_back(region);
+        }
         return core::Status::ok();
     }
 
+public:
     std::optional<uint32_t> MemoryReadCode(uint64_t address) override {
         const auto* region = findRegion(regions_, address, sizeof(uint32_t),
                                         GuestMemoryAccess::Execute);

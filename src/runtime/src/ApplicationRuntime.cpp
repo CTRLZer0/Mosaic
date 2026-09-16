@@ -1372,8 +1372,9 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 dynamicGuestState, frame, callerAddress, path, mode, handle);
         };
         dynamicLoader.symbol = [this, &dynamicGuestState](
-            uint64_t handle, std::string_view symbol, uint64_t& address) {
-            return resolveDynamicGuestSymbol(dynamicGuestState, handle, symbol, address);
+            exec::AArch64GuestServiceCallFrame& frame, uint64_t handle,
+            std::string_view symbol, uint64_t& address) {
+            return resolveDynamicGuestSymbol(dynamicGuestState, frame, handle, symbol, address);
         };
         dynamicLoader.close = [this, &dynamicGuestState](uint64_t handle) {
             return closeDynamicGuestImage(dynamicGuestState, handle);

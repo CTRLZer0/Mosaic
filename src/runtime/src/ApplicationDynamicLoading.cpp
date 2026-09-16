@@ -58,7 +58,17 @@ std::optional<routing::Route> routeForDynamicDependency(
 #endif
 }
 
+core::Status synchronizeDynamicGuestMapper(
+    detail::DynamicGuestExecutionState& state,
+    exec::AArch64GuestServiceCallFrame& frame) {
+    if (state.persistentMemory == nullptr || frame.memoryMapper == nullptr) {
+        return dynamicError("dynamic guest mapper is unavailable");
+    }
+    return frame.memoryMapper->ensureRegions(*state.persistentMemory);
+}
+
 }  // namespace
+
 core::Status ApplicationRuntime::initializeDynamicGuestState(
     const PreparedApplication& prepared,
     const exec::JITCapabilities& capabilities,
@@ -117,6 +127,8 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
     // This prevents other guest threads from observing a half-initialized closure;
     // constructors on this thread can still reenter dlopen safely.
     std::lock_guard lock(state.mutex);
+    auto status = synchronizeDynamicGuestMapper(state, frame);
+    if (!status) return status;
 
     const std::string* requesterPath = nullptr;
     const loader::ImageInfo* requesterInfo = nullptr;
@@ -160,7 +172,7 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
         std::move(routeLookup), state.allowUnverifiedSignatures, {},
         protectedImageMaterializer_.get());
     std::vector<GuestImagePlan> plans;
-    auto status = allowExecutableRoot
+    status = allowExecutableRoot
         ? planner.planDynamicExecutable(
               *requesterPath, *requesterInfo, requestedInstallName, plans)
         : planner.planDynamic(
@@ -328,10 +340,13 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
 }
 
 core::Status ApplicationRuntime::resolveDynamicGuestSymbol(
-    detail::DynamicGuestExecutionState& state, uint64_t handle,
+    detail::DynamicGuestExecutionState& state,
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t handle,
     std::string_view symbol, uint64_t& address) const {
     std::lock_guard lock(state.mutex);
     address = 0;
+    auto status = synchronizeDynamicGuestMapper(state, frame);
+    if (!status) return status;
     const auto path = state.pathsByHandle.find(handle);
     if (path == state.pathsByHandle.end()) {
         return core::Status::error(core::StatusCode::InvalidArgument,
