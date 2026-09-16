@@ -163,6 +163,24 @@ if(APPLE)
         path_compat_toctou_lutimes_contract
         PROPERTIES LABELS "security;sandbox;filesystem;unit;host")
 
+    add_library(mosaic_dlopen_race_safe MODULE dlopen_race_safe.c)
+    add_library(mosaic_dlopen_race_evil MODULE dlopen_race_evil.c)
+    set_target_properties(mosaic_dlopen_race_safe mosaic_dlopen_race_evil PROPERTIES
+        PREFIX "" SUFFIX ".dylib")
+    add_executable(mosaic_dlopen_toctou_security_test
+        dlopen_toctou_security_test.c
+        "${PROJECT_SOURCE_DIR}/src/compatibility/shims/ios/system/MosaicDlopenCompat.c")
+    target_include_directories(mosaic_dlopen_toctou_security_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/compatibility/shims/ios/system")
+    target_compile_definitions(mosaic_dlopen_toctou_security_test PRIVATE
+        MOSAIC_DLOPEN_COMPAT_TESTING=1)
+    add_test(NAME dlopen_toctou_security_contract
+        COMMAND mosaic_dlopen_toctou_security_test
+            $<TARGET_FILE:mosaic_dlopen_race_safe>
+            $<TARGET_FILE:mosaic_dlopen_race_evil>)
+    set_tests_properties(dlopen_toctou_security_contract PROPERTIES
+        LABELS "security;sandbox;loader;unit;host")
+
     find_package(LibArchive QUIET)
     if(LibArchive_FOUND)
         add_executable(mosaic_archive_provider_test archive_provider_test.cpp)

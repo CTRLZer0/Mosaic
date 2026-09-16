@@ -15,6 +15,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
 #include <stdio.h>
@@ -26,6 +27,13 @@
 #include "MosaicSandboxFastPath.h"
 #include "MosaicSandboxPermissionGate.h"
 
+#ifdef MOSAIC_DLOPEN_COMPAT_TESTING
+extern void mosaicDlopenCompatTestAfterAuthorization(const char* path);
+#define MOSAIC_DLOPEN_AFTER_AUTHORIZATION(path) mosaicDlopenCompatTestAfterAuthorization(path)
+#else
+#define MOSAIC_DLOPEN_AFTER_AUTHORIZATION(path) ((void)(path))
+#endif
+
 // Guest Mach-O images import dlopen from libSystem. Mosaic rewrites that
 // dependency to MSys, so this small interposer is the reliable place to map
 // macOS-only framework paths before they reach iOS dyld. The mapping is
@@ -33,10 +41,12 @@
 // delegated unchanged to libSystem through RTLD_NEXT.
 typedef void* (*MosaicNativeDlopen)(const char*, int);
 typedef const char* (*MosaicNativeDlerror)(void);
+typedef int (*MosaicNativeOpen)(const char*, int, ...);
 typedef int (*MosaicGuestFaultIn)(const char*);
 
 static MosaicNativeDlopen MosaicNativeDlopenImpl;
 static MosaicNativeDlerror MosaicNativeDlerrorImpl;
+static MosaicNativeOpen MosaicNativeOpenImpl;
 static _Thread_local char MosaicSyntheticDlerror[1024];
 static _Thread_local int MosaicSyntheticDlerrorPending;
 // dlerror() must return a char* that stays valid until the next loader call.
@@ -90,6 +100,9 @@ static void MosaicResolveNativeLoader(void) {
     }
     if (MosaicNativeDlerrorImpl == NULL) {
         MosaicNativeDlerrorImpl = (MosaicNativeDlerror)dlsym(RTLD_NEXT, "dlerror");
+    }
+    if (MosaicNativeOpenImpl == NULL) {
+        MosaicNativeOpenImpl = (MosaicNativeOpen)dlsym(RTLD_NEXT, "open");
     }
 }
 
@@ -167,6 +180,79 @@ static int MosaicExtractMissingRPath(const char* reason,
     return MosaicSafeRPathSuffix(suffix);
 }
 
+typedef struct {
+    int fd;
+    char policyPath[PATH_MAX];
+    char loaderPath[64];
+} MosaicPinnedImage;
+
+static void MosaicPinnedImageInit(MosaicPinnedImage* image) {
+    if (image == NULL) return;
+    memset(image, 0, sizeof(*image));
+    image->fd = -1;
+}
+
+static void MosaicPinnedImageRelease(MosaicPinnedImage* image) {
+    if (image == NULL || image->fd < 0) return;
+    (void)close(image->fd);
+    image->fd = -1;
+}
+
+static int MosaicPreparePinnedImage(const char* path, MosaicPinnedImage* image) {
+    if (image == NULL) { errno = EINVAL; return 0; }
+    MosaicPinnedImageInit(image);
+    if (path == NULL || path[0] != '/') return 1;
+    MosaicSandboxNativeRealpathFn realpathFn = mosaicSandboxFastPathNativeRealpath();
+    if (realpathFn == NULL || MosaicNativeOpenImpl == NULL) { errno = ENOSYS; return 0; }
+    char canonical[PATH_MAX];
+    if (realpathFn(path, canonical) == NULL) return 0;
+    int fd = MosaicNativeOpenImpl(canonical, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return 0;
+    struct stat status;
+    if (fstat(fd, &status) != 0) {
+        const int saved = errno;
+        (void)close(fd);
+        errno = saved;
+        return 0;
+    }
+    if (!S_ISREG(status.st_mode)) {
+        (void)close(fd);
+        errno = EACCES;
+        return 0;
+    }
+    char openedPath[PATH_MAX];
+#if defined(F_GETPATH)
+    if (fcntl(fd, F_GETPATH, openedPath) != 0) {
+        int saved = errno;
+        (void)close(fd);
+        errno = saved;
+        return 0;
+    }
+#else
+    snprintf(openedPath, sizeof(openedPath), "%s", canonical);
+#endif
+    if (realpathFn(openedPath, image->policyPath) == NULL) {
+        int saved = errno;
+        (void)close(fd);
+        errno = saved;
+        return 0;
+    }
+    int written = snprintf(image->loaderPath, sizeof(image->loaderPath), "/dev/fd/%d", fd);
+    if (written <= 0 || (size_t)written >= sizeof(image->loaderPath)) {
+        (void)close(fd);
+        errno = ENAMETOOLONG;
+        return 0;
+    }
+    image->fd = fd;
+    return 1;
+}
+
+static void* MosaicPinnedDlopen(const MosaicPinnedImage* image, const char* fallbackPath, int mode) {
+    if (MosaicNativeDlopenImpl == NULL) return NULL;
+    const char* path = image != NULL && image->fd >= 0 ? image->loaderPath : fallbackPath;
+    return MosaicNativeDlopenImpl(path, mode);
+}
+
 static int MosaicTryGuestRPathFaultIn(const char* reason,
                                       int mode,
                                       unsigned depth) {
@@ -200,14 +286,19 @@ static int MosaicTryGuestRPathFaultIn(const char* reason,
         if (written <= 0 || (size_t)written >= sizeof(candidate) ||
             !mosaicSandboxFastPathAllowsDynamicLoad(candidate)) continue;
 
-        struct stat info;
-        if (stat(candidate, &info) != 0 || !S_ISREG(info.st_mode)) continue;
+        MosaicPinnedImage candidateImage;
+        if (!MosaicPreparePinnedImage(candidate, &candidateImage)) continue;
+        if (!mosaicSandboxFastPathAllowsDynamicLoad(candidateImage.policyPath)) {
+            MosaicPinnedImageRelease(&candidateImage);
+            continue;
+        }
         if (MosaicNativeDlerrorImpl != NULL) (void)MosaicNativeDlerrorImpl();
-        void* dependency = MosaicNativeDlopenImpl(candidate, RTLD_NOW | RTLD_GLOBAL);
+        void* dependency = MosaicPinnedDlopen(&candidateImage, candidate, RTLD_NOW | RTLD_GLOBAL);
         if (dependency != NULL) {
             char requested[PATH_MAX];
             snprintf(requested, sizeof(requested), "@rpath/%s", suffix);
-            MosaicLogDynamicLoad("fault-in", requested, candidate, mode);
+            MosaicLogDynamicLoad("fault-in", requested, candidateImage.policyPath, mode);
+            MosaicPinnedImageRelease(&candidateImage);
             return 1;
         }
 
@@ -216,11 +307,12 @@ static int MosaicTryGuestRPathFaultIn(const char* reason,
         if (nestedError[0] != '\0' &&
             MosaicTryGuestRPathFaultIn(nestedError, mode, depth + 1)) {
             if (MosaicNativeDlerrorImpl != NULL) (void)MosaicNativeDlerrorImpl();
-            dependency = MosaicNativeDlopenImpl(candidate, RTLD_NOW | RTLD_GLOBAL);
+            dependency = MosaicPinnedDlopen(&candidateImage, candidate, RTLD_NOW | RTLD_GLOBAL);
             if (dependency != NULL) {
                 char requested[PATH_MAX];
                 snprintf(requested, sizeof(requested), "@rpath/%s", suffix);
-                MosaicLogDynamicLoad("fault-in", requested, candidate, mode);
+                MosaicLogDynamicLoad("fault-in", requested, candidateImage.policyPath, mode);
+                MosaicPinnedImageRelease(&candidateImage);
                 return 1;
             }
             MosaicCaptureNativeLoaderError(nestedError, sizeof(nestedError));
@@ -231,6 +323,7 @@ static int MosaicTryGuestRPathFaultIn(const char* reason,
                     depth, candidate, nestedError);
             fflush(stderr);
         }
+        MosaicPinnedImageRelease(&candidateImage);
     }
     return 0;
 }
@@ -282,32 +375,52 @@ void* dlopen(const char* path, int mode) {
         loadPath = resolvedGuestPath;
     }
 
-    if (path != NULL) MosaicLogDynamicLoad("request", path, loadPath, mode);
-
-    if (mosaicSandboxFastPathAuditOnly() &&
-        !mosaicSandboxFastPathWouldAllowDynamicLoad(loadPath)) {
-        fprintf(stderr, "[MosaicSandboxAudit] would deny dlopen: %s\n",
-                loadPath != NULL ? loadPath : "(null)");
-        fflush(stderr);
-        if (path != NULL) MosaicLogDynamicLoad("audit-allow", path, loadPath, mode);
-    }
-
-    if (!mosaicSandboxFastPathAllowsDynamicLoad(loadPath)) {
-        const int userAllowed = loadPath != NULL && loadPath[0] == '/' &&
-            mosaicSandboxPermissionGate("dynamic-load", loadPath);
-        if (!userAllowed) {
-            errno = EPERM;
-            MosaicSetPolicyLoaderError(loadPath);
-            fprintf(stderr, "[MosaicSandbox] denied dlopen outside guest boundary: %s\n",
-                    loadPath != NULL ? loadPath : "(null)");
-            fflush(stderr);
-            if (path != NULL) MosaicLogDynamicLoad("failed", path, loadPath, mode);
+    const char* desktopOpenGLPath = "/System/Library/Frameworks/OpenGL.framework/OpenGL";
+    MosaicPinnedImage pinnedImage;
+    MosaicPinnedImageInit(&pinnedImage);
+    const char* policyLoadPath = loadPath;
+    if (loadPath != NULL && loadPath[0] == '/' &&
+        strcmp(loadPath, desktopOpenGLPath) != 0 &&
+        !mosaicSandboxFastPathSystemReadable(loadPath)) {
+        if (!MosaicPreparePinnedImage(loadPath, &pinnedImage)) {
+            const int savedErrno = errno;
+            char reason[sizeof(MosaicSyntheticDlerror)];
+            snprintf(reason, sizeof(reason), "Mosaic could not pin dynamic load target: %s",
+                     strerror(savedErrno));
+            MosaicSetLoaderErrorText(reason);
+            errno = savedErrno;
             return NULL;
         }
-        if (path != NULL) MosaicLogDynamicLoad("permission-allow", path, loadPath, mode);
+        policyLoadPath = pinnedImage.policyPath;
     }
 
-    const char* desktopOpenGLPath = "/System/Library/Frameworks/OpenGL.framework/OpenGL";
+    if (path != NULL) MosaicLogDynamicLoad("request", path, policyLoadPath, mode);
+
+    if (mosaicSandboxFastPathAuditOnly() &&
+        !mosaicSandboxFastPathWouldAllowDynamicLoad(policyLoadPath)) {
+        fprintf(stderr, "[MosaicSandboxAudit] would deny dlopen: %s\n",
+                policyLoadPath != NULL ? policyLoadPath : "(null)");
+        fflush(stderr);
+        if (path != NULL) MosaicLogDynamicLoad("audit-allow", path, policyLoadPath, mode);
+    }
+
+    if (!mosaicSandboxFastPathAllowsDynamicLoad(policyLoadPath)) {
+        const int userAllowed = policyLoadPath != NULL && policyLoadPath[0] == '/' &&
+            mosaicSandboxPermissionGate("dynamic-load", policyLoadPath);
+        if (!userAllowed) {
+            errno = EPERM;
+            MosaicSetPolicyLoaderError(policyLoadPath);
+            fprintf(stderr, "[MosaicSandbox] denied dlopen outside guest boundary: %s\n",
+                    policyLoadPath != NULL ? policyLoadPath : "(null)");
+            fflush(stderr);
+            if (path != NULL) MosaicLogDynamicLoad("failed", path, policyLoadPath, mode);
+            MosaicPinnedImageRelease(&pinnedImage);
+            return NULL;
+        }
+        if (path != NULL) MosaicLogDynamicLoad("permission-allow", path, policyLoadPath, mode);
+    }
+    MOSAIC_DLOPEN_AFTER_AUTHORIZATION(policyLoadPath);
+
     if (loadPath != NULL && strcmp(loadPath, desktopOpenGLPath) == 0) {
         const char* shimPath = mosaicSandboxConfigValue("MOSAIC_OPENGL_SHIM_PATH");
         void* handle = (shimPath != NULL && shimPath[0] != '\0')
@@ -318,6 +431,7 @@ void* dlopen(const char* path, int mode) {
                     shimPath != NULL && shimPath[0] != '\0' ? shimPath : "global shim");
             fflush(stderr);
             if (path != NULL) MosaicLogDynamicLoad("loaded", path, loadPath, mode);
+            MosaicPinnedImageRelease(&pinnedImage);
             return handle;
         }
         if (MosaicNativeDlerrorImpl != NULL) {
@@ -335,7 +449,7 @@ void* dlopen(const char* path, int mode) {
         : mode;
     char firstNativeError[sizeof(MosaicSyntheticDlerror)] = {0};
     char finalNativeError[sizeof(MosaicSyntheticDlerror)] = {0};
-    void* handle = MosaicNativeDlopenImpl(loadPath, pluginMode);
+    void* handle = MosaicPinnedDlopen(&pinnedImage, loadPath, pluginMode);
     if (handle == NULL) {
         // Capture this before fault-in: its dlsym/fault-in bookkeeping changes
         // dyld's thread-local error state. Xcode and other guests expect the
@@ -351,18 +465,18 @@ void* dlopen(const char* path, int mode) {
                     loadPath != NULL ? loadPath : "(null)");
             fflush(stderr);
             if (path != NULL) MosaicLogDynamicLoad("fault-in", path, loadPath, pluginMode);
-            handle = MosaicNativeDlopenImpl(loadPath, pluginMode);
+            handle = MosaicPinnedDlopen(&pinnedImage, loadPath, pluginMode);
             if (handle != NULL) break;
             MosaicCaptureNativeLoaderError(finalNativeError, sizeof(finalNativeError));
             if (finalNativeError[0] == '\0' || strcmp(finalNativeError, repairReason) == 0) break;
             snprintf(repairReason, sizeof(repairReason), "%s", finalNativeError);
         }
     }
-    if (handle == NULL && loadPath != NULL && MosaicRequestGuestImageFaultIn(loadPath)) {
+    if (handle == NULL && policyLoadPath != NULL && MosaicRequestGuestImageFaultIn(policyLoadPath)) {
         fprintf(stderr, "[MosaicSys] dlopen runner fault-in resolved -> retry %s\n", loadPath);
         fflush(stderr);
         if (path != NULL) MosaicLogDynamicLoad("fault-in", path, loadPath, pluginMode);
-        handle = MosaicNativeDlopenImpl(loadPath, pluginMode);
+        handle = MosaicPinnedDlopen(&pinnedImage, loadPath, pluginMode);
         if (handle == NULL) {
             MosaicCaptureNativeLoaderError(finalNativeError, sizeof(finalNativeError));
         }
@@ -385,7 +499,8 @@ void* dlopen(const char* path, int mode) {
         }
     }
     if (path != NULL) {
-        MosaicLogDynamicLoad(handle != NULL ? "loaded" : "failed", path, loadPath, pluginMode);
+        MosaicLogDynamicLoad(handle != NULL ? "loaded" : "failed", path, policyLoadPath, pluginMode);
     }
+    MosaicPinnedImageRelease(&pinnedImage);
     return handle;
 }
