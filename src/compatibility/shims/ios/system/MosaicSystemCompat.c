@@ -252,6 +252,7 @@ void mosaic_syslog_darwin_extsn(int priority, const char* format, ...) {
 
 // Private implementation includes keep MosaicSys as one explicit XcodeGen
 // source while the policy surfaces remain independently reviewable.
+#include "MosaicPathTranslation.c"
 #include "MosaicPathCompat.c"
 #include "MosaicNetworkCompat.c"
 #include "MosaicSpawnCompat.c"

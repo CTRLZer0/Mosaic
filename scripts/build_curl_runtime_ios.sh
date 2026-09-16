@@ -71,6 +71,7 @@ add_subdirectory("$WORK/curl" curl-build)
 add_library(MosaicCurlProvider SHARED
   "$ROOT/src/runtime/providers/curl/CurlProvider.cpp"
   "$ROOT/src/runtime/providers/curl/CurlToolEntry.c"
+  "$ROOT/src/compatibility/shims/ios/system/MosaicPathTranslation.c"
   "$ROOT/src/compatibility/shims/ios/system/MosaicPathCompat.c")
 target_compile_features(MosaicCurlProvider PRIVATE cxx_std_20)
 target_compile_options(MosaicCurlProvider PRIVATE -O3 -fvisibility=hidden)

@@ -147,6 +147,7 @@ if(APPLE)
         LABELS "security;packaging;mobile;unit;host")
     add_executable(mosaic_path_compat_toctou_security_test
         path_compat_toctou_security_test.c
+        "${PROJECT_SOURCE_DIR}/src/compatibility/shims/ios/system/MosaicPathTranslation.c"
         "${PROJECT_SOURCE_DIR}/src/compatibility/shims/ios/system/MosaicPathCompat.c")
     target_include_directories(mosaic_path_compat_toctou_security_test PRIVATE
         "${PROJECT_SOURCE_DIR}/src/compatibility/shims/ios/system")
