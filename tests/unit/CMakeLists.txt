@@ -32,6 +32,20 @@ if(APPLE)
     set_tests_properties(spawn_compat_input_limit_contracts PROPERTIES
         LABELS "security;process;spawn;unit;host")
 
+    add_executable(mosaic_win32_provider_memory_security_test
+        win32_provider_memory_security_test.cpp)
+    target_include_directories(mosaic_win32_provider_memory_security_test PRIVATE
+        "${PROJECT_SOURCE_DIR}"
+        "${PROJECT_SOURCE_DIR}/src/core/include"
+        "${PROJECT_SOURCE_DIR}/src/exec/include"
+        "${PROJECT_SOURCE_DIR}/src/runtime/include")
+    target_compile_options(mosaic_win32_provider_memory_security_test PRIVATE -UNDEBUG)
+    target_link_libraries(mosaic_win32_provider_memory_security_test PRIVATE mosaic::core)
+    add_test(NAME win32_provider_memory_security_contracts
+        COMMAND mosaic_win32_provider_memory_security_test)
+    set_tests_properties(win32_provider_memory_security_contracts PROPERTIES
+        LABELS "security;runtime;windows;unit;host")
+
     add_executable(mosaic_mobile_macho_inspection_test mobile_macho_inspection_test.cpp)
     target_include_directories(mosaic_mobile_macho_inspection_test PRIVATE
         "${PROJECT_SOURCE_DIR}/apps/mobile-host/include")

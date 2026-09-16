@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(MOSAIC_TEST_WIN32_PROVIDER_MEMORY)
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <new>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -74,38 +76,92 @@ inline core::Status readGuestCString(
         return core::Status::ok();
     }
     return core::Status::error(core::StatusCode::InvalidFormat,
-                               std::string(label) +
-                                   " is outside readable guest memory");
+                               std::string(label) + " is outside readable guest memory");
 }
 
+inline bool nextReadableGuestChunk(const exec::AArch64GuestServiceCallFrame& frame,
+                                   uint64_t address, size_t maximumLength, const uint8_t*& bytes,
+                                   size_t& length) noexcept {
+    bytes = nullptr;
+    length = 0;
+    for (const auto& region : frame.memory) {
+        if (region.hostBase == nullptr ||
+            !exec::hasAccess(region.access, exec::GuestMemoryAccess::Read) ||
+            address < region.guestBase)
+            continue;
+        const uint64_t offset64 = address - region.guestBase;
+        if (offset64 >= region.size)
+            continue;
+        const size_t offset = static_cast<size_t>(offset64);
+        length = std::min(maximumLength, region.size - offset);
+        if (length == 0)
+            return false;
+        bytes = region.hostBase + offset;
+        return true;
+    }
+    return false;
+}
 
-inline core::Status copyGuestBytes(
-    const exec::AArch64GuestServiceCallFrame& frame,
-    uint64_t address, size_t length, std::vector<uint8_t>& out,
-    std::string_view label) {
-    out.clear();
-    out.reserve(length);
+inline bool validateReadableGuestRange(const exec::AArch64GuestServiceCallFrame& frame,
+                                       uint64_t address, size_t length) noexcept {
     uint64_t cursor = address;
     size_t remaining = length;
     while (remaining != 0) {
-        const exec::AArch64GuestMemoryRegion* selected = nullptr;
-        for (const auto& region : frame.memory) {
-            if (region.hostBase == nullptr ||
-                !exec::hasAccess(region.access, exec::GuestMemoryAccess::Read) ||
-                cursor < region.guestBase) continue;
-            const uint64_t offset = cursor - region.guestBase;
-            if (offset < region.size) { selected = &region; break; }
-        }
-        if (selected == nullptr) {
-            return core::Status::error(core::StatusCode::InvalidFormat,
-                std::string(label) + " crosses unmapped guest memory");
-        }
-        const size_t offset = static_cast<size_t>(cursor - selected->guestBase);
-        const size_t chunk = std::min(remaining, selected->size - offset);
-        out.insert(out.end(), selected->hostBase + offset,
-                   selected->hostBase + offset + chunk);
-        cursor += chunk;
+        const uint8_t* bytes = nullptr;
+        size_t chunk = 0;
+        if (!nextReadableGuestChunk(frame, cursor, remaining, bytes, chunk))
+            return false;
         remaining -= chunk;
+        if (remaining == 0)
+            return true;
+        if (chunk > UINT64_MAX - cursor)
+            return false;
+        cursor += chunk;
+    }
+    return true;
+}
+
+inline core::Status copyGuestBytes(const exec::AArch64GuestServiceCallFrame& frame,
+                                   uint64_t address, size_t length, std::vector<uint8_t>& out,
+                                   std::string_view label) {
+    out.clear();
+    if (!validateReadableGuestRange(frame, address, length)) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   std::string(label) + " crosses unmapped guest memory");
+    }
+    try {
+        out.reserve(length);
+        uint64_t cursor = address;
+        size_t remaining = length;
+        while (remaining != 0) {
+            const uint8_t* bytes = nullptr;
+            size_t chunk = 0;
+            if (!nextReadableGuestChunk(frame, cursor, remaining, bytes, chunk)) {
+                out.clear();
+                return core::Status::error(core::StatusCode::IntegrityFailure,
+                                           std::string(label) +
+                                               " guest mapping changed during copy");
+            }
+            out.insert(out.end(), bytes, bytes + chunk);
+            remaining -= chunk;
+            if (remaining == 0)
+                break;
+            if (chunk > UINT64_MAX - cursor) {
+                out.clear();
+                return core::Status::error(core::StatusCode::IntegrityFailure,
+                                           std::string(label) +
+                                               " guest address wrapped during copy");
+            }
+            cursor += chunk;
+        }
+    } catch (const std::bad_alloc&) {
+        out.clear();
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   std::string(label) + " is too large to copy into host memory");
+    } catch (const std::length_error&) {
+        out.clear();
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   std::string(label) + " exceeds the host vector size limit");
     }
     return core::Status::ok();
 }
