@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "GuestClosurePlanner.h"
 
+#include "SignaturePolicy.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -212,10 +214,9 @@ core::Status GuestClosurePlanner::inspectGuestImage(
     loader::CodeSignatureInfo signature;
     status = verifier_.verify(path, guest.image, signature);
     if (!status) {
-        const bool probeSafeFailure =
-            status.code == core::StatusCode::Unsupported ||
-            status.code == core::StatusCode::IntegrityFailure;
-        if (!allowUnverifiedSignatures_ || !probeSafeFailure) return status;
+        const bool probeSafeFailure = detail::mayBypassUnverifiedSignatureFailure(
+            allowUnverifiedSignatures_, status.code);
+        if (!probeSafeFailure) return status;
         emitInitializationTrace("signature-probe-bypass", path);
         guest.codeSignatureAccepted = true;
     } else {

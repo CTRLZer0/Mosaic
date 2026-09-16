@@ -73,6 +73,26 @@ void writeDylib(const std::filesystem::path& path,
     if (!stream) std::abort();
 }
 
+std::vector<uint8_t> readBytes(const std::filesystem::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    stream.seekg(0, std::ios::end);
+    const auto size = stream.tellg();
+    stream.seekg(0, std::ios::beg);
+    if (size <= 0) std::abort();
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    stream.read(reinterpret_cast<char*>(bytes.data()), size);
+    if (!stream) std::abort();
+    return bytes;
+}
+
+void writeBytes(const std::filesystem::path& path, const std::vector<uint8_t>& bytes) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    stream.write(reinterpret_cast<const char*>(bytes.data()),
+                 static_cast<std::streamsize>(bytes.size()));
+    if (!stream) std::abort();
+}
+
 bool isNamed(const std::string& path, const char* parent, const char* file) {
     const std::filesystem::path value(path);
     return value.filename() == file && value.parent_path().filename() == parent;
@@ -80,7 +100,7 @@ bool isNamed(const std::string& path, const char* parent, const char* file) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto root = std::filesystem::temp_directory_path() /
         ("mosaic-closure-planner-" + std::to_string(nonce) + ".app");
@@ -114,12 +134,69 @@ int main() {
         return std::nullopt;
     };
 
+#if defined(__APPLE__)
+    bool signatureIntegrityRegression = argc > 0;
+    if (signatureIntegrityRegression) {
+        mosaic::loader::ImageInfo selfImage;
+        auto selfStatus = loader.inspectImage(argv[0], selfImage);
+        signatureIntegrityRegression &= require(static_cast<bool>(selfStatus),
+            "test executable is a valid Mach-O signature corpus");
+        signatureIntegrityRegression &= require(selfImage.codeSignature.has_value(),
+            "test executable has an embedded CodeDirectory");
+        if (signatureIntegrityRegression) {
+            auto tamperedBytes = readBytes(argv[0]);
+            const auto* header = reinterpret_cast<const mach_header_64*>(
+                tamperedBytes.data() + selfImage.sliceOffset);
+            const size_t tamperOffset = static_cast<size_t>(selfImage.sliceOffset) +
+                sizeof(mach_header_64) + header->sizeofcmds + 16u;
+            const size_t signatureOffset = static_cast<size_t>(selfImage.sliceOffset +
+                selfImage.codeSignature->fileOffset);
+            signatureIntegrityRegression &= require(tamperOffset < signatureOffset &&
+                tamperOffset < tamperedBytes.size(),
+                "tamper byte lies inside signed payload after load commands");
+            if (signatureIntegrityRegression) {
+                tamperedBytes[tamperOffset] ^= 0x01u;
+                const auto tamperedTarget = root / "Contents" / "MacOS" / "TamperedExec";
+                writeBytes(tamperedTarget, tamperedBytes);
+                mosaic::loader::ImageInfo tamperedImage;
+                auto tamperedInspect = loader.inspectImage(tamperedTarget.string(), tamperedImage);
+                signatureIntegrityRegression &= require(static_cast<bool>(tamperedInspect),
+                    "tampered signed executable remains structurally valid");
+                mosaic::loader::CodeSignatureInfo tamperedSignature;
+                auto signatureStatus = verifier.verify(
+                    tamperedTarget.string(), tamperedImage, tamperedSignature);
+                signatureIntegrityRegression &= require(
+                    signatureStatus.code == mosaic::core::StatusCode::IntegrityFailure,
+                    "tampered signed executable fails CodeDirectory integrity");
+                mosaic::runtime::detail::FrameworkRouteLookup signedRoutes =
+                    [](std::string_view name) -> std::optional<mosaic::routing::Route> {
+                        return mosaic::routing::Route{std::string(name), true};
+                    };
+                mosaic::runtime::detail::GuestClosurePlanner signedPlanner(
+                    application, loader, verifier, signedRoutes, true);
+                std::vector<mosaic::runtime::GuestImagePlan> signedClosure;
+                const auto plannerStatus = signedPlanner.planDynamicExecutable(
+                    executable.string(), requester, tamperedTarget.string(), signedClosure);
+                signatureIntegrityRegression &= require(
+                    !plannerStatus &&
+                    plannerStatus.code == mosaic::core::StatusCode::IntegrityFailure,
+                    "allow-unverified mode never bypasses a proven CodeDirectory integrity failure");
+
+            }
+        }
+    }
+#else
+    const bool signatureIntegrityRegression = true;
+    (void)argc; (void)argv;
+#endif
+
     mosaic::runtime::detail::GuestClosurePlanner planner(
         application, loader, verifier, routes, true);
     std::vector<mosaic::runtime::GuestImagePlan> closure;
     auto status = planner.planDynamic(
         executable.string(), requester, "@rpath/Foo.framework/Foo", closure);
-    bool ok = require(static_cast<bool>(status), status.message.c_str());
+    bool ok = signatureIntegrityRegression;
+    ok &= require(static_cast<bool>(status), status.message.c_str());
     ok &= require(closure.size() == 2, "dynamic closure expands Foo and Bar");
     if (closure.size() == 2) {
         ok &= require(isNamed(closure[0].path, "Bar.framework", "Bar"),

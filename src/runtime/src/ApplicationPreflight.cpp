@@ -6,6 +6,8 @@
 #include "ApplicationRuntimeTrace.h"
 #include "GuestClosurePlanner.h"
 
+#include "SignaturePolicy.h"
+
 namespace mosaic::runtime {
 namespace {
 
@@ -44,10 +46,9 @@ core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, La
     loader::CodeSignatureInfo signature;
     status = signatureVerifier_.verify(plan.application.executablePath, plan.mainImage, signature);
     if (!status) {
-        const bool probeSafeFailure =
-            status.code == core::StatusCode::Unsupported ||
-            status.code == core::StatusCode::IntegrityFailure;
-        if (!allowUnverifiedSignatures || !probeSafeFailure) {
+        const bool probeSafeFailure = detail::mayBypassUnverifiedSignatureFailure(
+            allowUnverifiedSignatures, status.code);
+        if (!probeSafeFailure) {
             return status;
         }
         emitInitializationTrace("signature-probe-bypass", plan.application.executablePath);
