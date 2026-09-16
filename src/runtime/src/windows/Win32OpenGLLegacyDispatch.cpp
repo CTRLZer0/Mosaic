@@ -1,6 +1,7 @@
 // Mosaic — typed Win32 dispatch for the desktop OpenGL 1.x M8 surface.
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Win32OpenGLLegacyDispatch.h"
+#include "Win32ProviderMemory.h"
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -32,12 +33,11 @@ const uint8_t* guestBytes(
     const exec::AArch64GuestServiceCallFrame& frame,
     uint64_t address, size_t size, exec::GuestMemoryAccess required) {
     if (address == 0 || size == 0) return nullptr;
-    for (const auto& region : frame.memory) {
-        if (!exec::hasAccess(region.access, required) || address < region.guestBase) continue;
-        const uint64_t offset = address - region.guestBase;
-        if (offset <= region.size && size <= region.size - static_cast<size_t>(offset)) {
-            return region.hostBase + static_cast<size_t>(offset);
-        }
+    if (required == exec::GuestMemoryAccess::Read) {
+        return readableGuestBytes(frame, address, size);
+    }
+    if (required == exec::GuestMemoryAccess::Write) {
+        return writableGuestBytes(frame, address, size);
     }
     return nullptr;
 }
