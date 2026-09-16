@@ -622,7 +622,8 @@ MOSAICMachOInfo* MOSAICParseMachO(NSData* data, NSError** error) {
         }
         const struct load_command* command = (const struct load_command*)cursor;
         const uint32_t minimumSize = MinimumLoadCommandSize(command->cmd);
-        if (command->cmdsize < minimumSize || command->cmdsize > remaining) {
+        if (command->cmdsize < minimumSize || command->cmdsize > remaining ||
+            (command->cmdsize & 7u) != 0) {
             if (error != nullptr) *error = MachOError(@"Load command con dimensione non valida.");
             return nil;
         }

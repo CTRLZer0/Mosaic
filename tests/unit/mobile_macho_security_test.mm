@@ -63,6 +63,21 @@ static void TestCommandCountMismatch(void) {
     Require(MOSAICParseMachO(data, &error) == nil, @"ncmds/sizeofcmds mismatch must be rejected");
 }
 
+static void TestMisalignedCommandChain(void) {
+    const size_t commandsSize = 9u + sizeof(struct load_command);
+    NSMutableData* data = [NSMutableData dataWithLength:
+        sizeof(struct mach_header_64) + commandsSize];
+    FillHeader((struct mach_header_64*)data.mutableBytes, 2, (uint32_t)commandsSize);
+    uint8_t* commands = (uint8_t*)data.mutableBytes + sizeof(struct mach_header_64);
+    struct load_command first = {LC_UUID, 9};
+    struct load_command second = {LC_MAIN, sizeof(struct load_command)};
+    memcpy(commands, &first, sizeof(first));
+    memcpy(commands + 9u, &second, sizeof(second));
+    NSError* error = nil;
+    Require(MOSAICParseMachO(data, &error) == nil,
+            @"misaligned Mach-O load-command chains must be rejected before dereference");
+}
+
 static void TestCodeSignatureBounds(void) {
     NSMutableData* data = [NSMutableData dataWithLength:
         sizeof(struct mach_header_64) + sizeof(struct linkedit_data_command)];
@@ -106,6 +121,7 @@ int main(void) {
     @autoreleasepool {
         TestGuardedTruncatedSegment();
         TestCommandCountMismatch();
+        TestMisalignedCommandChain();
         TestCodeSignatureBounds();
         TestSegmentSectionBounds();
         TestBuildVersionBounds();
