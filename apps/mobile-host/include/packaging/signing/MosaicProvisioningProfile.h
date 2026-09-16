@@ -22,9 +22,9 @@ typedef NS_ERROR_ENUM(MOSAICProvisioningProfileErrorDomain, MOSAICProvisioningPr
 @property(nonatomic, copy, readonly) NSDictionary<NSString*, id>* entitlements;
 @end
 
-/// Parses either a raw plist fixture or Apple's CMS-wrapped .mobileprovision
-/// format. The CMS payload is treated as untrusted input and only the embedded
-/// plist is exposed to the caller.
+/// Parses Apple CMS-wrapped .mobileprovision data. The container is treated as
+/// untrusted input; only a bounded pkcs7-data eContent plist is exposed. Raw
+/// plist input and data outside the SignedData eContent are rejected.
 FOUNDATION_EXPORT MOSAICProvisioningProfile* _Nullable MOSAICParseProvisioningProfile(
     NSData* data, NSError** error);
 

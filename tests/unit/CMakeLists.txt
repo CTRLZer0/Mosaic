@@ -41,6 +41,19 @@ if(APPLE)
     set_tests_properties(mobile_macho_inspection_security_contracts PROPERTIES
         LABELS "security;loader;mobile;unit;host")
 
+    add_executable(mosaic_provisioning_profile_security_test
+        provisioning_profile_security_test.mm
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/src/packaging/signing/MosaicProvisioningProfile.mm")
+    target_include_directories(mosaic_provisioning_profile_security_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/include/packaging/signing")
+    target_compile_options(mosaic_provisioning_profile_security_test PRIVATE -fobjc-arc -UNDEBUG)
+    target_link_libraries(mosaic_provisioning_profile_security_test PRIVATE
+        "-framework Foundation" "-framework Security")
+    add_test(NAME provisioning_profile_security_contracts
+        COMMAND mosaic_provisioning_profile_security_test)
+    set_tests_properties(provisioning_profile_security_contracts PROPERTIES
+        LABELS "security;signing;mobile;unit;host")
+
     add_executable(mosaic_guest_dependency_anchor_test guest_dependency_anchor_test.mm
         "${PROJECT_SOURCE_DIR}/apps/mobile-host/src/packaging/macho/MosaicMachO.mm")
     target_include_directories(mosaic_guest_dependency_anchor_test PRIVATE
