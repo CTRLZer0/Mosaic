@@ -11,7 +11,9 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -101,21 +103,44 @@ public:
     bool returned() const noexcept { return returned_; }
     const std::string& fault() const noexcept { return fault_; }
 
-    core::Status mapRegion(AArch64GuestMemoryRegion region) override {
-        if (region.hostBase == nullptr || region.size == 0 ||
-            region.guestBase > std::numeric_limits<uint64_t>::max() - region.size) {
-            return invalid("dynamic guest mapping is empty or overflows");
-        }
-        const uint64_t end = region.guestBase + region.size;
-        for (const auto& existing : regions_) {
-            if (existing.size == 0 ||
-                existing.guestBase > std::numeric_limits<uint64_t>::max() - existing.size) continue;
-            const uint64_t existingEnd = existing.guestBase + existing.size;
-            if (region.guestBase < existingEnd && existing.guestBase < end) {
-                return invalid("dynamic guest mapping overlaps an existing region");
+    core::Status mapRegions(std::span<const AArch64GuestMemoryRegion> regions) override {
+        if (regions.empty()) return core::Status::ok();
+        const auto validRange = [](const AArch64GuestMemoryRegion& region) {
+            return region.hostBase != nullptr && region.size != 0 &&
+                   region.guestBase <= std::numeric_limits<uint64_t>::max() - region.size;
+        };
+        const auto overlaps = [](const AArch64GuestMemoryRegion& left,
+                                 const AArch64GuestMemoryRegion& right) {
+            const uint64_t leftEnd = left.guestBase + left.size;
+            const uint64_t rightEnd = right.guestBase + right.size;
+            return left.guestBase < rightEnd && right.guestBase < leftEnd;
+        };
+        for (size_t index = 0; index < regions.size(); ++index) {
+            const auto& region = regions[index];
+            if (!validRange(region)) return invalid("dynamic guest mapping is empty or overflows");
+            for (const auto& existing : regions_) {
+                if (validRange(existing) && overlaps(region, existing))
+                    return invalid("dynamic guest mapping overlaps an existing region");
+            }
+            for (size_t prior = 0; prior < index; ++prior) {
+                if (overlaps(region, regions[prior]))
+                    return invalid("dynamic guest mapping batch overlaps itself");
             }
         }
-        regions_.push_back(region);
+        if (regions.size() > regions_.max_size() - regions_.size()) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "dynamic guest mapping count exceeds host limits");
+        }
+        try {
+            regions_.reserve(regions_.size() + regions.size());
+        } catch (const std::bad_alloc&) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "unable to reserve dynamic guest mappings");
+        } catch (const std::length_error&) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "dynamic guest mapping count exceeds host limits");
+        }
+        regions_.insert(regions_.end(), regions.begin(), regions.end());
         return core::Status::ok();
     }
 

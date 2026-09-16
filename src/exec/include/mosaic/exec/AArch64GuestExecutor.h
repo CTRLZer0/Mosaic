@@ -41,7 +41,11 @@ struct AArch64GuestMemoryRegion {
 class AArch64GuestMemoryMapper {
 public:
     virtual ~AArch64GuestMemoryMapper() = default;
-    virtual core::Status mapRegion(AArch64GuestMemoryRegion region) = 0;
+    virtual core::Status mapRegions(std::span<const AArch64GuestMemoryRegion> regions) = 0;
+
+    core::Status mapRegion(AArch64GuestMemoryRegion region) {
+        return mapRegions(std::span<const AArch64GuestMemoryRegion>(&region, 1));
+    }
 };
 
 struct AArch64GuestServiceCallFrame {

@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <new>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -237,34 +239,55 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
     }
 
     const auto bridgeRegion = state.bridge->memoryRegion();
-    if (bridgeRegion.size > state.bridgeMappedBytes) {
+    const size_t previousBridgeMappedBytes = state.bridgeMappedBytes;
+    std::vector<exec::AArch64GuestMemoryRegion> pendingRegions;
+    if (bridgeRegion.size > previousBridgeMappedBytes) {
         exec::AArch64GuestMemoryRegion tail = bridgeRegion;
-        tail.guestBase += state.bridgeMappedBytes;
-        tail.hostBase += state.bridgeMappedBytes;
-        tail.size -= state.bridgeMappedBytes;
-        status = frame.memoryMapper->mapRegion(tail);
-        if (!status) return status;
-        state.persistentMemory->push_back(tail);
-        state.bridgeMappedBytes = bridgeRegion.size;
+        tail.guestBase += previousBridgeMappedBytes;
+        tail.hostBase += previousBridgeMappedBytes;
+        tail.size -= previousBridgeMappedBytes;
+        pendingRegions.push_back(tail);
     }
-
     for (const auto& guest : newImages) {
-        std::vector<exec::AArch64GuestMemoryRegion> regions;
-        status = detail::appendImageMemoryRegions(guest.image, regions);
+        status = detail::appendImageMemoryRegions(guest.image, pendingRegions);
         if (!status) return status;
-        for (const auto& region : regions) {
-            status = frame.memoryMapper->mapRegion(region);
-            if (!status) return status;
-            state.persistentMemory->push_back(region);
-        }
+    }
+    if (pendingRegions.size() >
+            state.persistentMemory->max_size() - state.persistentMemory->size() ||
+        newMemories.size() > state.memories.max_size() - state.memories.size()) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "dynamic guest mapping state exceeds host limits");
+    }
+    try {
+        state.persistentMemory->reserve(
+            state.persistentMemory->size() + pendingRegions.size());
+        state.memories.reserve(state.memories.size() + newMemories.size());
+    } catch (const std::bad_alloc&) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "unable to reserve dynamic guest mapping state");
+    } catch (const std::length_error&) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "dynamic guest mapping state exceeds host limits");
+    }
+    status = frame.memoryMapper->mapRegions(pendingRegions);
+    if (!status) return status;
+
+    // The mapper now exposes these host backings to live guest execution. Transfer
+    // ownership before any subsequent container operation that could allocate or fail.
+    for (auto& memory : newMemories) {
+        state.memories.push_back(std::move(memory));
+    }
+    state.persistentMemory->insert(
+        state.persistentMemory->end(), pendingRegions.begin(), pendingRegions.end());
+    if (bridgeRegion.size > previousBridgeMappedBytes) {
+        state.bridgeMappedBytes = bridgeRegion.size;
     }
 
     state.guestExports = std::move(context.guestExports);
     const size_t firstNewImage = state.images.size();
-    for (size_t index = 0; index < newImages.size(); ++index) {
-        state.loadedPaths.insert(newImages[index].plan.path);
-        state.memories.push_back(std::move(newMemories[index]));
-        state.images.push_back(std::move(newImages[index]));
+    for (auto& image : newImages) {
+        state.loadedPaths.insert(image.plan.path);
+        state.images.push_back(std::move(image));
     }
 
     const size_t endNewImage = state.images.size();

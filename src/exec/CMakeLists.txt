@@ -52,5 +52,14 @@ if(MOSAIC_BUILD_TESTS)
         mosaic_enable_warnings(mosaic_dynarmic_a64_smoke_test)
         add_test(NAME dynarmic_a64_smoke COMMAND mosaic_dynarmic_a64_smoke_test)
         set_tests_properties(dynarmic_a64_smoke PROPERTIES LABELS "exec;desktop")
+
+        add_executable(mosaic_dynarmic_a64_dynamic_map_test
+            tests/dynarmic_a64_dynamic_map_test.cpp)
+        target_link_libraries(mosaic_dynarmic_a64_dynamic_map_test PRIVATE mosaic::exec)
+        mosaic_enable_warnings(mosaic_dynarmic_a64_dynamic_map_test)
+        add_test(NAME dynarmic_a64_dynamic_map_contracts
+                 COMMAND mosaic_dynarmic_a64_dynamic_map_test)
+        set_tests_properties(dynarmic_a64_dynamic_map_contracts PROPERTIES
+            LABELS "security;exec;desktop")
     endif()
 endif()
