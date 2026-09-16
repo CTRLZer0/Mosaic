@@ -23,6 +23,8 @@ std::optional<PathArgumentSet> pathArgumentsForSelector(std::string_view classNa
     if (className == "UIImage" &&
         (selector == "imageWithContentsOfFile:" || selector == "initWithContentsOfFile:"))
         return one;
+    if (className == "NSBundle" && selector == "bundleWithPath:")
+        return one;
     if (className != "NSFileManager")
         return std::nullopt;
     if (selector == "fileExistsAtPath:" || selector == "fileExistsAtPath:isDirectory:" ||

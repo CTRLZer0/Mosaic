@@ -99,6 +99,13 @@ char gAnimatingKey;
 char gHidesWhenStoppedKey;
 char gDelegateKey;
 char gMinimumPressDurationKey;
+char gGestureRecognizersKey;
+char gGestureViewKey;
+char gGestureStateKey;
+char gGestureDirectionKey;
+char gGestureTouchesRequiredKey;
+char gGestureTapsRequiredKey;
+char gGestureEnabledKey;
 char gColorRedKey;
 char gColorGreenKey;
 char gColorBlueKey;
@@ -283,7 +290,7 @@ void viewSetTag(id self, SEL, NSInteger tag) {
 
 NSInteger viewTag(id self, SEL) {
     NSNumber* value = objc_getAssociatedObject(self, &gTagKey);
-    return value != nil ? value.integerValue : 0;
+    return value != nil ? value.intValue : 0;
 }
 
 void viewSetBackgroundColor(id self, SEL, id color) {
@@ -356,7 +363,22 @@ BOOL viewAutoresizesSubviews(id self, SEL) {
     NSNumber* value = objc_getAssociatedObject(self, &gAutoresizesSubviewsKey);
     return value == nil ? YES : value.boolValue;
 }
-void viewAddGestureRecognizer(id, SEL, id) {
+void viewAddGestureRecognizer(id self, SEL, id recognizer) {
+    if (recognizer == nil)
+        return;
+    NSMutableArray* recognizers = objc_getAssociatedObject(self, &gGestureRecognizersKey);
+    if (recognizers == nil) {
+        recognizers = [NSMutableArray array];
+        objc_setAssociatedObject(self, &gGestureRecognizersKey, recognizers,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (![recognizers containsObject:recognizer])
+        [recognizers addObject:recognizer];
+    objc_setAssociatedObject(recognizer, &gGestureViewKey, self, OBJC_ASSOCIATION_ASSIGN);
+}
+NSArray* viewGestureRecognizers(id self, SEL) {
+    NSArray* recognizers = objc_getAssociatedObject(self, &gGestureRecognizersKey);
+    return recognizers != nil ? [NSArray arrayWithArray:recognizers] : @[];
 }
 NSArray* viewSubviews(id self, SEL) {
     NSArray* children = mutableSubviews(self, false);
@@ -888,6 +910,44 @@ id gestureInitTarget(id self, SEL, id target, SEL action) {
 void gestureSetDelegate(id self, SEL, id delegate) {
     objc_setAssociatedObject(self, &gDelegateKey, delegate, OBJC_ASSOCIATION_ASSIGN);
 }
+id gestureDelegate(id self, SEL) {
+    return objc_getAssociatedObject(self, &gDelegateKey);
+}
+id gestureView(id self, SEL) {
+    return objc_getAssociatedObject(self, &gGestureViewKey);
+}
+int32_t gestureState(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gGestureStateKey);
+    return value != nil ? value.integerValue : 0;
+}
+void gestureSetEnabled(id self, SEL, BOOL enabled) {
+    objc_setAssociatedObject(self, &gGestureEnabledKey, @(enabled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+BOOL gestureEnabled(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gGestureEnabledKey);
+    return value == nil ? YES : value.boolValue;
+}
+void gestureSetTouchesRequired(id self, SEL, uint32_t count) {
+    objc_setAssociatedObject(self, &gGestureTouchesRequiredKey, @(count), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+uint32_t gestureTouchesRequired(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gGestureTouchesRequiredKey);
+    return value != nil ? value.unsignedIntValue : 1U;
+}
+void gestureSetTapsRequired(id self, SEL, uint32_t count) {
+    objc_setAssociatedObject(self, &gGestureTapsRequiredKey, @(count), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+uint32_t gestureTapsRequired(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gGestureTapsRequiredKey);
+    return value != nil ? value.unsignedIntValue : 1U;
+}
+void gestureSetDirection(id self, SEL, uint32_t direction) {
+    objc_setAssociatedObject(self, &gGestureDirectionKey, @(direction), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+uint32_t gestureDirection(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gGestureDirectionKey);
+    return value != nil ? value.unsignedIntValue : 1U;
+}
 void longPressSetDuration(id self, SEL, double duration) {
     objc_setAssociatedObject(self, &gMinimumPressDurationKey, @(duration),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1366,6 +1426,7 @@ void registerUIView() {
                       reinterpret_cast<IMP>(viewAutoresizesSubviews), "c@:");
     addInstanceMethod(cls, "addGestureRecognizer:", reinterpret_cast<IMP>(viewAddGestureRecognizer),
                       "v@:@");
+    addInstanceMethod(cls, "gestureRecognizers", reinterpret_cast<IMP>(viewGestureRecognizers), "@@:");
     addInstanceMethod(cls, "subviews", reinterpret_cast<IMP>(viewSubviews), "@@:");
     addInstanceMethod(cls, "viewWithTag:", reinterpret_cast<IMP>(viewWithTag), "@@:q");
     addInstanceMethod(cls, "removeFromSuperview", reinterpret_cast<IMP>(viewRemoveFromSuperview),
@@ -1582,13 +1643,37 @@ void registerGestureRecognizers() {
         addInstanceMethod(base, "initWithTarget:action:", reinterpret_cast<IMP>(gestureInitTarget),
                           "@@:@:");
         addInstanceMethod(base, "setDelegate:", reinterpret_cast<IMP>(gestureSetDelegate), "v@:@");
+        addInstanceMethod(base, "delegate", reinterpret_cast<IMP>(gestureDelegate), "@@:");
+        addInstanceMethod(base, "view", reinterpret_cast<IMP>(gestureView), "@@:");
+        addInstanceMethod(base, "state", reinterpret_cast<IMP>(gestureState), "i@:");
+        addInstanceMethod(base, "setEnabled:", reinterpret_cast<IMP>(gestureSetEnabled), "v@:B");
+        addInstanceMethod(base, "isEnabled", reinterpret_cast<IMP>(gestureEnabled), "B@:");
+    }
+    Class swipe = createClass("UISwipeGestureRecognizer", "UIGestureRecognizer");
+    if (swipe != Nil) {
+        addInstanceMethod(swipe, "setDirection:", reinterpret_cast<IMP>(gestureSetDirection), "v@:I");
+        addInstanceMethod(swipe, "direction", reinterpret_cast<IMP>(gestureDirection), "I@:");
+        addInstanceMethod(swipe, "setNumberOfTouchesRequired:",
+                          reinterpret_cast<IMP>(gestureSetTouchesRequired), "v@:I");
+        addInstanceMethod(swipe, "numberOfTouchesRequired",
+                          reinterpret_cast<IMP>(gestureTouchesRequired), "I@:");
+    }
+    Class tap = createClass("UITapGestureRecognizer", "UIGestureRecognizer");
+    if (tap != Nil) {
+        addInstanceMethod(tap, "setNumberOfTapsRequired:",
+                          reinterpret_cast<IMP>(gestureSetTapsRequired), "v@:I");
+        addInstanceMethod(tap, "numberOfTapsRequired",
+                          reinterpret_cast<IMP>(gestureTapsRequired), "I@:");
+        addInstanceMethod(tap, "setNumberOfTouchesRequired:",
+                          reinterpret_cast<IMP>(gestureSetTouchesRequired), "v@:I");
+        addInstanceMethod(tap, "numberOfTouchesRequired",
+                          reinterpret_cast<IMP>(gestureTouchesRequired), "I@:");
     }
     Class longPress = createClass("UILongPressGestureRecognizer", "UIGestureRecognizer");
     if (longPress != Nil)
         addInstanceMethod(longPress,
                           "setMinimumPressDuration:", reinterpret_cast<IMP>(longPressSetDuration),
                           "v@:d");
-    createClass("UITapGestureRecognizer", "UIGestureRecognizer");
 }
 
 void registerUIActivityIndicatorView() {
