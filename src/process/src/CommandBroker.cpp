@@ -8,12 +8,32 @@
  */
 #include <mosaic/process/CommandBroker.h>
 
+#include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <unordered_map>
 
 namespace mosaic::process {
 namespace {
+
+constexpr size_t kMaximumArguments = 4096;
+constexpr size_t kMaximumEnvironmentEntries = 4096;
+constexpr size_t kMaximumEntryBytes = 1024 * 1024;
+constexpr size_t kMaximumRequestTextBytes = 16 * 1024 * 1024;
+constexpr size_t kMaximumStandardInputBytes = 16 * 1024 * 1024;
+constexpr size_t kMaximumCwdBytes = 4095;
+
+bool copyBoundedString(const char* value, size_t maximumBytes,
+                       size_t& remainingBudget, std::string& out) {
+    if (value == nullptr || remainingBudget == 0) return false;
+    const size_t limit = std::min(maximumBytes, remainingBudget);
+    const size_t length = strnlen(value, limit + 1);
+    if (length > limit) return false;
+    out.assign(value, length);
+    remainingBudget -= length;
+    return true;
+}
 
 bool pathWithin(const std::filesystem::path& root, const std::filesystem::path& child) {
     auto left = root.begin();
@@ -58,14 +78,20 @@ MosaicCommandBrokerV1 CommandBroker::cABI() {
 
 int CommandBroker::runC(void* context, const MosaicBrokerRequest* request) {
     if (context == nullptr || request == nullptr || request->argc <= 0 ||
-        request->argv == nullptr || request->argv[0] == nullptr) return 126;
+        static_cast<size_t>(request->argc) > kMaximumArguments ||
+        request->argv == nullptr || request->argv[0] == nullptr ||
+        request->stdin_length > kMaximumStandardInputBytes ||
+        (request->stdin_length != 0 && request->stdin_bytes == nullptr)) return 126;
     auto* broker = static_cast<CommandBroker*>(context);
 
+    size_t textBudget = kMaximumRequestTextBytes;
     std::vector<std::string> arguments;
     arguments.reserve(static_cast<size_t>(request->argc));
     for (int index = 0; index < request->argc; ++index) {
-        if (request->argv[index] == nullptr) return 126;
-        arguments.emplace_back(request->argv[index]);
+        std::string argument;
+        if (!copyBoundedString(request->argv[index], kMaximumEntryBytes,
+                               textBudget, argument)) return 126;
+        arguments.push_back(std::move(argument));
     }
 
     CommandEnvironment environment = broker->baseEnvironment_;
@@ -78,22 +104,33 @@ int CommandBroker::runC(void* context, const MosaicBrokerRequest* request) {
     if (!rootError && !canonicalRoot.empty()) environment.root = canonicalRoot;
     if (request->envp != nullptr) {
         environment.variables.clear();
-        for (size_t index = 0; request->envp[index] != nullptr && index < 4096; ++index) {
-            const std::string assignment(request->envp[index]);
+        size_t index = 0;
+        for (; index < kMaximumEnvironmentEntries; ++index) {
+            const char* rawAssignment = request->envp[index];
+            if (rawAssignment == nullptr) break;
+            std::string assignment;
+            if (!copyBoundedString(rawAssignment, kMaximumEntryBytes,
+                                   textBudget, assignment)) return 126;
             const size_t equals = assignment.find('=');
             if (equals == std::string::npos) continue;
             const std::string key = assignment.substr(0, equals);
             if (validEnvKey(key)) environment.variables[key] = assignment.substr(equals + 1);
         }
+        // Do not inspect envp[kMaximumEnvironmentEntries]. Saturation means the
+        // provider did not supply a terminator inside the bounded ABI view.
+        if (index == kMaximumEnvironmentEntries) return 126;
     }
     if (request->cwd != nullptr && *request->cwd != '\0') {
+        std::string requestedCwd;
+        if (!copyBoundedString(request->cwd, kMaximumCwdBytes,
+                               textBudget, requestedCwd)) return 126;
         // Providers normally return a guest cwd (for example `/src`), but some
         // in-process runtimes must keep a real host cwd so their own filesystem
         // APIs can validate it. Accept that native spelling only when it is
         // already contained by the broker root; otherwise treat an absolute
         // path as guest-root-relative. This prevents double-prefixing the VFS
         // root while keeping arbitrary native paths sandboxed.
-        const std::filesystem::path requested(request->cwd);
+        const std::filesystem::path requested(requestedCwd);
         std::error_code cwdError;
         const auto canonicalRequested = requested.is_absolute()
             ? std::filesystem::weakly_canonical(requested, cwdError)
