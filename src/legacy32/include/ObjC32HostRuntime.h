@@ -110,6 +110,11 @@ public:
         request = {};
         return false;
     }
+    // Lifecycle request object arguments are ownership-transferred by the host
+    // queue. The external runtime releases them only after the ARM32 callback
+    // has returned, preventing deferred UIKit/Foundation callbacks from exposing
+    // stale host objects to the guest.
+    virtual void releaseLifecycleArgument(uintptr_t) {}
     virtual core::Status installGuestCallback(uintptr_t, std::string_view, size_t) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "host Objective-C guest callbacks are unavailable");

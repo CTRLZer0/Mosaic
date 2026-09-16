@@ -199,26 +199,60 @@ public:
     }
 
     void addSubview(void* parent, void* child) override {
-        if (parent == nullptr || child == nullptr) {
-            return;
-        }
+        placeSubview(parent, child, nullptr, 0, PlatformSubviewPlacement::Front);
+    }
+
+    void placeSubview(void* parent, void* child, void* relativeTo, size_t index,
+                      PlatformSubviewPlacement placement) override {
+        if (parent == nullptr || child == nullptr) return;
         UIView* parentView = (__bridge UIView*)parent;
         UIView* childView = (__bridge UIView*)child;
-        CGRect frame = childView.frame;
-        const CGFloat parentWidth = CGRectGetWidth(parentView.bounds);
-        if (parentWidth > 32 && CGRectGetMaxX(frame) > parentWidth - 16) {
-            frame.origin.x = 16;
-            frame.size.width = parentWidth - 32;
+        const bool newlyAttached = childView.superview == nil;
+        if (childView.superview != parentView) {
+            CGRect frame = childView.frame;
+            const CGFloat parentWidth = CGRectGetWidth(parentView.bounds);
+            if (parentWidth > 32 && CGRectGetMaxX(frame) > parentWidth - 16) {
+                frame.origin.x = 16;
+                frame.size.width = parentWidth - 32;
+            }
+            if (CGRectGetHeight(parentView.bounds) > 0) {
+                frame.origin.y = CGRectGetHeight(parentView.bounds) - CGRectGetMaxY(frame);
+                childView.frame = frame;
+            }
+            childView.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                                         UIViewAutoresizingFlexibleTopMargin |
+                                         UIViewAutoresizingFlexibleBottomMargin;
         }
-        if (CGRectGetHeight(parentView.bounds) > 0) {
-            frame.origin.y = CGRectGetHeight(parentView.bounds) - CGRectGetMaxY(frame);
-            childView.frame = frame;
+        UIView* relative = relativeTo == nullptr ? nil : (__bridge UIView*)relativeTo;
+        if (relative != nil && relative.superview != parentView) relative = nil;
+        switch (placement) {
+            case PlatformSubviewPlacement::Above:
+                relative != nil ? [parentView insertSubview:childView aboveSubview:relative]
+                                : [parentView addSubview:childView];
+                break;
+            case PlatformSubviewPlacement::Below:
+                relative != nil ? [parentView insertSubview:childView belowSubview:relative]
+                                : [parentView insertSubview:childView atIndex:0];
+                break;
+            case PlatformSubviewPlacement::Back:
+                [parentView insertSubview:childView atIndex:0];
+                break;
+            case PlatformSubviewPlacement::AtIndex:
+                [parentView insertSubview:childView
+                                  atIndex:MIN(index, parentView.subviews.count)];
+                break;
+            case PlatformSubviewPlacement::Front:
+                [parentView addSubview:childView];
+                break;
         }
-        childView.autoresizingMask = UIViewAutoresizingFlexibleWidth |
-                                     UIViewAutoresizingFlexibleTopMargin |
-                                     UIViewAutoresizingFlexibleBottomMargin;
-        [parentView addSubview:childView];
-        ++attachedViewCount_;
+        if (newlyAttached) ++attachedViewCount_;
+    }
+
+    void removeFromSuperview(void* child) override {
+        if (child == nullptr) return;
+        UIView* childView = (__bridge UIView*)child;
+        if (childView.superview != nil && attachedViewCount_ != 0) --attachedViewCount_;
+        [childView removeFromSuperview];
     }
 
     void setLabelText(void* label, void* text) override {

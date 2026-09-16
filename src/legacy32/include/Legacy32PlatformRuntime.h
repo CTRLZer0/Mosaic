@@ -108,6 +108,7 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     core::Status continueUIKitStoryboardBootstrap(Arm32State& state);
     core::Status scheduleUIApplicationLaunch(Arm32State& state);
     core::Status runUIKitMainLoopSlice(Arm32State& state);
+    core::Status scheduleDueDeferredObjCCallback(Arm32State& state, bool& scheduled);
 
     const Dyld32PlatformImportRegistry& imports_;
     AOT32MemoryArena& memory_;
@@ -166,6 +167,18 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     };
     std::vector<DispatchCallbackContext> dispatchCallbackStack_;
     std::vector<DeferredDispatchBlock> deferredDispatchBlocks_;
+    struct DeferredObjCCallback {
+        uint64_t dueTimeMicros = 0;
+        uint32_t receiver = 0;
+        ObjC32MethodABI method{};
+        uint32_t argument = 0;
+        bool hasArgument = false;
+    };
+    struct DeferredObjCCallbackContext {
+        uint32_t returnAddress = 0;
+    };
+    std::vector<DeferredObjCCallback> deferredObjCCallbacks_;
+    std::vector<DeferredObjCCallbackContext> deferredObjCCallbackStack_;
     uint32_t nextDispatchSemaphoreHandle_ = 0xf0ffd000U;
     std::unordered_map<uint32_t, int64_t> dispatchSemaphores_;
     enum class GuestThreadRunState : uint8_t {
@@ -238,6 +251,7 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
         uint32_t resultR1 = 0;
         uint32_t resultR2 = 0;
         uint32_t resultR3 = 0;
+        uintptr_t retainedHostArgument = 0;
     };
     std::vector<UIKitLifecycleCallbackContext> uikitLifecycleCallbackStack_;
     struct UIKitTableReloadContext {

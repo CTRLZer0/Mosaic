@@ -13,6 +13,8 @@ struct WindowRect {
     double height = 0;
 };
 
+enum class PlatformSubviewPlacement { Front, Back, Above, Below, AtIndex };
+
 enum class PlatformWindowBackend {
     Headless,
     UIKit,
@@ -34,6 +36,14 @@ public:
         setViewFrame(window, frame);
     }
     virtual void addSubview(void* parent, void* child) = 0;
+    virtual void placeSubview(void* parent, void* child, void* relativeTo, size_t index,
+                              PlatformSubviewPlacement placement) {
+        (void)relativeTo;
+        (void)index;
+        (void)placement;
+        addSubview(parent, child);
+    }
+    virtual void removeFromSuperview(void*) {}
     virtual void setLabelText(void* label, void* text) = 0;
     virtual void setLabelTextUTF8(void*, std::string_view) {}
     virtual void setLabelAlignment(void* label, uint64_t alignment) = 0;

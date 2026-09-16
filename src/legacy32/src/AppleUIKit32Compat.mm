@@ -126,8 +126,15 @@ void enqueueGuestLifecycle(id object, std::string_view selector, id argument = n
     const uint32_t guestObject = guestObjectForHost(object);
     if (guestObject == 0 || selector.empty())
         return;
-    const uintptr_t hostArgument =
-        argument == nil ? 0U : reinterpret_cast<uintptr_t>((__bridge void*)argument);
+    uintptr_t hostArgument = 0U;
+    if (argument != nil) {
+        // Foundation may release callback arguments as soon as the native call
+        // stack unwinds. Keep a strong ownership token until Legacy32 finishes
+        // the corresponding ARM32 callback; otherwise deferred delivery can feed
+        // a dangling arm64e pointer into objc_setAssociatedObject.
+        CFTypeRef retained = CFRetain((__bridge CFTypeRef)argument);
+        hostArgument = reinterpret_cast<uintptr_t>(retained);
+    }
     std::scoped_lock lock(gLifecycleRequestMutex);
     gLifecycleRequests.push_back({guestObject, std::string(selector), hostArgument});
 }
@@ -215,23 +222,104 @@ NSMutableArray* mutableSubviews(id self, bool create) {
     return children;
 }
 
-void detachFromSuperview(id child) {
+bool wouldCreateSubviewCycle(id parent, id child) {
+    for (id ancestor = parent; ancestor != nil;
+         ancestor = objc_getAssociatedObject(ancestor, &gSuperviewKey)) {
+        if (ancestor == child) return true;
+    }
+    return false;
+}
+
+void detachSubviewState(id child, bool detachPresenter) {
     id parent = objc_getAssociatedObject(child, &gSuperviewKey);
     if (parent != nil) {
         [mutableSubviews(parent, false) removeObjectIdenticalTo:child];
         objc_setAssociatedObject(child, &gSuperviewKey, nil, OBJC_ASSOCIATION_ASSIGN);
     }
+    if (detachPresenter) {
+        const MosaicUIKitHandle handle = presenterHandle(child);
+        if (handle != 0) MosaicUIKitPresenterRemoveFromSuperview(handle);
+    }
+}
+
+void placeSubview(id parent, id child, id sibling, uint32_t requestedIndex,
+                  MosaicUIKitSubviewPlacement placement) {
+    if (parent == nil || child == nil || parent == child || wouldCreateSubviewCycle(parent, child))
+        return;
+    NSMutableArray* children = mutableSubviews(parent, true);
+    if ((placement == MOSAIC_UIKIT_SUBVIEW_ABOVE || placement == MOSAIC_UIKIT_SUBVIEW_BELOW) &&
+        (sibling == nil || [children indexOfObjectIdenticalTo:sibling] == NSNotFound || sibling == child))
+        return;
+
+    detachSubviewState(child, false);
+    children = mutableSubviews(parent, true);
+    NSUInteger index = children.count;
+    switch (placement) {
+        case MOSAIC_UIKIT_SUBVIEW_BACK:
+            index = 0;
+            break;
+        case MOSAIC_UIKIT_SUBVIEW_AT_INDEX:
+            index = MIN(static_cast<NSUInteger>(requestedIndex), children.count);
+            break;
+        case MOSAIC_UIKIT_SUBVIEW_ABOVE:
+        case MOSAIC_UIKIT_SUBVIEW_BELOW: {
+            const NSUInteger siblingIndex = [children indexOfObjectIdenticalTo:sibling];
+            if (siblingIndex == NSNotFound) return;
+            index = siblingIndex + (placement == MOSAIC_UIKIT_SUBVIEW_ABOVE ? 1U : 0U);
+            break;
+        }
+        case MOSAIC_UIKIT_SUBVIEW_FRONT:
+            break;
+    }
+    [children insertObject:child atIndex:index];
+    objc_setAssociatedObject(child, &gSuperviewKey, parent, OBJC_ASSOCIATION_ASSIGN);
+
+    const MosaicUIKitHandle parentHandle = ensureViewHandle(parent, CGRectMake(0.0, 0.0, 0.0, 0.0));
+    const MosaicUIKitHandle childHandle = ensureViewHandle(child, CGRectMake(0.0, 0.0, 0.0, 0.0));
+    const MosaicUIKitHandle siblingHandle = sibling != nil ? presenterHandle(sibling) : 0;
+    MosaicUIKitPresenterPlaceSubview(parentHandle, childHandle, siblingHandle,
+                                     static_cast<size_t>(index), placement);
 }
 
 void viewAddSubview(id self, SEL, id child) {
-    if (child == nil || child == self)
+    placeSubview(self, child, nil, 0, MOSAIC_UIKIT_SUBVIEW_FRONT);
+}
+
+void viewInsertSubviewAtIndex(id self, SEL, id child, uint32_t index) {
+    placeSubview(self, child, nil, index, MOSAIC_UIKIT_SUBVIEW_AT_INDEX);
+}
+
+void viewInsertSubviewAbove(id self, SEL, id child, id sibling) {
+    placeSubview(self, child, sibling, 0, MOSAIC_UIKIT_SUBVIEW_ABOVE);
+}
+
+void viewInsertSubviewBelow(id self, SEL, id child, id sibling) {
+    placeSubview(self, child, sibling, 0, MOSAIC_UIKIT_SUBVIEW_BELOW);
+}
+
+void viewBringSubviewToFront(id self, SEL, id child) {
+    if (objc_getAssociatedObject(child, &gSuperviewKey) != self) return;
+    placeSubview(self, child, nil, 0, MOSAIC_UIKIT_SUBVIEW_FRONT);
+}
+
+void viewSendSubviewToBack(id self, SEL, id child) {
+    if (objc_getAssociatedObject(child, &gSuperviewKey) != self) return;
+    placeSubview(self, child, nil, 0, MOSAIC_UIKIT_SUBVIEW_BACK);
+}
+
+void viewExchangeSubviews(id self, SEL, uint32_t first, uint32_t second) {
+    NSMutableArray* children = mutableSubviews(self, false);
+    if (children == nil || first >= children.count || second >= children.count || first == second)
         return;
-    detachFromSuperview(child);
-    [mutableSubviews(self, true) addObject:child];
-    MosaicUIKitHandle parent = ensureViewHandle(self, CGRectMake(0.0, 0.0, 0.0, 0.0));
-    MosaicUIKitHandle childHandle = ensureViewHandle(child, CGRectMake(0.0, 0.0, 0.0, 0.0));
-    MosaicUIKitPresenterAddSubview(parent, childHandle);
-    objc_setAssociatedObject(child, &gSuperviewKey, self, OBJC_ASSOCIATION_ASSIGN);
+    [children exchangeObjectAtIndex:first withObjectAtIndex:second];
+    const MosaicUIKitHandle parentHandle = presenterHandle(self);
+    for (NSUInteger index = 0; index < children.count; ++index) {
+        const MosaicUIKitHandle childHandle = presenterHandle(children[index]);
+        if (parentHandle != 0 && childHandle != 0) {
+            MosaicUIKitPresenterPlaceSubview(parentHandle, childHandle, 0, index,
+                                             MOSAIC_UIKIT_SUBVIEW_AT_INDEX);
+        }
+    }
 }
 
 id viewSuperview(id self, SEL) {
@@ -406,7 +494,7 @@ id viewWithTag(id self, SEL, NSInteger tag) {
 }
 
 void viewRemoveFromSuperview(id self, SEL) {
-    detachFromSuperview(self);
+    detachSubviewState(self, true);
 }
 
 void viewInvalidate(id, SEL) {
@@ -1383,6 +1471,18 @@ void registerUIView() {
     addInstanceMethod(cls, "center", reinterpret_cast<IMP>(viewCenter), "{CGPoint=dd}@:");
     addInstanceMethod(cls, "setCenter:", reinterpret_cast<IMP>(viewSetCenter), "v@:{CGPoint=dd}");
     addInstanceMethod(cls, "addSubview:", reinterpret_cast<IMP>(viewAddSubview), "v@:@");
+    addInstanceMethod(cls, "insertSubview:atIndex:", reinterpret_cast<IMP>(viewInsertSubviewAtIndex),
+                      "v@:@I");
+    addInstanceMethod(cls, "insertSubview:aboveSubview:", reinterpret_cast<IMP>(viewInsertSubviewAbove),
+                      "v@:@@");
+    addInstanceMethod(cls, "insertSubview:belowSubview:", reinterpret_cast<IMP>(viewInsertSubviewBelow),
+                      "v@:@@");
+    addInstanceMethod(cls, "bringSubviewToFront:", reinterpret_cast<IMP>(viewBringSubviewToFront),
+                      "v@:@");
+    addInstanceMethod(cls, "sendSubviewToBack:", reinterpret_cast<IMP>(viewSendSubviewToBack),
+                      "v@:@");
+    addInstanceMethod(cls, "exchangeSubviewAtIndex:withSubviewAtIndex:",
+                      reinterpret_cast<IMP>(viewExchangeSubviews), "v@:II");
     addInstanceMethod(cls, "superview", reinterpret_cast<IMP>(viewSuperview), "@@:");
     addInstanceMethod(cls, "setHidden:", reinterpret_cast<IMP>(viewSetHidden), "v@:B");
     addInstanceMethod(cls, "isHidden", reinterpret_cast<IMP>(viewIsHidden), "B@:");
@@ -2031,6 +2131,15 @@ bool consumeAppleUIKit32CompatLifecycleRequest(AppleUIKit32LifecycleRequest& req
     return true;
 #else
     return false;
+#endif
+}
+
+void releaseAppleUIKit32CompatLifecycleArgument(uintptr_t hostArgument) {
+#if TARGET_OS_OSX
+    if (hostArgument != 0U)
+        CFRelease(reinterpret_cast<CFTypeRef>(hostArgument));
+#else
+    (void)hostArgument;
 #endif
 }
 

@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace mosaic::appkit::detail {
 namespace {
@@ -102,24 +103,96 @@ public:
     }
 
     void addSubview(MosaicUIKitHandle parent, MosaicUIKitHandle child) {
+        placeSubview(parent, child, 0, 0, MOSAIC_UIKIT_SUBVIEW_FRONT);
+    }
+
+    void placeSubview(MosaicUIKitHandle parent, MosaicUIKitHandle child,
+                      MosaicUIKitHandle relativeTo, size_t requestedIndex,
+                      MosaicUIKitSubviewPlacement placement) {
         std::scoped_lock lock(mutex_);
         auto* parentState = find(parent);
         auto* childState = find(child);
         if (parentState == nullptr || childState == nullptr || parent == child) return;
+
+        // UIKit view hierarchies are trees. Reject cycles before mutating either
+        // semantic state or the host backend.
+        for (MosaicUIKitHandle ancestor = parent; ancestor != 0;) {
+            if (ancestor == child) return;
+            const auto* state = find(ancestor);
+            if (state == nullptr) break;
+            ancestor = state->superview;
+        }
+
+        if (childState->superview != 0) {
+            if (auto* oldParent = find(childState->superview); oldParent != nullptr) {
+                std::erase(oldParent->children, child);
+            }
+        }
+        std::erase(parentState->children, child);
+
+        size_t insertionIndex = parentState->children.size();
+        if (placement == MOSAIC_UIKIT_SUBVIEW_BACK) {
+            insertionIndex = 0;
+        } else if (placement == MOSAIC_UIKIT_SUBVIEW_AT_INDEX) {
+            insertionIndex = std::min(requestedIndex, parentState->children.size());
+        } else if (placement == MOSAIC_UIKIT_SUBVIEW_ABOVE ||
+                   placement == MOSAIC_UIKIT_SUBVIEW_BELOW) {
+            const auto relative = std::find(parentState->children.begin(),
+                                            parentState->children.end(), relativeTo);
+            if (relative != parentState->children.end()) {
+                insertionIndex = static_cast<size_t>(relative - parentState->children.begin());
+                if (placement == MOSAIC_UIKIT_SUBVIEW_ABOVE) ++insertionIndex;
+            }
+        }
+        parentState->children.insert(parentState->children.begin() +
+                                         static_cast<std::ptrdiff_t>(insertionIndex),
+                                     child);
+        childState->superview = parent;
+
         void* hostParent = parentState->hostObject;
         if (parentState->kind == MOSAIC_UIKIT_OBJECT_WINDOW) {
             hostParent = platformWindowPresenter().windowContentView(parentState->hostObject);
         }
-        platformWindowPresenter().addSubview(hostParent, childState->hostObject);
-        childState->superview = parent;
-        if (presenterTraceEnabled())
+        void* hostRelative = nullptr;
+        if (const auto* relativeState = find(relativeTo); relativeState != nullptr &&
+            relativeState->superview == parent) {
+            hostRelative = relativeState->hostObject;
+        }
+        platformWindowPresenter().placeSubview(hostParent, childState->hostObject,
+                                               hostRelative, insertionIndex,
+                                               platformPlacement(placement));
+        if (presenterTraceEnabled()) {
             std::fprintf(stderr,
-                         "[uikit-presenter] add-subview parent=%llu kind=%u child=%llu kind=%u child-frame=%.0f,%.0f %.0fx%.0f\n",
+                         "[uikit-presenter] place-subview parent=%llu child=%llu index=%zu placement=%u frame=%.0f,%.0f %.0fx%.0f\n",
                          static_cast<unsigned long long>(parent),
-                         static_cast<unsigned>(parentState->kind),
-                         static_cast<unsigned long long>(child),
-                         static_cast<unsigned>(childState->kind), childState->frame.x,
+                         static_cast<unsigned long long>(child), insertionIndex,
+                         static_cast<unsigned>(placement), childState->frame.x,
                          childState->frame.y, childState->frame.width, childState->frame.height);
+        }
+    }
+
+    void removeFromSuperview(MosaicUIKitHandle child) {
+        std::scoped_lock lock(mutex_);
+        auto* childState = find(child);
+        if (childState == nullptr || childState->superview == 0) return;
+        if (auto* parentState = find(childState->superview); parentState != nullptr) {
+            std::erase(parentState->children, child);
+        }
+        platformWindowPresenter().removeFromSuperview(childState->hostObject);
+        childState->superview = 0;
+    }
+
+    size_t subviewCount(MosaicUIKitHandle parent) {
+        std::scoped_lock lock(mutex_);
+        const auto* state = find(parent);
+        return state != nullptr ? state->children.size() : 0;
+    }
+
+    MosaicUIKitHandle subviewAtIndex(MosaicUIKitHandle parent, size_t index) {
+        std::scoped_lock lock(mutex_);
+        const auto* state = find(parent);
+        if (state == nullptr || index >= state->children.size()) return 0;
+        return state->children[index];
     }
 
     void setLabelText(MosaicUIKitHandle label, const char* text) {
@@ -238,7 +311,19 @@ public:
 private:
     struct StoredState : UIKitObjectState {
         MosaicUIKitHandle contentView = 0;
+        std::vector<MosaicUIKitHandle> children;
     };
+
+    static PlatformSubviewPlacement platformPlacement(MosaicUIKitSubviewPlacement placement) {
+        switch (placement) {
+            case MOSAIC_UIKIT_SUBVIEW_BACK: return PlatformSubviewPlacement::Back;
+            case MOSAIC_UIKIT_SUBVIEW_ABOVE: return PlatformSubviewPlacement::Above;
+            case MOSAIC_UIKIT_SUBVIEW_BELOW: return PlatformSubviewPlacement::Below;
+            case MOSAIC_UIKIT_SUBVIEW_AT_INDEX: return PlatformSubviewPlacement::AtIndex;
+            case MOSAIC_UIKIT_SUBVIEW_FRONT: return PlatformSubviewPlacement::Front;
+        }
+        return PlatformSubviewPlacement::Front;
+    }
 
     static WindowRect toPlatformRect(const MosaicUIKitRect& rect) {
         return {rect.x, rect.y, rect.width, rect.height};
@@ -314,6 +399,25 @@ MosaicUIKitRect MosaicUIKitPresenterFrame(MosaicUIKitHandle object) {
 
 void MosaicUIKitPresenterAddSubview(MosaicUIKitHandle parent, MosaicUIKitHandle child) {
     mosaic::appkit::detail::UIKitPresenter::shared().addSubview(parent, child);
+}
+
+void MosaicUIKitPresenterPlaceSubview(MosaicUIKitHandle parent, MosaicUIKitHandle child,
+                                      MosaicUIKitHandle relativeTo, size_t index,
+                                      MosaicUIKitSubviewPlacement placement) {
+    mosaic::appkit::detail::UIKitPresenter::shared().placeSubview(parent, child, relativeTo, index,
+                                                                  placement);
+}
+
+void MosaicUIKitPresenterRemoveFromSuperview(MosaicUIKitHandle child) {
+    mosaic::appkit::detail::UIKitPresenter::shared().removeFromSuperview(child);
+}
+
+size_t MosaicUIKitPresenterSubviewCount(MosaicUIKitHandle parent) {
+    return mosaic::appkit::detail::UIKitPresenter::shared().subviewCount(parent);
+}
+
+MosaicUIKitHandle MosaicUIKitPresenterSubviewAtIndex(MosaicUIKitHandle parent, size_t index) {
+    return mosaic::appkit::detail::UIKitPresenter::shared().subviewAtIndex(parent, index);
 }
 
 void MosaicUIKitPresenterSetLabelText(MosaicUIKitHandle label, const char* utf8Text) {

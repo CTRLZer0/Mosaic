@@ -31,6 +31,14 @@ typedef enum MosaicUIKitPixelFormat {
     MOSAIC_UIKIT_PIXEL_FORMAT_XRGB1555_LE = 1,
 } MosaicUIKitPixelFormat;
 
+typedef enum MosaicUIKitSubviewPlacement {
+    MOSAIC_UIKIT_SUBVIEW_FRONT = 0,
+    MOSAIC_UIKIT_SUBVIEW_BACK = 1,
+    MOSAIC_UIKIT_SUBVIEW_ABOVE = 2,
+    MOSAIC_UIKIT_SUBVIEW_BELOW = 3,
+    MOSAIC_UIKIT_SUBVIEW_AT_INDEX = 4,
+} MosaicUIKitSubviewPlacement;
+
 /// Resets all presenter-owned semantic state. Platform objects remain owned by
 /// the platform presenter and are released according to that backend's policy.
 void MosaicUIKitPresenterReset(void);
@@ -44,6 +52,12 @@ MosaicUIKitHandle MosaicUIKitPresenterWindowContentView(MosaicUIKitHandle window
 void MosaicUIKitPresenterSetFrame(MosaicUIKitHandle object, MosaicUIKitRect frame);
 MosaicUIKitRect MosaicUIKitPresenterFrame(MosaicUIKitHandle object);
 void MosaicUIKitPresenterAddSubview(MosaicUIKitHandle parent, MosaicUIKitHandle child);
+void MosaicUIKitPresenterPlaceSubview(MosaicUIKitHandle parent, MosaicUIKitHandle child,
+                                      MosaicUIKitHandle relativeTo, size_t index,
+                                      MosaicUIKitSubviewPlacement placement);
+void MosaicUIKitPresenterRemoveFromSuperview(MosaicUIKitHandle child);
+size_t MosaicUIKitPresenterSubviewCount(MosaicUIKitHandle parent);
+MosaicUIKitHandle MosaicUIKitPresenterSubviewAtIndex(MosaicUIKitHandle parent, size_t index);
 void MosaicUIKitPresenterSetLabelText(MosaicUIKitHandle label, const char* utf8Text);
 void MosaicUIKitPresenterSetLabelAlignment(MosaicUIKitHandle label, uint64_t alignment);
 void MosaicUIKitPresenterSetViewImageData(MosaicUIKitHandle object, const void* bytes, size_t length);

@@ -28,6 +28,7 @@ void bindAppleUIKit32CompatGuestObject(uintptr_t hostObject, uint32_t guestObjec
 bool installAppleUIKit32CompatGuestCallback(uintptr_t hostObject, std::string_view selector,
                                              size_t objectArgumentCount);
 bool consumeAppleUIKit32CompatLifecycleRequest(AppleUIKit32LifecycleRequest& request);
+void releaseAppleUIKit32CompatLifecycleArgument(uintptr_t hostArgument);
 void applyAppleUIKit32CompatImageToView(uintptr_t hostView, uintptr_t hostImage);
 bool presentAppleUIKit32CompatBitmap(uintptr_t hostView, std::span<const uint8_t> bytes,
                                       uint32_t width, uint32_t height, uint32_t bytesPerRow,

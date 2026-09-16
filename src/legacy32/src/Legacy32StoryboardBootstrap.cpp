@@ -20,6 +20,7 @@ namespace {
 constexpr uint32_t kUIKitLifecycleContinuation = 0xf0fff000U;
 constexpr uint32_t kUIKitStoryboardContinuation = 0xf0fff02cU;
 constexpr uint32_t kUIKitMainLoopContinuation = 0xf0fff030U;
+constexpr uint32_t kDeferredObjCCallbackContinuation = 0xf0fff034U;
 constexpr uint8_t kUILifecycleDidFinish = 1U;
 constexpr uint8_t kUILifecycleRunning = 3U;
 
@@ -353,6 +354,38 @@ core::Status Legacy32PlatformRuntime::scheduleUIApplicationLaunch(Arm32State& st
     pendingGuestTransfer_ = AOT32GuestTransfer{method->guestIMP};
     return core::Status::ok();
 }
+core::Status Legacy32PlatformRuntime::scheduleDueDeferredObjCCallback(Arm32State& state,
+                                                                      bool& scheduled) {
+    scheduled = false;
+    if (deferredObjCCallbacks_.empty()) return core::Status::ok();
+    const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    const auto due = std::min_element(
+        deferredObjCCallbacks_.begin(), deferredObjCCallbacks_.end(),
+        [](const DeferredObjCCallback& lhs, const DeferredObjCCallback& rhs) {
+            return lhs.dueTimeMicros < rhs.dueTimeMicros;
+        });
+    if (due == deferredObjCCallbacks_.end() || due->dueTimeMicros > now)
+        return core::Status::ok();
+
+    DeferredObjCCallback callback = *due;
+    deferredObjCCallbacks_.erase(due);
+    if (callback.receiver == 0U || callback.method.guestIMP == 0U ||
+        callback.method.guestSelectorAddress == 0U) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "deferred Objective-C callback is incomplete");
+    }
+    deferredObjCCallbackStack_.push_back({state.lr});
+    state.r[0] = callback.receiver;
+    state.r[1] = callback.method.guestSelectorAddress;
+    state.r[2] = callback.hasArgument ? callback.argument : 0U;
+    state.r[3] = 0U;
+    state.lr = kDeferredObjCCallbackContinuation;
+    pendingGuestTransfer_ = AOT32GuestTransfer{callback.method.guestIMP};
+    scheduled = true;
+    return core::Status::ok();
+}
+
 core::Status Legacy32PlatformRuntime::runUIKitMainLoopSlice(Arm32State& state) {
     MosaicUIKitPresenterPumpEvents();
     state.lr = kUIKitMainLoopContinuation;
@@ -396,6 +429,8 @@ core::Status Legacy32PlatformRuntime::runUIKitMainLoopSlice(Arm32State& state) {
     auto status = schedulePendingUIKitLifecycle(state, true, scheduled);
     if (!status || scheduled) return status;
     status = schedulePendingUIKitTableReload(state, true, scheduled);
+    if (!status || scheduled) return status;
+    status = scheduleDueDeferredObjCCallback(state, scheduled);
     if (!status || scheduled) return status;
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
     state.r[0] = 0U;

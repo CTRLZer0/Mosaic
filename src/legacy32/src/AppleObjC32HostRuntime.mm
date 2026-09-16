@@ -248,6 +248,10 @@ public:
         return true;
     }
 
+    void releaseLifecycleArgument(uintptr_t hostArgument) override {
+        detail::releaseAppleUIKit32CompatLifecycleArgument(hostArgument);
+    }
+
     core::Status installGuestCallback(uintptr_t hostObject, std::string_view selector,
                                       size_t objectArgumentCount) override {
         if (!detail::installAppleUIKit32CompatGuestCallback(hostObject, selector,

@@ -122,9 +122,53 @@ public:
     }
 
     void addSubview(void* parent, void* child) override {
+        placeSubview(parent, child, nullptr, 0, PlatformSubviewPlacement::Front);
+    }
+
+    void placeSubview(void* parent, void* child, void* relativeTo, size_t index,
+                      PlatformSubviewPlacement placement) override {
         if (parent == nullptr || child == nullptr) return;
-        [(__bridge NSView*)parent addSubview:(__bridge NSView*)child];
-        ++attachedViewCount_;
+        NSView* parentView = (__bridge NSView*)parent;
+        NSView* childView = (__bridge NSView*)child;
+        const bool newlyAttached = childView.superview == nil;
+        NSView* relative = relativeTo == nullptr ? nil : (__bridge NSView*)relativeTo;
+        if (relative != nil && relative.superview != parentView) relative = nil;
+
+        switch (placement) {
+            case PlatformSubviewPlacement::Above:
+                [parentView addSubview:childView positioned:NSWindowAbove relativeTo:relative];
+                break;
+            case PlatformSubviewPlacement::Below:
+                [parentView addSubview:childView positioned:NSWindowBelow relativeTo:relative];
+                break;
+            case PlatformSubviewPlacement::Back:
+                [parentView addSubview:childView positioned:NSWindowBelow relativeTo:nil];
+                break;
+            case PlatformSubviewPlacement::AtIndex: {
+                NSArray<NSView*>* siblings = parentView.subviews;
+                if (index == 0) {
+                    [parentView addSubview:childView positioned:NSWindowBelow relativeTo:nil];
+                } else if (index >= siblings.count) {
+                    [parentView addSubview:childView positioned:NSWindowAbove relativeTo:nil];
+                } else {
+                    NSView* anchor = siblings[index];
+                    if (anchor == childView && index + 1 < siblings.count) anchor = siblings[index + 1];
+                    [parentView addSubview:childView positioned:NSWindowBelow relativeTo:anchor];
+                }
+                break;
+            }
+            case PlatformSubviewPlacement::Front:
+                [parentView addSubview:childView positioned:NSWindowAbove relativeTo:nil];
+                break;
+        }
+        if (newlyAttached) ++attachedViewCount_;
+    }
+
+    void removeFromSuperview(void* child) override {
+        if (child == nullptr) return;
+        NSView* childView = (__bridge NSView*)child;
+        if (childView.superview != nil && attachedViewCount_ != 0) --attachedViewCount_;
+        [childView removeFromSuperview];
     }
 
     void setLabelText(void* label, void* text) override {

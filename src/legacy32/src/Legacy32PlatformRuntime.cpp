@@ -53,6 +53,7 @@ constexpr uint32_t kAudioQueueCallbackContinuation = 0xf0fff024U;
 constexpr uint32_t kUIKitLayerContinuation = 0xf0fff028U;
 constexpr uint32_t kUIKitStoryboardContinuation = 0xf0fff02cU;
 constexpr uint32_t kUIKitMainLoopContinuation = 0xf0fff030U;
+constexpr uint32_t kDeferredObjCCallbackContinuation = 0xf0fff034U;
 constexpr uint32_t kDispatchMainQueueHandle = 0xf0ffe100U;
 constexpr uint32_t kDispatchGlobalQueueHandle = 0xf0ffe104U;
 constexpr uint8_t kUILifecycleIdle = 0U;
@@ -518,7 +519,8 @@ bool Legacy32PlatformRuntime::ownsTarget(uint32_t guestAddress) const {
            guestAddress == kAudioQueueCallbackContinuation ||
            guestAddress == kUIKitLayerContinuation ||
            guestAddress == kUIKitStoryboardContinuation ||
-           guestAddress == kUIKitMainLoopContinuation;
+           guestAddress == kUIKitMainLoopContinuation ||
+           guestAddress == kDeferredObjCCallbackContinuation;
 }
 
 core::Status Legacy32PlatformRuntime::ensurePlatformDataPage(uint32_t guestAddress) {
@@ -821,17 +823,27 @@ core::Status Legacy32PlatformRuntime::schedulePendingUIKitLifecycle(Arm32State& 
 
     ObjC32HostLifecycleRequest request;
     while (objcRuntime_->consumeLifecycleRequest(request)) {
+        const auto releaseRequestArgument = [&]() {
+            if (request.hostArgument != 0U) {
+                objcRuntime_->releaseLifecycleArgument(request.hostArgument);
+                request.hostArgument = 0U;
+            }
+        };
         const auto method = guestInstanceMethod(request.guestObject, request.selector);
-        if (!method.has_value())
+        if (!method.has_value()) {
+            releaseRequestArgument();
             continue;
+        }
         if (method->guestIMP == 0 || method->guestSelectorAddress == 0) {
+            releaseRequestArgument();
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "Legacy32 UIKit lifecycle method is incomplete");
         }
         if (createContext) {
             uikitLifecycleCallbackStack_.push_back(
-                {state.lr, state.r[0], state.r[1], state.r[2], state.r[3]});
+                {state.lr, state.r[0], state.r[1], state.r[2], state.r[3], 0U});
         } else if (uikitLifecycleCallbackStack_.empty()) {
+            releaseRequestArgument();
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "Legacy32 UIKit lifecycle continuation has no context");
         }
@@ -841,8 +853,12 @@ core::Status Legacy32PlatformRuntime::schedulePendingUIKitLifecycle(Arm32State& 
         if (request.hostArgument != 0U) {
             auto argumentStatus =
                 proxyForHost(request.hostArgument, ObjC32ProxyKind::Object, state.r[2]);
-            if (!argumentStatus)
+            if (!argumentStatus) {
+                releaseRequestArgument();
                 return argumentStatus;
+            }
+            uikitLifecycleCallbackStack_.back().retainedHostArgument = request.hostArgument;
+            request.hostArgument = 0U;
         }
         state.r[3] = 0U;
         state.lr = kUIKitHostLifecycleContinuation;
@@ -1084,7 +1100,8 @@ core::Status Legacy32PlatformRuntime::invoke(uint32_t guestAddress, Arm32State& 
         guestAddress == kAudioQueueCallbackContinuation ||
         guestAddress == kUIKitLayerContinuation ||
         guestAddress == kUIKitStoryboardContinuation ||
-        guestAddress == kUIKitMainLoopContinuation) {
+        guestAddress == kUIKitMainLoopContinuation ||
+        guestAddress == kDeferredObjCCallbackContinuation) {
         return invokeRuntimeContinuation(guestAddress, state);
     }
     const auto* entry = imports_.find(guestAddress);
@@ -2156,6 +2173,17 @@ core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAd
         return continueUIKitStoryboardBootstrap(state);
     if (guestAddress == kUIKitMainLoopContinuation)
         return runUIKitMainLoopSlice(state);
+    if (guestAddress == kDeferredObjCCallbackContinuation) {
+        if (deferredObjCCallbackStack_.empty()) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "Legacy32 deferred Objective-C callback has no context");
+        }
+        const auto context = deferredObjCCallbackStack_.back();
+        deferredObjCCallbackStack_.pop_back();
+        state.r[0] = 0U;
+        state.lr = context.returnAddress;
+        return core::Status::ok();
+    }
     if (guestAddress == kPthreadThreadExitContinuation)
         return finishCurrentGuestThread(state);
     if (guestAddress == kUIKitTableContinuation) {
@@ -2250,6 +2278,11 @@ core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAd
             return core::Status::error(
                 core::StatusCode::IntegrityFailure,
                 "Legacy32 UIKit lifecycle continuation has no active context");
+        }
+        auto& activeContext = uikitLifecycleCallbackStack_.back();
+        if (activeContext.retainedHostArgument != 0U && objcRuntime_) {
+            objcRuntime_->releaseLifecycleArgument(activeContext.retainedHostArgument);
+            activeContext.retainedHostArgument = 0U;
         }
         bool scheduled = false;
         auto status = schedulePendingUIKitLifecycle(state, false, scheduled);
@@ -2711,6 +2744,23 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
         return proxyForHost(bundleObject, ObjC32ProxyKind::Object, state.r[0]);
     }
 
+    if (!structureReturn && !classMethod && className == "NSBundle" &&
+        (selectorName == "load" || selectorName == "principalClass")) {
+        Legacy32FoundationBundleBridge bundleBridge(files_, objcRuntime_.get(), guestBundlePath_);
+        std::string principalName;
+        status = bundleBridge.principalClassName(hostReceiver, principalName);
+        if (!status) return status;
+        const auto guestClass = principalName.empty()
+            ? std::optional<uint32_t>{}
+            : objcCatalog_.guestClassAddress(principalName);
+        if (selectorName == "load") {
+            state.r[0] = guestClass.has_value() ? 1U : 0U;
+            return core::Status::ok();
+        }
+        state.r[0] = guestClass.value_or(0U);
+        return core::Status::ok();
+    }
+
     if (!structureReturn && classMethod && className == "NSString" &&
         selectorName == "stringWithFormat:") {
         return invokeNSStringFormat(state);
@@ -3143,6 +3193,45 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
         return objcRuntime_->installGuestCallback(target, callbackName, objectArguments);
     };
 
+    if (!classMethod && selectorName == "performSelector:withObject:afterDelay:") {
+        if (hostArguments.size() != 3U || hostArguments[2].bytes.size() < sizeof(double)) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "delayed performSelector callback ABI is incomplete");
+        }
+        const uintptr_t callbackSelector =
+            static_cast<uintptr_t>(decodeUnsigned(hostArguments[0].bytes));
+        if (callbackSelector != 0U) {
+            std::string callbackName;
+            status = objcRuntime_->selectorName(callbackSelector, callbackName);
+            if (!status) return status;
+            const size_t objectArguments =
+                static_cast<size_t>(std::count(callbackName.begin(), callbackName.end(), ':'));
+            if (objectArguments > 1U) {
+                return unsupported("delayed performSelector callback has more than one object argument: " +
+                                   callbackName);
+            }
+            if (const auto method = guestInstanceMethod(receiverValue, callbackName);
+                method.has_value()) {
+                double delaySeconds = 0.0;
+                std::memcpy(&delaySeconds, hostArguments[2].bytes.data(), sizeof(delaySeconds));
+                if (!std::isfinite(delaySeconds))
+                    return invalid("delayed performSelector received a non-finite delay");
+                constexpr double kMaximumDelaySeconds = 7.0 * 24.0 * 60.0 * 60.0;
+                delaySeconds = std::clamp(delaySeconds, 0.0, kMaximumDelaySeconds);
+                const uint64_t delayMicros = static_cast<uint64_t>(delaySeconds * 1'000'000.0);
+                const uint64_t now = monotonicMicros();
+                const uint64_t due = delayMicros > std::numeric_limits<uint64_t>::max() - now
+                    ? std::numeric_limits<uint64_t>::max()
+                    : now + delayMicros;
+                const uint32_t argument = objectArguments == 1U ? state.r[3] : 0U;
+                deferredObjCCallbacks_.push_back(
+                    DeferredObjCCallback{due, receiverValue, *method, argument, objectArguments == 1U});
+                state.r[0] = 0U;
+                return core::Status::ok();
+            }
+        }
+    }
+
     if (!classMethod && className == "NSNotificationCenter" &&
         selectorName == "addObserver:selector:name:object:") {
         status = installTargetSelectorCallback(0U, 1U, "NSNotificationCenter");
@@ -3157,6 +3246,7 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
     } else if (selectorName == "performSelector:" ||
                selectorName == "performSelector:withObject:" ||
                selectorName == "performSelector:withObject:withObject:" ||
+               selectorName == "performSelector:withObject:afterDelay:" ||
                selectorName == "performSelectorOnMainThread:withObject:waitUntilDone:") {
         if (hostArguments.empty()) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
