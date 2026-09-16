@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 #include <AOT32AArch64Emitter.h>
+#include <AOT32ExecutionABI.h>
+#include <AArch64Encoder.h>
 
 #include <cassert>
 #include <cstdint>
@@ -113,6 +115,66 @@ int main() {
         assert(AOT32AArch64Emitter::emit(block, registers, emitted));
         assert(emitted.words.size() == 1U);
         assert(emitted.words[0] == 0x31001C84U);
+    }
+
+    {
+        AOT32IRBlock block;
+        block.guestPC = 0x3800U;
+        block.guestSize = 4U;
+        block.mode = AOT32BlockMode::Thumb;
+        AOT32IRInstruction extend;
+        extend.op = AOT32IROp::SignExtendByte;
+        extend.sourceMode = AOT32BlockMode::Thumb;
+        extend.guestPC = 0x3800U;
+        extend.guestSize = 2U;
+        extend.rd = 2U;
+        extend.rm = 2U;
+        AOT32IRInstruction terminal;
+        terminal.op = AOT32IROp::BranchDirect;
+        terminal.sourceMode = AOT32BlockMode::Thumb;
+        terminal.targetMode = AOT32TargetMode::Thumb;
+        terminal.guestPC = 0x3802U;
+        terminal.guestSize = 2U;
+        terminal.targetPC = 0x3804U;
+        block.instructions = {extend, terminal};
+        AOT32EmittedBlock emitted;
+        assert(AOT32AArch64Emitter::emit(block, registers, emitted));
+        assert(emitted.words.size() == 2U);
+        uint32_t expected = 0;
+        assert(AArch64Encoder::lslImmediate32(5U, 5U, 24U, expected));
+        assert(emitted.words[0] == expected);
+        assert(AArch64Encoder::asrImmediate32(5U, 5U, 24U, expected));
+        assert(emitted.words[1] == expected);
+    }
+
+    {
+        AOT32IRBlock block;
+        block.guestPC = 0x3900U;
+        block.guestSize = 8U;
+        block.mode = AOT32BlockMode::Thumb;
+        AOT32IRInstruction vmov;
+        vmov.op = AOT32IROp::MoveCoreToSingle;
+        vmov.sourceMode = AOT32BlockMode::Thumb;
+        vmov.guestPC = 0x3900U;
+        vmov.guestSize = 4U;
+        vmov.rd = 1U; // s1
+        vmov.rm = 4U; // r4
+        AOT32IRInstruction terminal;
+        terminal.op = AOT32IROp::BranchDirect;
+        terminal.sourceMode = AOT32BlockMode::Thumb;
+        terminal.targetMode = AOT32TargetMode::Thumb;
+        terminal.guestPC = 0x3904U;
+        terminal.guestSize = 4U;
+        terminal.targetPC = 0x3908U;
+        block.instructions = {vmov, terminal};
+        AOT32EmittedBlock emitted;
+        assert(AOT32AArch64Emitter::emit(block, registers, emitted));
+        assert(emitted.words.size() == 1U);
+        uint32_t expected = 0;
+        assert(AArch64Encoder::storeUnsignedImmediate32(
+            7U, AOT32ExecutionABI::kStatePointer,
+            static_cast<uint16_t>(offsetof(Arm32State, ext) + sizeof(uint32_t)), expected));
+        assert(emitted.words[0] == expected);
     }
 
     {
