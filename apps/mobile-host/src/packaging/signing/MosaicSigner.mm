@@ -309,9 +309,10 @@ static NSData* SHA256Data(NSData* data) {
 }
 
 static NSData* SHA1Data(NSData* data) {
-    NSMutableData* digest = [NSMutableData dataWithLength:CC_SHA1_DIGEST_LENGTH];
-    CC_SHA1(data.bytes, (CC_LONG)data.length, (unsigned char*)digest.mutableBytes);
-    return digest;
+    const auto bytes = std::span<const uint8_t>(
+        static_cast<const uint8_t*>(data.bytes), static_cast<size_t>(data.length));
+    const auto digest = mosaic::platform::sha1(bytes);
+    return [NSData dataWithBytes:digest.data() length:digest.size()];
 }
 
 static NSData* CodeDirectoryHash(NSData* codeDirectory) {
