@@ -138,6 +138,36 @@ int main() {
     assert(readWord(zeroSlideMemory, textPreferred + 4U) == 0x3000U);
     assert(readWord(zeroSlideMemory, textPreferred + 8U) == 0x20U);
 
+    // Current Apple ld may use the LC_DYLD_INFO byte count itself as the end
+    // marker and omit REBASE_OPCODE_DONE. Exact EOF after a complete opcode is
+    // therefore valid, while the decoder remains strict about partial ULEBs.
+    image.dyldInfo->rebase.size = opcodes.size() - 1U;
+    GuestAddressSpace boundedStreamMemory;
+    assert(boundedStreamMemory.map(dataPreferred, GuestAddressSpace::kPageSize,
+                                   MemoryAccess::Read | MemoryAccess::Write));
+    assert(boundedStreamMemory.map(textPreferred, GuestAddressSpace::kPageSize,
+                                   MemoryAccess::Read | MemoryAccess::Write));
+    writeWord(boundedStreamMemory, dataPreferred, 0x2000U);
+    writeWord(boundedStreamMemory, textPreferred + 4U, 0x3000U);
+    writeWord(boundedStreamMemory, textPreferred + 8U, 0x20U);
+    Dyld32RebaseReport boundedReport;
+    assert(Dyld32Rebaser::apply(path.string(), image, boundedStreamMemory, 0, &boundedReport));
+    assert(boundedReport.opcodeBytes == opcodes.size() - 1U);
+    assert(boundedReport.rebaseOperations == 3U);
+
+    constexpr std::array<uint8_t, 3> truncatedULEB = {0x11U, 0x20U, 0x80U};
+    const auto malformedPath = root / "TruncatedRebase";
+    writeFile(malformedPath, truncatedULEB);
+    image.sliceSize = truncatedULEB.size();
+    image.dyldInfo->rebase.fileOffset = 0U;
+    image.dyldInfo->rebase.size = truncatedULEB.size();
+    GuestAddressSpace malformedMemory;
+    assert(malformedMemory.map(dataPreferred, GuestAddressSpace::kPageSize,
+                               MemoryAccess::Read | MemoryAccess::Write));
+    const auto malformedStatus =
+        Dyld32Rebaser::apply(malformedPath.string(), image, malformedMemory, 0, nullptr);
+    assert(!malformedStatus);
+
     std::error_code ignored;
     std::filesystem::remove_all(root, ignored);
     return 0;

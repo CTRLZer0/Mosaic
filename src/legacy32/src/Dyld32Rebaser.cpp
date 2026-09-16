@@ -364,9 +364,12 @@ core::Status Dyld32Rebaser::apply(const std::string& path,
         }
     }
 
-    if (!done && !opcodes.empty()) {
-        return invalid("ARM32 dyld rebase stream has no terminating DONE opcode");
-    }
+    // The LC_DYLD_INFO rebase range is itself a hard stream boundary. Modern
+    // Apple ld can fill that range exactly without appending REBASE_OPCODE_DONE;
+    // accepting EOF here is safe because every opcode and ULEB above has already
+    // been decoded within the declared range. Partial ULEBs/opcodes still fail at
+    // their decode site. DONE remains supported for older producers and permits
+    // only the historical bounded zero padding below.
     if (done) {
         // dyld historically permits a small amount of zero padding after DONE.
         if (opcodes.size() - cursor > 15U) {
