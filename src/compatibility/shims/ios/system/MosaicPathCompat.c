@@ -1108,8 +1108,17 @@ int mkdirat(int directoryFD, const char* path, mode_t mode) {
     if (native == NULL) { errno = ENOSYS; return -1; }
     char storage[PATH_MAX];
     const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
-    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "mkdir")) return -1;
-    return native(directoryFD, actual, mode);
+    if (actual == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(directoryFD, actual, mode);
+    char policyStorage[PATH_MAX];
+    const char* policy = mosaicOpenAtPolicyPath(directoryFD, path, policyStorage, sizeof(policyStorage));
+    MosaicAnchoredPath anchored;
+    if (policy == NULL || !mosaicPrepareAnchoredMutation(policy, "mkdir", 1, &anchored)) return -1;
+    int result = native(anchored.parentFD, anchored.leaf, mode);
+    const int savedErrno = errno;
+    mosaicAnchoredPathClose(&anchored);
+    errno = savedErrno;
+    return result;
 }
 
 __attribute__((used, visibility("default")))
@@ -1118,8 +1127,17 @@ int unlinkat(int directoryFD, const char* path, int flags) {
     if (native == NULL) { errno = ENOSYS; return -1; }
     char storage[PATH_MAX];
     const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
-    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "remove")) return -1;
-    return native(directoryFD, actual, flags);
+    if (actual == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(directoryFD, actual, flags);
+    char policyStorage[PATH_MAX];
+    const char* policy = mosaicOpenAtPolicyPath(directoryFD, path, policyStorage, sizeof(policyStorage));
+    MosaicAnchoredPath anchored;
+    if (policy == NULL || !mosaicPrepareAnchoredMutation(policy, "remove", 0, &anchored)) return -1;
+    int result = native(anchored.parentFD, anchored.leaf, flags);
+    const int savedErrno = errno;
+    mosaicAnchoredPathClose(&anchored);
+    errno = savedErrno;
+    return result;
 }
 
 __attribute__((used, visibility("default")))
@@ -1169,9 +1187,13 @@ int renameat(int fromFD, const char* from, int toFD, const char* to) {
     char fromStorage[PATH_MAX], toStorage[PATH_MAX];
     const char* actualFrom = mosaicAtArgument(from, fromStorage, sizeof(fromStorage));
     const char* actualTo = mosaicAtArgument(to, toStorage, sizeof(toStorage));
-    if (actualFrom == NULL || actualTo == NULL ||
-        !mosaicAuthorizeAt(fromFD, from, "rename") || !mosaicAuthorizeAt(toFD, to, "rename")) return -1;
-    return native(fromFD, actualFrom, toFD, actualTo);
+    if (actualFrom == NULL || actualTo == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(fromFD, actualFrom, toFD, actualTo);
+    char fromPolicyStorage[PATH_MAX], toPolicyStorage[PATH_MAX];
+    const char* fromPolicy = mosaicOpenAtPolicyPath(fromFD, from, fromPolicyStorage, sizeof(fromPolicyStorage));
+    const char* toPolicy = mosaicOpenAtPolicyPath(toFD, to, toPolicyStorage, sizeof(toPolicyStorage));
+    if (fromPolicy == NULL || toPolicy == NULL) { errno = EPERM; return -1; }
+    return mosaicSecureRename(fromPolicy, toPolicy, 0, 0);
 }
 
 __attribute__((used, visibility("default")))
@@ -1181,9 +1203,13 @@ int renameatx_np(int fromFD, const char* from, int toFD, const char* to, unsigne
     char fromStorage[PATH_MAX], toStorage[PATH_MAX];
     const char* actualFrom = mosaicAtArgument(from, fromStorage, sizeof(fromStorage));
     const char* actualTo = mosaicAtArgument(to, toStorage, sizeof(toStorage));
-    if (actualFrom == NULL || actualTo == NULL ||
-        !mosaicAuthorizeAt(fromFD, from, "rename") || !mosaicAuthorizeAt(toFD, to, "rename")) return -1;
-    return native(fromFD, actualFrom, toFD, actualTo, flags);
+    if (actualFrom == NULL || actualTo == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(fromFD, actualFrom, toFD, actualTo, flags);
+    char fromPolicyStorage[PATH_MAX], toPolicyStorage[PATH_MAX];
+    const char* fromPolicy = mosaicOpenAtPolicyPath(fromFD, from, fromPolicyStorage, sizeof(fromPolicyStorage));
+    const char* toPolicy = mosaicOpenAtPolicyPath(toFD, to, toPolicyStorage, sizeof(toPolicyStorage));
+    if (fromPolicy == NULL || toPolicy == NULL) { errno = EPERM; return -1; }
+    return mosaicSecureRename(fromPolicy, toPolicy, flags, 1);
 }
 
 __attribute__((used, visibility("default")))
@@ -1193,10 +1219,9 @@ int renamex_np(const char* from, const char* to, unsigned int flags) {
     char fromStorage[PATH_MAX], toStorage[PATH_MAX];
     const char* actualFrom = mosaicTranslatePath(from, fromStorage, sizeof(fromStorage));
     const char* actualTo = mosaicTranslatePath(to, toStorage, sizeof(toStorage));
-    if (actualFrom == NULL || actualTo == NULL ||
-        !mosaicSandboxAuthorizeFilesystem("rename", actualFrom) ||
-        !mosaicSandboxAuthorizeFilesystem("rename", actualTo)) return -1;
-    return native(actualFrom, actualTo, flags);
+    if (actualFrom == NULL || actualTo == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(actualFrom, actualTo, flags);
+    return mosaicSecureRename(actualFrom, actualTo, flags, 1);
 }
 
 __attribute__((used, visibility("default")))

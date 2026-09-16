@@ -105,6 +105,12 @@ if(APPLE)
         COMMAND mosaic_path_compat_toctou_security_test rmdir)
     add_test(NAME path_compat_toctou_rename_contract
         COMMAND mosaic_path_compat_toctou_security_test rename)
+    add_test(NAME path_compat_toctou_unlinkat_absolute_contract
+        COMMAND mosaic_path_compat_toctou_security_test unlinkat-absolute)
+    add_test(NAME path_compat_toctou_mkdirat_absolute_contract
+        COMMAND mosaic_path_compat_toctou_security_test mkdirat-absolute)
+    add_test(NAME path_compat_toctou_renameat_absolute_contract
+        COMMAND mosaic_path_compat_toctou_security_test renameat-absolute)
     set_tests_properties(
         path_compat_toctou_read_contract
         path_compat_toctou_write_contract
@@ -119,6 +125,9 @@ if(APPLE)
         path_compat_toctou_mkdir_contract
         path_compat_toctou_rmdir_contract
         path_compat_toctou_rename_contract
+        path_compat_toctou_unlinkat_absolute_contract
+        path_compat_toctou_mkdirat_absolute_contract
+        path_compat_toctou_renameat_absolute_contract
         PROPERTIES LABELS "security;sandbox;filesystem;unit;host")
 
     find_package(LibArchive QUIET)

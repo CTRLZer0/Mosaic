@@ -70,13 +70,16 @@ int main(int argc, char** argv) {
     if (mkdir(victimDir, 0700) != 0) return 4;
 
     const int mutationParentSwap =
-        strcmp(argv[1], "unlink") == 0 || strcmp(argv[1], "mkdir") == 0 ||
-        strcmp(argv[1], "rmdir") == 0 || strcmp(argv[1], "rename") == 0;
+        strcmp(argv[1], "unlink") == 0 || strcmp(argv[1], "unlinkat-absolute") == 0 ||
+        strcmp(argv[1], "mkdir") == 0 || strcmp(argv[1], "mkdirat-absolute") == 0 ||
+        strcmp(argv[1], "rmdir") == 0 || strcmp(argv[1], "rename") == 0 ||
+        strcmp(argv[1], "renameat-absolute") == 0;
     if (strstr(argv[1], "create") != NULL || mutationParentSwap) {
         g_parent_swap = 1;
         snprintf(g_backup, sizeof(g_backup), "%s/safe.old", root);
         snprintf(g_victim, sizeof(g_victim), "%s", victimDir);
-        if (strcmp(argv[1], "mkdir") == 0 || strstr(argv[1], "create") != NULL) {
+        if (strcmp(argv[1], "mkdir") == 0 || strcmp(argv[1], "mkdirat-absolute") == 0 ||
+            strstr(argv[1], "create") != NULL) {
             snprintf(g_target, sizeof(g_target), "%s/new.txt", g_safe_dir);
         } else if (strcmp(argv[1], "rmdir") == 0) {
             snprintf(g_target, sizeof(g_target), "%s/subdir", g_safe_dir);
@@ -186,6 +189,38 @@ int main(int argc, char** argv) {
         return (g_hooked && !escapedExists && (fd < 0 || anchoredExists)) ? 0 : 18;
     }
 
+    if (strcmp(argv[1], "unlinkat-absolute") == 0) {
+        g_arm = 1;
+        int rc = unlinkat(AT_FDCWD, g_target, 0); int e = errno;
+        char external[4096], anchored[4096];
+        snprintf(external, sizeof(external), "%s/file", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/file", g_backup);
+        int outsideExists = exists_raw(external), anchoredExists = exists_raw(anchored);
+        printf("unlinkat-absolute rc=%d errno=%d hooked=%d outside=%d anchored=%d\n", rc,e,g_hooked,outsideExists,anchoredExists);
+        return (g_hooked && outsideExists && (rc < 0 || !anchoredExists)) ? 0 : 23;
+    }
+    if (strcmp(argv[1], "mkdirat-absolute") == 0) {
+        g_arm = 1;
+        int rc = mkdirat(AT_FDCWD, g_target, 0700); int e = errno;
+        char external[4096], anchored[4096];
+        snprintf(external, sizeof(external), "%s/new.txt", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/new.txt", g_backup);
+        int outsideExists = exists_raw(external), anchoredExists = exists_raw(anchored);
+        printf("mkdirat-absolute rc=%d errno=%d hooked=%d outside=%d anchored=%d\n", rc,e,g_hooked,outsideExists,anchoredExists);
+        return (g_hooked && !outsideExists && (rc < 0 || anchoredExists)) ? 0 : 24;
+    }
+    if (strcmp(argv[1], "renameat-absolute") == 0) {
+        char destination[4096]; snprintf(destination, sizeof(destination), "%s/renamed", g_safe_dir);
+        g_arm = 1;
+        int rc = renameat(AT_FDCWD, g_target, AT_FDCWD, destination); int e = errno;
+        char outsideSource[4096], outsideDest[4096], anchoredDest[4096];
+        snprintf(outsideSource, sizeof(outsideSource), "%s/file", victimDir);
+        snprintf(outsideDest, sizeof(outsideDest), "%s/renamed", victimDir);
+        snprintf(anchoredDest, sizeof(anchoredDest), "%s/renamed", g_backup);
+        int sourceExists=exists_raw(outsideSource), outsideMoved=exists_raw(outsideDest), anchoredMoved=exists_raw(anchoredDest);
+        printf("renameat-absolute rc=%d errno=%d hooked=%d source=%d outsideMoved=%d anchoredMoved=%d\n",rc,e,g_hooked,sourceExists,outsideMoved,anchoredMoved);
+        return (g_hooked && sourceExists && !outsideMoved && (rc < 0 || anchoredMoved)) ? 0 : 25;
+    }
     if (strcmp(argv[1], "unlink") == 0) {
         g_arm = 1;
         int rc = unlink(g_target); int e = errno;
