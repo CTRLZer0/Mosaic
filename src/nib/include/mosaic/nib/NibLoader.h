@@ -65,6 +65,42 @@ struct NibArchive {
     [[nodiscard]] std::optional<std::string> stringObject(std::size_t objectIndex) const;
 };
 
+
+struct NibRect {
+    double x = 0.0;
+    double y = 0.0;
+    double width = 0.0;
+    double height = 0.0;
+};
+
+struct UIKitViewDescriptor {
+    std::uint32_t objectIndex = 0;
+    std::string className;
+    std::string originalClassName;
+    std::optional<NibRect> bounds;
+    std::vector<std::uint32_t> subviews;
+};
+
+struct UIKitOutletDescriptor {
+    std::string property;
+    std::string sourceIdentifier;
+    std::uint32_t destinationObject = 0;
+};
+
+struct StoryboardSceneDescriptor {
+    std::string identifier;
+    std::string controllerClassName;
+    std::string controllerOriginalClassName;
+    std::string viewNibName;
+    NibArchive controllerArchive;
+    NibArchive viewArchive;
+    std::uint32_t rootViewObject = 0;
+    std::vector<UIKitOutletDescriptor> outlets;
+
+    [[nodiscard]] std::optional<UIKitViewDescriptor> view(std::uint32_t objectIndex) const;
+    [[nodiscard]] std::optional<std::uint32_t> outletDestination(std::string_view property) const;
+};
+
 struct StoryboardManifest {
     std::string path;
     std::string designatedEntryPointIdentifier;
@@ -78,6 +114,8 @@ public:
     core::Status load(const std::string& path, NibArchive& out) const;
     core::Status loadStoryboardManifest(const std::string& storyboardPath,
                                         StoryboardManifest& out) const;
+    core::Status loadInitialStoryboardScene(const std::string& storyboardPath,
+                                            StoryboardSceneDescriptor& out) const;
     core::Status instantiate(const NibArchive& archive) const;
 };
 

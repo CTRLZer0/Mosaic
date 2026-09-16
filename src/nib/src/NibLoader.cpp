@@ -223,6 +223,62 @@ core::Status parseArchive(std::span<const std::uint8_t> bytes, NibArchive& out) 
     return core::Status::ok();
 }
 
+
+std::optional<std::uint32_t> firstReference(const NibArchive& archive, std::size_t object,
+                                            std::string_view key) {
+    const auto references = archive.objectReferences(object, key);
+    if (references.empty()) return std::nullopt;
+    return references.front();
+}
+
+std::optional<std::string> referencedString(const NibArchive& archive, std::size_t object,
+                                            std::string_view key) {
+    const auto reference = firstReference(archive, object, key);
+    return reference.has_value() ? archive.stringObject(*reference) : std::nullopt;
+}
+
+std::optional<NibRect> decodeRectValue(const NibArchive& archive, std::size_t object,
+                                       std::string_view key) {
+    for (const auto& value : archive.valuesForObject(object)) {
+        if (value.keyIndex >= archive.keys.size() || archive.keys[value.keyIndex] != key) continue;
+        const auto* data = std::get_if<NibValue::Data>(&value.storage);
+        if (data == nullptr || data->size() != 1U + 4U * sizeof(double) || (*data)[0] != 7U)
+            return std::nullopt;
+        std::array<double, 4> parts{};
+        for (std::size_t index = 0; index < parts.size(); ++index) {
+            std::uint64_t raw = 0;
+            for (std::size_t byte = 0; byte < sizeof(raw); ++byte)
+                raw |= static_cast<std::uint64_t>((*data)[1U + index * sizeof(raw) + byte]) << (byte * 8U);
+            parts[index] = std::bit_cast<double>(raw);
+        }
+        return NibRect{parts[0], parts[1], parts[2], parts[3]};
+    }
+    return std::nullopt;
+}
+
+std::string resolvedNibClassName(const NibArchive& archive, std::size_t object,
+                                 std::string* originalClass = nullptr) {
+    if (object >= archive.objects.size()) return {};
+    const std::string_view archiveClass = archive.className(object);
+    if (archiveClass != "UIClassSwapper") {
+        if (originalClass != nullptr) *originalClass = std::string(archiveClass);
+        return std::string(archiveClass);
+    }
+    const auto className = referencedString(archive, object, "UIClassName");
+    const auto original = referencedString(archive, object, "UIOriginalClassName");
+    if (originalClass != nullptr) *originalClass = original.value_or(std::string{});
+    return className.value_or(std::string{});
+}
+
+std::string proxyIdentifier(const NibArchive& archive, std::size_t object) {
+    if (archive.className(object) != "UIProxyObject") return {};
+    return referencedString(archive, object, "UIProxiedObjectIdentifier").value_or(std::string{});
+}
+
+std::vector<std::uint32_t> arrayElements(const NibArchive& archive, std::size_t object) {
+    return archive.objectReferences(object, "UINibEncoderEmptyKey");
+}
+
 } // namespace
 
 std::optional<std::uint32_t> NibValue::objectReference() const noexcept {
@@ -260,6 +316,32 @@ std::optional<std::string> NibArchive::stringObject(std::size_t objectIndex) con
         if (value.keyIndex >= keys.size() || keys[value.keyIndex] != "NS.bytes") continue;
         if (const auto* data = std::get_if<NibValue::Data>(&value.storage))
             return std::string(reinterpret_cast<const char*>(data->data()), data->size());
+    }
+    return std::nullopt;
+}
+
+
+std::optional<UIKitViewDescriptor> StoryboardSceneDescriptor::view(std::uint32_t objectIndex) const {
+    if (objectIndex >= viewArchive.objects.size()) return std::nullopt;
+    std::string original;
+    const std::string className = resolvedNibClassName(viewArchive, objectIndex, &original);
+    const bool viewLike = className == "UIView" || original == "UIView" ||
+                          className.ends_with("View") || original.ends_with("View");
+    if (!viewLike) return std::nullopt;
+    UIKitViewDescriptor descriptor;
+    descriptor.objectIndex = objectIndex;
+    descriptor.className = className;
+    descriptor.originalClassName = original;
+    descriptor.bounds = decodeRectValue(viewArchive, objectIndex, "UIBounds");
+    if (const auto subviews = firstReference(viewArchive, objectIndex, "UISubviews"); subviews.has_value())
+        descriptor.subviews = arrayElements(viewArchive, *subviews);
+    return descriptor;
+}
+
+std::optional<std::uint32_t> StoryboardSceneDescriptor::outletDestination(
+    std::string_view property) const {
+    for (const auto& outlet : outlets) {
+        if (outlet.property == property) return outlet.destinationObject;
     }
     return std::nullopt;
 }
@@ -315,6 +397,66 @@ core::Status NibLoader::loadStoryboardManifest(const std::string& storyboardPath
     if (!parsed.controllerNibNames.contains(parsed.designatedEntryPointIdentifier))
         return invalid("compiled storyboard entry point has no nib mapping");
     out = std::move(parsed);
+    return core::Status::ok();
+}
+
+
+core::Status NibLoader::loadInitialStoryboardScene(const std::string& storyboardPath,
+                                                   StoryboardSceneDescriptor& out) const {
+    StoryboardManifest manifest;
+    auto status = loadStoryboardManifest(storyboardPath, manifest);
+    if (!status) return status;
+    const auto controllerNib = manifest.nibNameForIdentifier(manifest.designatedEntryPointIdentifier);
+    if (!controllerNib.has_value())
+        return invalid("storyboard initial controller has no compiled nib");
+
+    StoryboardSceneDescriptor scene;
+    scene.identifier = manifest.designatedEntryPointIdentifier;
+    status = load((std::filesystem::path(storyboardPath) / (*controllerNib + ".nib")).string(),
+                  scene.controllerArchive);
+    if (!status) return status;
+
+    std::optional<std::uint32_t> controllerObject;
+    for (std::uint32_t index = 0; index < scene.controllerArchive.objects.size(); ++index) {
+        if (scene.controllerArchive.className(index) != "UIClassSwapper") continue;
+        const auto viewNib = referencedString(scene.controllerArchive, index, "UINibName");
+        const auto className = referencedString(scene.controllerArchive, index, "UIClassName");
+        if (!viewNib.has_value() || !className.has_value()) continue;
+        scene.viewNibName = *viewNib;
+        scene.controllerClassName = *className;
+        scene.controllerOriginalClassName =
+            referencedString(scene.controllerArchive, index, "UIOriginalClassName").value_or("UIViewController");
+        controllerObject = index;
+        break;
+    }
+    if (!controllerObject.has_value() || scene.viewNibName.empty() || scene.controllerClassName.empty())
+        return invalid("storyboard initial controller NIB has no class swapper/view NIB");
+
+    status = load((std::filesystem::path(storyboardPath) / (scene.viewNibName + ".nib")).string(),
+                  scene.viewArchive);
+    if (!status) return status;
+
+    for (std::uint32_t index = 0; index < scene.viewArchive.objects.size(); ++index) {
+        if (scene.viewArchive.className(index) != "UIRuntimeOutletConnection") continue;
+        const auto labelRef = firstReference(scene.viewArchive, index, "UILabel");
+        const auto sourceRef = firstReference(scene.viewArchive, index, "UISource");
+        const auto destinationRef = firstReference(scene.viewArchive, index, "UIDestination");
+        if (!labelRef.has_value() || !sourceRef.has_value() || !destinationRef.has_value()) continue;
+        const auto label = scene.viewArchive.stringObject(*labelRef);
+        if (!label.has_value()) continue;
+        UIKitOutletDescriptor outlet;
+        outlet.property = *label;
+        outlet.sourceIdentifier = proxyIdentifier(scene.viewArchive, *sourceRef);
+        outlet.destinationObject = *destinationRef;
+        scene.outlets.push_back(std::move(outlet));
+    }
+    const auto rootView = scene.outletDestination("view");
+    if (!rootView.has_value())
+        return invalid("storyboard initial view NIB has no owner view outlet");
+    scene.rootViewObject = *rootView;
+    if (!scene.view(scene.rootViewObject).has_value())
+        return invalid("storyboard initial view outlet does not target a UIView");
+    out = std::move(scene);
     return core::Status::ok();
 }
 
