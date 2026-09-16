@@ -82,6 +82,11 @@ core::Status ImageLoader::loadExecutable(const std::string& path, LoadedImage& o
     if (threadState.has_value()) {
         out.initialThreadState = convertThreadState(*threadState);
         out.entryAddress = threadState->pc;
+    } else if (image.entryPointStackSize.has_value()) {
+        Arm32State initial;
+        initial.pc = out.entryAddress;
+        initial.setThumb((*image.entryPointOffset & 1U) != 0U);
+        out.initialThreadState = initial;
     } else {
         const auto match = std::find_if(image.functionStarts.begin(), image.functionStarts.end(),
             [&](const loader::FunctionStartInfo& function) {

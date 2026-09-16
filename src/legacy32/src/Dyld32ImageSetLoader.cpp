@@ -305,6 +305,11 @@ core::Status Dyld32ImageSetLoader::load(const std::string& mainSourcePath,
         }
         // LC_UNIXTHREAD is authoritative for canonical PC and ARM/Thumb state.
         prepared.entryAddress = prepared.initialThreadState->pc;
+    } else if (prepared.graph.nodes[0].image.entryPointStackSize.has_value()) {
+        Arm32State initial;
+        initial.pc = prepared.entryAddress;
+        initial.setThumb((*prepared.graph.nodes[0].image.entryPointOffset & 1U) != 0U);
+        prepared.initialThreadState = initial;
     }
 
     uint64_t searchCursor = config.dylibRegionStart;

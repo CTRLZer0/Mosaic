@@ -5,6 +5,8 @@
  */
 #include <AOT32Compiler.h>
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <filesystem>
@@ -106,6 +108,36 @@ std::vector<uint8_t> makeExecutable() {
     return bytes;
 }
 
+std::vector<uint8_t> makeLCMainExecutable() {
+    constexpr uint32_t kSegmentCommandSize = 56U;
+    constexpr uint32_t kThreadCommandSize = 16U + 17U * sizeof(uint32_t);
+    constexpr uint32_t kMainCommandSize = 24U;
+    constexpr uint32_t kLinkeditDataCommandSize = 16U;
+    auto bytes = makeExecutable();
+
+    const size_t commandBase = 28U + kSegmentCommandSize;
+    const size_t oldStarts = commandBase + kThreadCommandSize;
+    const size_t oldExports = oldStarts + kLinkeditDataCommandSize;
+    std::array<uint8_t, kLinkeditDataCommandSize> starts{};
+    std::array<uint8_t, kLinkeditDataCommandSize> exports{};
+    std::copy_n(bytes.begin() + oldStarts, starts.size(), starts.begin());
+    std::copy_n(bytes.begin() + oldExports, exports.size(), exports.begin());
+
+    putLE32(bytes, 20U, kSegmentCommandSize + kMainCommandSize +
+                           2U * kLinkeditDataCommandSize);
+    std::fill(bytes.begin() + commandBase, bytes.begin() + oldExports + exports.size(), 0U);
+    putLE32(bytes, commandBase + 0U, 0x80000028U); // LC_MAIN
+    putLE32(bytes, commandBase + 4U, kMainCommandSize);
+    putLE32(bytes, commandBase + 8U, 0x201U); // canonical file offset 0x200 + Thumb bit
+    putLE32(bytes, commandBase + 12U, 0U);
+    putLE32(bytes, commandBase + 16U, 0U);
+    putLE32(bytes, commandBase + 20U, 0U);
+    std::copy(starts.begin(), starts.end(), bytes.begin() + commandBase + kMainCommandSize);
+    std::copy(exports.begin(), exports.end(),
+              bytes.begin() + commandBase + kMainCommandSize + kLinkeditDataCommandSize);
+    return bytes;
+}
+
 void writeFile(const std::filesystem::path& path, const std::vector<uint8_t>& bytes) {
     std::ofstream stream(path, std::ios::binary);
     stream.write(reinterpret_cast<const char*>(bytes.data()),
@@ -161,6 +193,17 @@ int main() {
     assert(persisted.header.guestEntryPoint == artifact.header.guestEntryPoint);
     assert(persisted.blocks.size() == artifact.blocks.size());
     assert(persisted.code == artifact.code);
+
+    const auto lcMainPath = root / "LegacyMain";
+    writeFile(lcMainPath, makeLCMainExecutable());
+    AOT32Artifact lcMainArtifact;
+    AOT32CompileReport lcMainReport;
+    assert(AOT32Compiler::compileExecutable(lcMainPath.string(), config,
+                                            lcMainArtifact, &lcMainReport));
+    assert(lcMainReport.guestEntryPoint == 0x1200U);
+    assert(lcMainReport.entryMode == AOT32BlockMode::Thumb);
+    assert((lcMainArtifact.header.flags & kAOT32FlagEntryThumb) != 0U);
+    assert(AOT32Image::findBlock(lcMainArtifact, 0x1200U, AOT32BlockMode::Thumb) != nullptr);
 
     std::error_code ignored;
     std::filesystem::remove_all(root, ignored);

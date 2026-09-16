@@ -93,6 +93,22 @@ std::vector<uint8_t> makeThin(uint32_t subtype,
     return bytes;
 }
 
+std::vector<uint8_t> makeMainThin(bool thumb) {
+    constexpr uint32_t kSegmentCommandSize = 56U;
+    constexpr uint32_t kMainCommandSize = 24U;
+    auto bytes = makeThin(9U);
+    putLE32(bytes, 16U, 2U);
+    putLE32(bytes, 20U, kSegmentCommandSize + kMainCommandSize);
+    const size_t main = 28U + kSegmentCommandSize;
+    putLE32(bytes, main + 0U, 0x80000028U); // LC_MAIN
+    putLE32(bytes, main + 4U, kMainCommandSize);
+    putLE32(bytes, main + 8U, 0x80U | (thumb ? 1U : 0U));
+    putLE32(bytes, main + 12U, 0U);
+    putLE32(bytes, main + 16U, 0U);
+    putLE32(bytes, main + 20U, 0U);
+    return bytes;
+}
+
 void writeFile(const std::filesystem::path& path, const std::vector<uint8_t>& bytes) {
     std::ofstream stream(path, std::ios::binary);
     stream.write(reinterpret_cast<const char*>(bytes.data()),
@@ -127,6 +143,25 @@ int main() {
     assert(!initialState->thumb());
     assert(initialState->sp == 0x2FFFE000U);
     assert(initialState->lr == 0x12345678U);
+
+    const auto mainThumbPath = root / "thin-armv7-main-thumb";
+    writeFile(mainThumbPath, makeMainThin(true));
+    info = {};
+    assert(inspector.inspectImage(mainThumbPath.string(), info));
+    assert(info.entryPointOffset.has_value() && *info.entryPointOffset == 0x81U);
+    assert(info.entryPointStackSize.has_value() && *info.entryPointStackSize == 0U);
+    assert((*info.entryPointOffset & 1U) != 0U);
+    initialState.reset();
+    assert(mosaic::loader::MachO32ThreadState::decode(
+        mainThumbPath.string(), info, initialState));
+    assert(!initialState.has_value());
+
+    const auto mainArmPath = root / "thin-armv7-main-arm";
+    writeFile(mainArmPath, makeMainThin(false));
+    info = {};
+    assert(inspector.inspectImage(mainArmPath.string(), info));
+    assert(info.entryPointOffset.has_value() && *info.entryPointOffset == 0x80U);
+    assert((*info.entryPointOffset & 1U) == 0U);
 
     // Accept the historical low-bit Thumb marker and normalize it into CPSR.T.
     const auto thumbThreadPath = root / "thin-armv7-thumb-thread";

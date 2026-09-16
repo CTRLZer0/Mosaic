@@ -174,10 +174,13 @@ core::Status ImageMaterializer::prepare(const std::string& sourcePath,
             }
         }
 
+        const uint64_t entryFileOffset = image.entryPointOffset.has_value()
+            ? (*image.entryPointOffset & (image.entryPointStackSize.has_value() ? ~uint64_t{1U} : ~uint64_t{0U}))
+            : 0U;
         if (image.entryPointOffset.has_value() && !prepared.entryAddress.has_value() &&
-            *image.entryPointOffset >= segment.fileOffset &&
-            *image.entryPointOffset < segment.fileOffset + segment.fileSize) {
-            const uint64_t delta = *image.entryPointOffset - segment.fileOffset;
+            entryFileOffset >= segment.fileOffset &&
+            entryFileOffset < segment.fileOffset + segment.fileSize) {
+            const uint64_t delta = entryFileOffset - segment.fileOffset;
             if (delta > std::numeric_limits<uint32_t>::max() - runtimeAddress) {
                 rollback(memory, prepared);
                 return invalid("ARM32 slid entry point exceeds guest address range");

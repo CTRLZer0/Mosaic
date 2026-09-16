@@ -363,10 +363,14 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes,
             const uint64_t lo = readLittle32(slice, commandOffset + 8);
             const uint64_t hi = readLittle32(slice, commandOffset + 12);
             const uint64_t entryPoint = lo | (hi << 32U);
+            const uint64_t canonicalEntryPoint = entryPoint & ~uint64_t{1U};
             const uint64_t stackLo = readLittle32(slice, commandOffset + 16);
             const uint64_t stackHi = readLittle32(slice, commandOffset + 20);
             const uint64_t stackSize = stackLo | (stackHi << 32U);
-            if (entryPoint >= slice.size()) return invalid("LC_MAIN entry point exceeds slice bounds");
+            if (canonicalEntryPoint >= slice.size()) return invalid("LC_MAIN entry point exceeds slice bounds");
+            // Historical ARM32 linkers use bit 0 of entryoff as the Thumb tag.
+            // Preserve the encoded value here; Legacy32 materialization masks the
+            // tag for file mapping while entry-state construction consumes it.
             parsed.entryPointOffset = entryPoint;
             parsed.entryPointStackSize = stackSize;
         } else if (command == kCodeSignature || command == kDyldExportsTrie ||
