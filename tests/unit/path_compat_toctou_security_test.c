@@ -263,6 +263,29 @@ int main(int argc, char** argv) {
         printf("rename rc=%d errno=%d hooked=%d source=%d outsideMoved=%d anchoredMoved=%d\n",rc,e,g_hooked,sourceExists,outsideMoved,anchoredMoved);
         return (g_hooked && sourceExists && !outsideMoved && (rc < 0 || anchoredMoved)) ? 0 : 22;
     }
+    if (strcmp(argv[1], "link") == 0) {
+        char destination[4096]; snprintf(destination, sizeof(destination), "%s/hardlink", g_safe_dir);
+        g_arm = 1;
+        int rc = link(g_target, destination); int e = errno;
+        char outsideDest[4096], anchoredDest[4096];
+        snprintf(outsideDest, sizeof(outsideDest), "%s/hardlink", victimDir);
+        snprintf(anchoredDest, sizeof(anchoredDest), "%s/hardlink", g_backup);
+        int outsideExists = exists_raw(outsideDest), anchoredExists = exists_raw(anchoredDest);
+        printf("link rc=%d errno=%d hooked=%d outside=%d anchored=%d\n",
+               rc, e, g_hooked, outsideExists, anchoredExists);
+        return (g_hooked && !outsideExists && (rc < 0 || anchoredExists)) ? 0 : 26;
+    }
+    if (strcmp(argv[1], "symlink") == 0) {
+        g_arm = 1;
+        int rc = symlink("guest-target", g_target); int e = errno;
+        char outsideDest[4096], anchoredDest[4096];
+        snprintf(outsideDest, sizeof(outsideDest), "%s/new-link", victimDir);
+        snprintf(anchoredDest, sizeof(anchoredDest), "%s/new-link", g_backup);
+        int outsideExists = exists_raw(outsideDest), anchoredExists = exists_raw(anchoredDest);
+        printf("symlink rc=%d errno=%d hooked=%d outside=%d anchored=%d\n",
+               rc, e, g_hooked, outsideExists, anchoredExists);
+        return (g_hooked && !outsideExists && (rc < 0 || anchoredExists)) ? 0 : 27;
+    }
     if (strcmp(argv[1], "create") == 0) {
         g_arm = 1;
         int fd = open(g_target, O_CREAT | O_WRONLY, 0600);

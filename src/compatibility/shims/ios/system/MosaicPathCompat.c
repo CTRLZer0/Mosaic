@@ -739,6 +739,63 @@ static int mosaicSecureRename(const char* fromPolicy, const char* toPolicy,
     return result;
 }
 
+static int mosaicSecureHardLink(const char* fromPolicy, const char* toPolicy, int flags) {
+    MosaicLinkAtFn nativeLinkAt = mosaic_native_linkat();
+    if (nativeLinkAt == NULL) { errno = ENOSYS; return -1; }
+    MosaicAnchoredPath fromAnchor, toAnchor;
+    if (!mosaicAnchorPath(fromPolicy, 0, &fromAnchor)) return -1;
+    if (!mosaicAnchorPath(toPolicy, 1, &toAnchor)) {
+        mosaicAnchoredPathClose(&fromAnchor);
+        return -1;
+    }
+    if (!mosaicSandboxAuthorizeFilesystem("link", fromAnchor.canonical) ||
+        !mosaicSandboxAuthorizeFilesystem("link", toAnchor.canonical)) {
+        mosaicAnchoredPathClose(&fromAnchor);
+        mosaicAnchoredPathClose(&toAnchor);
+        return -1;
+    }
+    MOSAIC_PATH_COMPAT_AFTER_AUTHORIZATION(fromPolicy);
+    if (!mosaicAnchoredPathUnchanged(&fromAnchor) || !mosaicAnchoredPathUnchanged(&toAnchor)) {
+        mosaicAnchoredPathClose(&fromAnchor);
+        mosaicAnchoredPathClose(&toAnchor);
+        return -1;
+    }
+    const int result = nativeLinkAt(fromAnchor.parentFD, fromAnchor.leaf,
+                                    toAnchor.parentFD, toAnchor.leaf, flags);
+    const int savedErrno = errno;
+    mosaicAnchoredPathClose(&fromAnchor);
+    mosaicAnchoredPathClose(&toAnchor);
+    errno = savedErrno;
+    return result;
+}
+
+static int mosaicSecureSymlinkCreate(const char* actualTarget, const char* linkPolicy) {
+    MosaicSymlinkAtFn nativeSymlinkAt = mosaic_native_symlinkat();
+    if (nativeSymlinkAt == NULL) { errno = ENOSYS; return -1; }
+    MosaicAnchoredPath linkAnchor;
+    if (!mosaicAnchorPath(linkPolicy, 1, &linkAnchor)) return -1;
+    if (!mosaicSandboxAuthorizeFilesystem("symlink", linkAnchor.canonical)) {
+        mosaicAnchoredPathClose(&linkAnchor);
+        return -1;
+    }
+    if (actualTarget != NULL && actualTarget[0] == '/' &&
+        !mosaicSandboxAuthorizeFilesystem("symlink", actualTarget)) {
+        mosaicAnchoredPathClose(&linkAnchor);
+        return -1;
+    }
+    MOSAIC_PATH_COMPAT_AFTER_AUTHORIZATION(linkPolicy);
+    if (!mosaicAnchoredPathUnchanged(&linkAnchor)) {
+        mosaicAnchoredPathClose(&linkAnchor);
+        return -1;
+    }
+    const int result = nativeSymlinkAt(actualTarget, linkAnchor.parentFD, linkAnchor.leaf);
+    const int savedErrno = errno;
+    mosaicAnchoredPathClose(&linkAnchor);
+    errno = savedErrno;
+    return result;
+}
+
+
 __attribute__((used, visibility("default")))
 int open(const char* path, int flags, ...) {
     MosaicOpenFn native = mosaic_native_open();
@@ -1004,10 +1061,12 @@ int symlink(const char* target, const char* linkPath) {
         ? mosaicTranslatePath(target, targetStorage, sizeof(targetStorage)) : target;
     const char* actualLink = mosaicTranslatePath(linkPath, linkStorage, sizeof(linkStorage));
     if (actualTarget == NULL || actualLink == NULL) return -1;
-    if (!mosaicSandboxAuthorizeFilesystem("symlink", actualLink)) return -1;
-    if (actualTarget != NULL && actualTarget[0] == '/' &&
-        !mosaicSandboxAuthorizeFilesystem("symlink", actualTarget)) return -1;
-    return native(actualTarget, actualLink);
+    if (mosaicSandboxFastPathDisabled()) return native(actualTarget, actualLink);
+    char policyStorage[PATH_MAX];
+    const char* linkPolicy = linkPath != NULL && linkPath[0] == '/' ? actualLink
+        : mosaicOpenAtPolicyPath(AT_FDCWD, linkPath, policyStorage, sizeof(policyStorage));
+    if (linkPolicy == NULL) { errno = EPERM; return -1; }
+    return mosaicSecureSymlinkCreate(actualTarget, linkPolicy);
 }
 
 __attribute__((used, visibility("default")))
@@ -1018,12 +1077,14 @@ int link(const char* target, const char* linkPath) {
     const char* actualTarget = mosaicTranslatePath(target, targetStorage, sizeof(targetStorage));
     const char* actualLink = mosaicTranslatePath(linkPath, linkStorage, sizeof(linkStorage));
     if (actualTarget == NULL || actualLink == NULL) return -1;
-    // A hard link aliases the same inode. Requiring link authority on the source
-    // prevents a readable/immutable executable from being linked into writable
-    // storage and then modified through the second pathname.
-    if (!mosaicSandboxAuthorizeFilesystem("link", actualTarget) ||
-        !mosaicSandboxAuthorizeFilesystem("link", actualLink)) return -1;
-    return native(actualTarget, actualLink);
+    if (mosaicSandboxFastPathDisabled()) return native(actualTarget, actualLink);
+    char targetPolicyStorage[PATH_MAX], linkPolicyStorage[PATH_MAX];
+    const char* targetPolicy = target != NULL && target[0] == '/' ? actualTarget
+        : mosaicOpenAtPolicyPath(AT_FDCWD, target, targetPolicyStorage, sizeof(targetPolicyStorage));
+    const char* linkPolicy = linkPath != NULL && linkPath[0] == '/' ? actualLink
+        : mosaicOpenAtPolicyPath(AT_FDCWD, linkPath, linkPolicyStorage, sizeof(linkPolicyStorage));
+    if (targetPolicy == NULL || linkPolicy == NULL) { errno = EPERM; return -1; }
+    return mosaicSecureHardLink(targetPolicy, linkPolicy, 0);
 }
 
 __attribute__((used, visibility("default")))
