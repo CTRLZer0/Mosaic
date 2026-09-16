@@ -100,10 +100,25 @@ int main() {
            "/private/tmp/mosaic-legacy32-home/Documents/destination");
 
     args.clear();
-    args.push_back(pathArgument(strings, "/Users/mosaic/Documents/unchanged"));
-    const auto before = args[0].bytes;
+    args.push_back(pathArgument(strings, "/Users/mosaic/Documents/note.txt"));
+    args.push_back({});
+    args.push_back({});
     assert(bridge.rewritePathArguments("NSString", "writeToFile:atomically:encoding:error:", args));
-    assert(args[0].bytes == before);
+    assert(argumentString(strings, args[0]) ==
+           "/private/tmp/mosaic-legacy32-home/Documents/note.txt");
+
+    args.clear();
+    args.push_back(pathArgument(strings, "/Users/mosaic/Documents/notes.json"));
+    args.push_back({});
+    assert(bridge.rewritePathArguments("NSConcreteData", "writeToFile:atomically:", args));
+    assert(argumentString(strings, args[0]) ==
+           "/private/tmp/mosaic-legacy32-home/Documents/notes.json");
+
+    args.clear();
+    args.push_back(pathArgument(strings, "/var/mobile/Documents/notes.json"));
+    assert(bridge.rewritePathArguments("NSData", "dataWithContentsOfFile:", args));
+    assert(argumentString(strings, args[0]) ==
+           "/private/tmp/mosaic-legacy32-home/Documents/notes.json");
 
     args.clear();
     args.push_back(pathArgument(strings, "/Users/mosaic/Documents"));

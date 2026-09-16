@@ -20,8 +20,29 @@ struct PathArgumentSet {
 std::optional<PathArgumentSet> pathArgumentsForSelector(std::string_view className,
                                                         std::string_view selector) {
     PathArgumentSet one{{0U, 0U}, 1U};
-    if (className == "UIImage" &&
-        (selector == "imageWithContentsOfFile:" || selector == "initWithContentsOfFile:"))
+
+    // Foundation class clusters expose private concrete receiver names at runtime
+    // (for example NSData can be __NSCFData/NSConcreteData).  Match the selectors
+    // whose first object argument is unambiguously a filesystem path instead of
+    // depending on the public class name.  This also keeps NSArray/NSDictionary/
+    // NSString persistence on the same VFS translation path.
+    if (selector == "writeToFile:atomically:" || selector == "writeToFile:options:error:" ||
+        selector == "writeToFile:atomically:encoding:error:" ||
+        selector == "initWithContentsOfFile:" || selector == "initWithContentsOfFile:options:error:" ||
+        selector == "initWithContentsOfFile:encoding:error:" ||
+        selector == "initWithContentsOfFile:usedEncoding:error:")
+        return one;
+
+    if ((className == "NSData" &&
+         (selector == "dataWithContentsOfFile:" || selector == "dataWithContentsOfFile:options:error:")) ||
+        (className == "NSString" &&
+         (selector == "stringWithContentsOfFile:encoding:error:" ||
+          selector == "stringWithContentsOfFile:usedEncoding:error:")) ||
+        ((className == "NSArray" || className == "NSDictionary") &&
+         (selector == "arrayWithContentsOfFile:" || selector == "dictionaryWithContentsOfFile:")))
+        return one;
+
+    if (className == "UIImage" && selector == "imageWithContentsOfFile:")
         return one;
     if (className == "NSBundle" && selector == "bundleWithPath:")
         return one;
