@@ -46,6 +46,24 @@ if(APPLE)
     set_tests_properties(win32_provider_memory_security_contracts PROPERTIES
         LABELS "security;runtime;windows;unit;host")
 
+    add_executable(mosaic_win32_opengl_guest_policy_security_test
+        win32_opengl_guest_policy_security_test.cpp
+        "${PROJECT_SOURCE_DIR}/src/runtime/src/windows/Win32OpenGLGuestPolicy.cpp")
+    target_include_directories(mosaic_win32_opengl_guest_policy_security_test PRIVATE
+        "${PROJECT_SOURCE_DIR}"
+        "${PROJECT_SOURCE_DIR}/src/core/include"
+        "${PROJECT_SOURCE_DIR}/src/exec/include"
+        "${PROJECT_SOURCE_DIR}/src/runtime/include"
+        "${PROJECT_SOURCE_DIR}/src/runtime/src/windows")
+    target_compile_definitions(mosaic_win32_opengl_guest_policy_security_test PRIVATE
+        MOSAIC_TEST_WIN32_OPENGL_POLICY=1 MOSAIC_TEST_WIN32_PROVIDER_MEMORY=1)
+    target_compile_options(mosaic_win32_opengl_guest_policy_security_test PRIVATE -UNDEBUG)
+    target_link_libraries(mosaic_win32_opengl_guest_policy_security_test PRIVATE mosaic::core)
+    add_test(NAME win32_opengl_guest_policy_security_contracts
+        COMMAND mosaic_win32_opengl_guest_policy_security_test)
+    set_tests_properties(win32_opengl_guest_policy_security_contracts PROPERTIES
+        LABELS "security;runtime;graphics;windows;unit;host")
+
     add_executable(mosaic_mobile_macho_inspection_test mobile_macho_inspection_test.cpp)
     target_include_directories(mosaic_mobile_macho_inspection_test PRIVATE
         "${PROJECT_SOURCE_DIR}/apps/mobile-host/include")

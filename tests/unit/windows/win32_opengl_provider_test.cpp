@@ -45,9 +45,9 @@ int main() {
         {reinterpret_cast<uint64_t>(scratch.data()), scratch.data(), scratch.size(),
          mosaic::exec::GuestMemoryAccess::Read | mosaic::exec::GuestMemoryAccess::Write}};
 
-    auto invokeTyped = [&](std::string_view symbol, std::array<uint64_t, 8> args,
-                           std::array<mosaic::exec::AArch64GuestVector, 8> vectors,
-                           size_t vectorCount, uint64_t stackPointer) {
+    auto invokeTypedStatus = [&](std::string_view symbol, std::array<uint64_t, 8> args,
+                                 std::array<mosaic::exec::AArch64GuestVector, 8> vectors,
+                                 size_t vectorCount, uint64_t stackPointer, uint64_t& x0) {
         uint64_t entry = 0;
         bool handled = false;
         auto status = runtime::bindWin32OpenGLProviderSymbol(
@@ -64,9 +64,17 @@ int main() {
         call.serviceDispatcher = &bridge;
         mosaic::exec::AArch64GuestCallResult result;
         status = executor->invoke(call, memory, result);
+        x0 = result.x0;
+        return status;
+    };
+    auto invokeTyped = [&](std::string_view symbol, std::array<uint64_t, 8> args,
+                           std::array<mosaic::exec::AArch64GuestVector, 8> vectors,
+                           size_t vectorCount, uint64_t stackPointer) {
+        uint64_t x0 = 0;
+        const auto status = invokeTypedStatus(symbol, args, vectors, vectorCount, stackPointer, x0);
         if (!status) std::cerr << symbol << ": " << status.message << '\n';
         require(static_cast<bool>(status), "M8 trampoline executes");
-        return result.x0;
+        return x0;
     };
     auto invoke = [&](std::string_view symbol, std::array<uint64_t, 8> args) {
         return invokeTyped(symbol, args, {}, 0, 0);
@@ -100,6 +108,35 @@ int main() {
                       {0x0DE1U, 0, 0x1908U, 1, 1, 0, 0x1908U, 0x1401U},
                       {}, 0, reinterpret_cast<uint64_t>(scratch.data()));
     (void)invoke("_glDeleteTextures", {1, textureOut});
+
+    const uint64_t oneByte = reinterpret_cast<uint64_t>(scratch.data() + scratch.size() - 1);
+    uint64_t ignoredResult = 0;
+    auto rejected = invokeTypedStatus("_glColor3fv", {oneByte}, {}, 0, 0, ignoredResult);
+    require(!rejected && rejected.code == mosaic::core::StatusCode::InvalidArgument,
+            "legacy GL rejects a fixed-size vector that exceeds guest memory");
+
+    const uint64_t oneTextureSlot = reinterpret_cast<uint64_t>(scratch.data() + scratch.size() - 4);
+    rejected = invokeTypedStatus("_glGenTextures", {2, oneTextureSlot}, {}, 0, 0, ignoredResult);
+    require(!rejected && rejected.code == mosaic::core::StatusCode::InvalidArgument,
+            "legacy GL rejects counted output that exceeds guest memory");
+
+    const uint64_t textureStack = reinterpret_cast<uint64_t>(scratch.data() + 256);
+    std::memcpy(scratch.data() + 256, &oneByte, sizeof(oneByte));
+    rejected = invokeTypedStatus("_glTexImage2D",
+        {0x0DE1U, 0, 0x1908U, 1, 1, 0, 0x1908U, 0x1401U},
+        {}, 0, textureStack, ignoredResult);
+    require(!rejected && rejected.code == mosaic::core::StatusCode::InvalidArgument,
+            "legacy GL validates full texture payload rather than one pointer byte");
+
+    rejected = invokeTypedStatus("_glVertexPointer",
+        {3, 0x1406U, 0, oneTextureSlot}, {}, 0, 0, ignoredResult);
+    require(!rejected && rejected.code == mosaic::core::StatusCode::InvalidArgument,
+            "legacy GL validates one complete client-array element at setup");
+
+    rejected = invokeTypedStatus("_glPixelStorei",
+        {0x0CF2U, 8}, {}, 0, 0, ignoredResult);
+    require(!rejected && rejected.code == mosaic::core::StatusCode::Unsupported,
+            "legacy GL fails closed on unmodelled unpack row length");
 
     const auto data = runtime::win32OpenGLProviderData();
     require(data.arenaAddress != 0 && data.arenaSize >= 4096,

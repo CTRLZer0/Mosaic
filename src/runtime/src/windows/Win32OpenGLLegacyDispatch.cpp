@@ -1,6 +1,7 @@
 // Mosaic — typed Win32 dispatch for the desktop OpenGL 1.x M8 surface.
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Win32OpenGLLegacyDispatch.h"
+#include "Win32OpenGLGuestPolicy.h"
 #include "Win32ProviderMemory.h"
 
 #if defined(_WIN32)
@@ -29,6 +30,9 @@ struct ArgumentCursor {
     size_t fpr = 0;
     size_t stackOffset = 0;
 };
+
+thread_local Win32OpenGLGuestPolicyState legacyGuestPolicyState;
+
 const uint8_t* guestBytes(
     const exec::AArch64GuestServiceCallFrame& frame,
     uint64_t address, size_t size, exec::GuestMemoryAccess required) {
@@ -173,13 +177,19 @@ template <typename Return, typename... Args>
 struct FunctionTraits<Return (*)(Args...)> {
     using ReturnType = Return;
     using ArgumentTuple = std::tuple<Args...>;
+    static constexpr bool hasPointerArguments =
+        (false || ... || std::is_pointer_v<std::remove_cv_t<Args>>);
 
     static exec::TranslatedBridgeABI abi() {
         return makeABI<Return, Args...>();
     }
 
     static core::Status invoke(Return (*function)(Args...),
-                               exec::AArch64GuestServiceCallFrame& frame) {
+                               exec::AArch64GuestServiceCallFrame& frame,
+                               std::string_view symbol) {
+        auto validation = validateWin32OpenGLGuestCall(
+            symbol, frame, hasPointerArguments, legacyGuestPolicyState);
+        if (!validation) return validation;
         ArgumentCursor cursor;
         ArgumentTuple arguments{};
         if (!readArguments(frame, cursor, arguments)) {
@@ -210,7 +220,7 @@ core::Status bindLegacy(std::string_view identity, std::string_view hostName,
                     "M8 OpenGL backend does not expose " + ownedHostName);
             }
             auto function = reinterpret_cast<Function>(address);
-            return Traits::invoke(function, frame);
+            return Traits::invoke(function, frame, ownedHostName);
         }, guestAddress);
 }
 
