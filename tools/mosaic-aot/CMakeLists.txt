@@ -1,4 +1,8 @@
 add_executable(mosaic_aot_tool main.cpp)
 set_target_properties(mosaic_aot_tool PROPERTIES OUTPUT_NAME mosaic-aot)
 target_link_libraries(mosaic_aot_tool PRIVATE mosaic::aot)
+if(TARGET mosaic_legacy32)
+    target_link_libraries(mosaic_aot_tool PRIVATE mosaic::legacy32)
+    target_compile_definitions(mosaic_aot_tool PRIVATE MOSAIC_AOT_LEGACY32=1)
+endif()
 mosaic_enable_warnings(mosaic_aot_tool)
