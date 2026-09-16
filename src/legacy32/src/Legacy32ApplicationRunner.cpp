@@ -15,12 +15,15 @@
 #include <DynarmicA32Backend.h>
 #include <ImageLoader.h>
 #include <Legacy32PlatformRuntime.h>
+#include <Legacy32DependencyPlanner.h>
 #include <mosaic/vfs/VirtualFileSystem.h>
 
 #include "host/Legacy32HostServices.h"
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
+#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <fstream>
@@ -250,6 +253,38 @@ core::Status Legacy32ApplicationRunner::run(const Legacy32ApplicationRunConfig& 
     status = loadCAbiCatalog(config.cAbiCatalogPath, cAbiCatalog);
     if (!status)
         return status;
+
+    Legacy32DependencyPlan dependencyPlan;
+    Legacy32DependencyPlanConfig dependencyConfig;
+    dependencyConfig.cacheDirectory = config.dependencyCacheDirectory;
+    dependencyConfig.rapidTypeAnalysis = true;
+    dependencyConfig.supportedSymbols.reserve(cAbiCatalog.records().size());
+    for (const auto& record : cAbiCatalog.records())
+        dependencyConfig.supportedSymbols.push_back(record.symbol);
+    status = Legacy32DependencyPlanner::build(config.sourceExecutablePath, dependencyConfig,
+                                               dependencyPlan);
+    if (status) {
+        result.dependencyImageCount = dependencyPlan.inspection.images.size();
+        result.dependencyBlockerCount = dependencyPlan.blockers.size();
+        result.dependencyStateCacheHit = dependencyPlan.stateCacheHit;
+        if (const char* trace = std::getenv("MOSAIC_LEGACY32_TRACE");
+            trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+            std::fprintf(stderr,
+                         "[legacy32-deps] images=%zu blockers=%zu state=%s summary-hits=%zu "
+                         "state-hits=%zu fingerprint-metadata-hits=%zu\n",
+                         result.dependencyImageCount, result.dependencyBlockerCount,
+                         result.dependencyStateCacheHit ? "cache-hit" : "rebuilt",
+                         dependencyPlan.cacheStats.hits, dependencyPlan.cacheStats.stateHits,
+                         dependencyPlan.cacheStats.fingerprintMetadataHits);
+        }
+    } else {
+        // Dependency intelligence is an optimization/diagnostic preflight. The
+        // authoritative dyld preparation path below remains capable of running
+        // guests if a newer Toolchain backend rejects an otherwise supported
+        // historical image. Preserve the diagnostic instead of regressing launch.
+        result.diagnostic = std::string("dependency preflight: ") + status.message;
+    }
+    status = core::Status::ok();
     for (const auto& record : cAbiCatalog.records()) {
         imageSetConfig.platformImportKinds.emplace(
             record.symbol, record.kind == CAbi32SymbolKind::Data ? Dyld32PlatformImportKind::Data

@@ -92,6 +92,16 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
     config.guestExecutablePath = guestBundlePath + "/" + application.executableName;
     config.objectiveCAbiCatalogPath = std::string(objectiveCAbiCatalogPath);
     config.cAbiCatalogPath = std::string(cAbiCatalogPath);
+    if (const char* configuredCache = std::getenv("MOSAIC_DEPENDENCY_CACHE");
+        configuredCache != nullptr && configuredCache[0] != '\0') {
+        config.dependencyCacheDirectory = configuredCache;
+    } else if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+        config.dependencyCacheDirectory =
+            (std::filesystem::path(home) / "Library/Caches/Mosaic/dependency").string();
+    } else {
+        config.dependencyCacheDirectory =
+            (std::filesystem::temp_directory_path() / "mosaic-dependency").string();
+    }
     config.mainStoryboardName = application.mainStoryboardName;
     for (const std::string& spec : preloadGuestImages) {
         const size_t separator = spec.find('=');
@@ -128,6 +138,10 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
               << "Platform imports:" << ' ' << result.platformImportCount << '\n'
               << "ObjC methods:" << ' ' << result.objectiveCMethodCount << '\n'
               << "C ABI symbols:" << ' ' << result.cAbiSymbolCount << '\n'
+              << "Dependency images:" << ' ' << result.dependencyImageCount << '\n'
+              << "Dependency blockers:" << ' ' << result.dependencyBlockerCount << '\n'
+              << "Dependency state:" << ' '
+              << (result.dependencyStateCacheHit ? "cache-hit" : "rebuilt") << '\n'
               << "Dynarmic ticks:" << ' ' << result.ticksExecuted << '\n'
               << "Execution:  " << (result.exited ? "EXITED" : "STOPPED") << " (" << result.exitCode
               << ")\n";

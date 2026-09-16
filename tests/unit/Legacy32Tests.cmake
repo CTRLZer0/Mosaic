@@ -102,6 +102,10 @@ add_executable(mosaic_legacy32_compiler_test "${CMAKE_CURRENT_LIST_DIR}/legacy32
 target_link_libraries(mosaic_legacy32_compiler_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_compiler_contracts COMMAND mosaic_legacy32_compiler_test)
 
+add_executable(mosaic_legacy32_dependency_planner_test "${CMAKE_CURRENT_LIST_DIR}/legacy32_dependency_planner_test.cpp")
+target_link_libraries(mosaic_legacy32_dependency_planner_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_dependency_planner_contracts COMMAND mosaic_legacy32_dependency_planner_test)
+
 add_executable(mosaic_legacy32_compiler_imageset_test "${CMAKE_CURRENT_LIST_DIR}/legacy32_compiler_imageset_test.cpp")
 target_link_libraries(mosaic_legacy32_compiler_imageset_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_compiler_imageset_contracts COMMAND mosaic_legacy32_compiler_imageset_test)
@@ -184,6 +188,7 @@ set(_mosaic_legacy32_contract_targets
     mosaic_legacy32_graph_builder_test
     mosaic_legacy32_linker_test
     mosaic_legacy32_compiler_test
+    mosaic_legacy32_dependency_planner_test
     mosaic_legacy32_compiler_imageset_test
     mosaic_legacy32_runtime_dispatcher_test
     mosaic_legacy32_executor_test

@@ -27,6 +27,7 @@ struct Legacy32ApplicationRunConfig {
     std::string guestExecutablePath;
     std::string objectiveCAbiCatalogPath;
     std::string cAbiCatalogPath;
+    std::string dependencyCacheDirectory;
     std::string mainStoryboardName;
     std::vector<Legacy32PreloadedGuestImage> preloadedGuestImages;
     std::vector<std::string> arguments;
@@ -44,6 +45,9 @@ struct Legacy32ApplicationRunResult {
     size_t platformImportCount = 0;
     size_t objectiveCMethodCount = 0;
     size_t cAbiSymbolCount = 0;
+    size_t dependencyImageCount = 0;
+    size_t dependencyBlockerCount = 0;
+    bool dependencyStateCacheHit = false;
     std::string diagnostic;
 };
 

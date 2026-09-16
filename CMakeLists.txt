@@ -181,6 +181,9 @@ if(NOT EXISTS "${MOSAIC_TOOLCHAIN_SOURCE_DIR}/src/dependency/CMakeLists.txt")
 endif()
 add_subdirectory("${MOSAIC_TOOLCHAIN_SOURCE_DIR}/src/dependency"
     "${CMAKE_CURRENT_BINARY_DIR}/src/dependency-engine")
+if(MOSAIC_BUILD_LEGACY32 AND TARGET mosaic_legacy32)
+    target_link_libraries(mosaic_legacy32 PUBLIC Mosaic::DependencyEngine)
+endif()
 if(NOT EXISTS "${MOSAIC_TOOLCHAIN_SOURCE_DIR}/src/compatibility/CMakeLists.txt")
     message(FATAL_ERROR
         "MosaicToolchain is missing at ${MOSAIC_TOOLCHAIN_SOURCE_DIR}. "
