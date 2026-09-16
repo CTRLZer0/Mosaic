@@ -28,12 +28,17 @@ using namespace mosaic::runtime::provider;
 std::atomic<InvocationState*> activeInvocation{nullptr};
 
 int runCurl(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* host) {
-    if (request == nullptr || host == nullptr || host->abi_version != MOSAIC_RUNTIME_PROVIDER_ABI_V1) return 126;
+    ValidatedRequest validated;
+    if (!validHostABI(host) || !validateRequest(request, validated)) return 126;
     InvocationState state;
     InvocationState* expected = nullptr;
     if (!activeInvocation.compare_exchange_strong(expected, &state)) return 125;
     host->set_invocation_context(host->context, &state);
-    applyEnvironment(request);
+    if (!applyEnvironment(validated)) {
+        host->set_invocation_context(host->context, nullptr);
+        activeInvocation.store(nullptr);
+        return 126;
+    }
     StdioBridge stdio(host);
     if (!stdio.start(&state)) {
         host->set_invocation_context(host->context, nullptr);
@@ -41,11 +46,11 @@ int runCurl(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* ho
         return 126;
     }
     std::vector<std::string> storage;
-    auto argv = mutableArgv(request, storage);
+    auto argv = mutableArgv(validated, storage);
     struct CurlCall {
         int argc;
         char** argv;
-    } call{request->argc, argv.data()};
+    } call{static_cast<int>(validated.arguments.size()), argv.data()};
     const int result = runCatchingProcessExit([](void* context) -> int {
         auto* curl = static_cast<CurlCall*>(context);
         return mosaic_curl_main(curl->argc, curl->argv);

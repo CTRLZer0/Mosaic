@@ -80,17 +80,19 @@ bool readAllStdin(std::string& output) {
 
 int runShell(const MosaicRuntimeRequestV1* request,
              const MosaicRuntimeHostV1* host) {
-    if (request == nullptr || host == nullptr || request->argc <= 0 ||
-        host->abi_version != MOSAIC_RUNTIME_PROVIDER_ABI_V1 ||
-        host->command_broker == nullptr) {
-        return 126;
-    }
+    ValidatedRequest validated;
+    if (!validHostABI(host) || host->command_broker == nullptr ||
+        !validateRequest(request, validated)) return 126;
 
     InvocationState state;
     InvocationState* expected = nullptr;
     if (!activeInvocation.compare_exchange_strong(expected, &state)) return 125;
     host->set_invocation_context(host->context, &state);
-    applyEnvironment(request);
+    if (!applyEnvironment(validated)) {
+        host->set_invocation_context(host->context, nullptr);
+        activeInvocation.store(nullptr);
+        return 126;
+    }
 
     StdioBridge stdio(host, true);
     if (!stdio.start(&state)) {
@@ -103,21 +105,19 @@ int runShell(const MosaicRuntimeRequestV1* request,
     std::string sourceName = "stdin";
     int shellDialect = 0; // 0 = POSIX, 1 = Bash
     int shellArgumentOffset = 1;
-    if (request->argc >= 2 && request->argv[1] != nullptr &&
-        std::string_view(request->argv[1]) == "--mosaic-dialect=bash") {
+    if (validated.arguments.size() >= 2 &&
+        validated.arguments[1] == "--mosaic-dialect=bash") {
         shellDialect = 1;
         shellArgumentOffset = 2;
     }
     int parameterOffset = shellArgumentOffset;
-    if (request->argc >= shellArgumentOffset + 2 &&
-        std::string_view(request->argv[shellArgumentOffset]) == "-c") {
-        source = request->argv[shellArgumentOffset + 1] != nullptr
-            ? request->argv[shellArgumentOffset + 1] : "";
+    if (validated.arguments.size() >= static_cast<size_t>(shellArgumentOffset + 2) &&
+        validated.arguments[static_cast<size_t>(shellArgumentOffset)] == "-c") {
+        source = validated.arguments[static_cast<size_t>(shellArgumentOffset + 1)];
         sourceName = "-c";
         parameterOffset = shellArgumentOffset + 2;
-    } else if (request->argc > shellArgumentOffset) {
-        sourceName = request->argv[shellArgumentOffset] != nullptr
-            ? request->argv[shellArgumentOffset] : "script";
+    } else if (validated.arguments.size() > static_cast<size_t>(shellArgumentOffset)) {
+        sourceName = validated.arguments[static_cast<size_t>(shellArgumentOffset)];
         std::ifstream input(hostScriptPath(sourceName), std::ios::binary);
         if (!input) {
             std::fprintf(stderr, "sh: cannot open %s\n", sourceName.c_str());
@@ -144,19 +144,15 @@ int runShell(const MosaicRuntimeRequestV1* request,
     }
 
     std::vector<std::string> parameterStorage;
-    for (int index = parameterOffset; index < request->argc; ++index) {
-        if (request->argv[index] != nullptr) parameterStorage.emplace_back(request->argv[index]);
+    for (size_t index = static_cast<size_t>(parameterOffset);
+         index < validated.arguments.size(); ++index) {
+        parameterStorage.push_back(validated.arguments[index]);
     }
     std::vector<char*> parameters;
     parameters.reserve(parameterStorage.size());
     for (auto& value : parameterStorage) parameters.push_back(value.data());
 
-    std::vector<std::string> environmentStorage;
-    if (request->envp != nullptr) {
-        for (const char* const* entry = request->envp; *entry != nullptr; ++entry) {
-            environmentStorage.emplace_back(*entry);
-        }
-    }
+    std::vector<std::string> environmentStorage = validated.environment;
     std::vector<char*> environment;
     environment.reserve(environmentStorage.size());
     for (auto& value : environmentStorage) environment.push_back(value.data());
@@ -174,7 +170,7 @@ int runShell(const MosaicRuntimeRequestV1* request,
         MosaicCommandBrokerV1* broker;
         InvocationState* invocation;
     } call{
-        source.c_str(), sourceName.c_str(), request->cwd, shellDialect,
+        source.c_str(), sourceName.c_str(), validated.cwd.empty() ? nullptr : validated.cwd.c_str(), shellDialect,
         static_cast<int>(parameters.size()), parameters.data(),
         static_cast<int>(environment.size()), environment.data(), broker, &state
     };

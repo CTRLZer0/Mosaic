@@ -276,12 +276,17 @@ int runGzip(const std::vector<std::string>& argv, bool forceDecompress) {
 
 int runArchiveTools(const MosaicRuntimeRequestV1* request,
                     const MosaicRuntimeHostV1* host) {
-    if (request == nullptr || host == nullptr || request->argc <= 0) return 126;
+    ValidatedRequest validated;
+    if (!validHostABI(host) || !validateRequest(request, validated)) return 126;
     InvocationState state;
     InvocationState* expected = nullptr;
     if (!activeInvocation.compare_exchange_strong(expected, &state)) return 125;
     host->set_invocation_context(host->context, &state);
-    applyEnvironment(request);
+    if (!applyEnvironment(validated)) {
+        host->set_invocation_context(host->context, nullptr);
+        activeInvocation.store(nullptr);
+        return 126;
+    }
     StdioBridge stdio(host);
     if (!stdio.start(&state)) {
         host->set_invocation_context(host->context, nullptr);
@@ -289,7 +294,7 @@ int runArchiveTools(const MosaicRuntimeRequestV1* request,
         return 126;
     }
     std::vector<std::string> storage;
-    mutableArgv(request, storage);
+    mutableArgv(validated, storage);
     const std::string command = fs::path(storage.front()).filename().string();
     int result = 127;
     if (command == "tar") result = runTar(storage);

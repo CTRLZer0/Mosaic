@@ -43,11 +43,11 @@ std::filesystem::path packageRoot() {
     return std::filesystem::path(info.dli_fname).parent_path().parent_path();
 }
 
-bool prepareNodeArguments(const MosaicRuntimeRequestV1* request,
+bool prepareNodeArguments(const ValidatedRequest& request,
                           std::vector<std::string>& storage,
                           std::string& error) {
-    storage.reserve(static_cast<size_t>(request->argc) + 2);
-    for (int index = 0; index < request->argc; ++index) storage.emplace_back(request->argv[index]);
+    storage = request.arguments;
+    storage.reserve(storage.size() + 2);
     if (storage.empty()) {
         error = "Node.js invocation has no argv[0]";
         return false;
@@ -78,12 +78,17 @@ bool prepareNodeArguments(const MosaicRuntimeRequestV1* request,
 }
 
 int runNode(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* host) {
-    if (request == nullptr || host == nullptr || host->abi_version != MOSAIC_RUNTIME_PROVIDER_ABI_V1) return 126;
+    ValidatedRequest validated;
+    if (!validHostABI(host) || !validateRequest(request, validated)) return 126;
     InvocationState state;
     InvocationState* expected = nullptr;
     if (!activeInvocation.compare_exchange_strong(expected, &state)) return 125;
     host->set_invocation_context(host->context, &state);
-    applyEnvironment(request);
+    if (!applyEnvironment(validated)) {
+        host->set_invocation_context(host->context, nullptr);
+        activeInvocation.store(nullptr);
+        return 126;
+    }
     StdioBridge stdio(host);
     if (!stdio.start(&state)) {
         host->set_invocation_context(host->context, nullptr);
@@ -93,7 +98,7 @@ int runNode(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* ho
 
     std::vector<std::string> storage;
     std::string argumentError;
-    if (!prepareNodeArguments(request, storage, argumentError)) {
+    if (!prepareNodeArguments(validated, storage, argumentError)) {
         const std::string message = "mosaic-node: " + argumentError + "\n";
         host->write_output(host->context, MOSAIC_PROVIDER_STDERR_V1,
                            message.data(), message.size());

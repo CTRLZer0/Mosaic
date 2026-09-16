@@ -14,10 +14,12 @@
 
 #include <mosaic/runtime/RuntimeProviderABI.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cerrno>
 #include <fcntl.h>
+#include <iterator>
 #include <csignal>
 #include <cstring>
 #include <dlfcn.h>
@@ -137,6 +139,10 @@ private:
         std::vector<unsigned char> buffer(16 * 1024);
         while (!stopped_.load()) {
             const size_t count = host_->read_stdin(host_->context, buffer.data(), buffer.size());
+            if (count > buffer.size()) {
+                state_->stopRequested.store(true);
+                return;
+            }
             if (count != 0) {
                 size_t offset = 0;
                 while (offset < count && !stopped_.load()) {
@@ -180,6 +186,10 @@ private:
         MosaicProviderSignalV1 signals[8];
         while (!stopped_.load()) {
             const size_t count = host_->take_signals(host_->context, signals, 8);
+            if (count > std::size(signals)) {
+                state_->stopRequested.store(true);
+                return;
+            }
             for (size_t index = 0; index < count; ++index) {
                 if (deferSignals_) {
                     int signal = 0;
@@ -231,10 +241,75 @@ inline int runCatchingProcessExit(int (*fn)(void*), void* context) {
     return fn(context);
 }
 
-inline std::vector<char*> mutableArgv(const MosaicRuntimeRequestV1* request,
+constexpr int kMaximumProviderArguments = 4096;
+constexpr size_t kMaximumProviderEnvironmentEntries = 4096;
+constexpr size_t kMaximumProviderEntryBytes = 1024 * 1024;
+constexpr size_t kMaximumProviderRequestTextBytes = 16 * 1024 * 1024;
+constexpr size_t kMaximumProviderCwdBytes = 4095;
+
+struct ValidatedRequest {
+    std::vector<std::string> arguments;
+    std::vector<std::string> environment;
+    std::string cwd;
+    int terminal = 0;
+};
+
+inline bool copyBoundedRequestString(const char* value, size_t maximumBytes,
+                                     size_t& remainingBudget, std::string& output) {
+    if (value == nullptr || remainingBudget == 0) return false;
+    const size_t limit = std::min(maximumBytes, remainingBudget);
+    const size_t length = strnlen(value, limit + 1);
+    if (length > limit) return false;
+    output.assign(value, length);
+    remainingBudget -= length;
+    return true;
+}
+
+inline bool validateRequest(const MosaicRuntimeRequestV1* request, ValidatedRequest& output) {
+    if (request == nullptr || request->argc <= 0 ||
+        request->argc > kMaximumProviderArguments || request->argv == nullptr) return false;
+
+    ValidatedRequest validated;
+    validated.terminal = request->terminal;
+    validated.arguments.reserve(static_cast<size_t>(request->argc));
+    size_t textBudget = kMaximumProviderRequestTextBytes;
+    for (int index = 0; index < request->argc; ++index) {
+        std::string argument;
+        if (!copyBoundedRequestString(request->argv[index], kMaximumProviderEntryBytes,
+                                      textBudget, argument)) return false;
+        validated.arguments.push_back(std::move(argument));
+    }
+    if (request->cwd != nullptr &&
+        !copyBoundedRequestString(request->cwd, kMaximumProviderCwdBytes,
+                                  textBudget, validated.cwd)) return false;
+
+    if (request->envp != nullptr) {
+        bool terminated = false;
+        validated.environment.reserve(64);
+        for (size_t index = 0; index < kMaximumProviderEnvironmentEntries; ++index) {
+            const char* entry = request->envp[index];
+            if (entry == nullptr) { terminated = true; break; }
+            std::string assignment;
+            if (!copyBoundedRequestString(entry, kMaximumProviderEntryBytes,
+                                          textBudget, assignment)) return false;
+            validated.environment.push_back(std::move(assignment));
+        }
+        if (!terminated) return false;
+    }
+    output = std::move(validated);
+    return true;
+}
+
+inline bool validHostABI(const MosaicRuntimeHostV1* host) {
+    return host != nullptr && host->abi_version == MOSAIC_RUNTIME_PROVIDER_ABI_V1 &&
+           host->read_stdin != nullptr && host->stdin_closed != nullptr &&
+           host->write_output != nullptr && host->take_signals != nullptr &&
+           host->terminal_size != nullptr && host->set_invocation_context != nullptr;
+}
+
+inline std::vector<char*> mutableArgv(const ValidatedRequest& request,
                                       std::vector<std::string>& storage) {
-    storage.reserve(static_cast<size_t>(request->argc));
-    for (int index = 0; index < request->argc; ++index) storage.emplace_back(request->argv[index]);
+    storage = request.arguments;
     std::vector<char*> result;
     result.reserve(storage.size() + 1);
     for (auto& value : storage) result.push_back(value.data());
@@ -242,15 +317,15 @@ inline std::vector<char*> mutableArgv(const MosaicRuntimeRequestV1* request,
     return result;
 }
 
-inline void applyEnvironment(const MosaicRuntimeRequestV1* request) {
-    if (request->cwd != nullptr) (void)chdir(request->cwd);
-    if (request->envp == nullptr) return;
-    for (const char* const* entry = request->envp; *entry != nullptr; ++entry) {
-        const char* equals = std::strchr(*entry, '=');
-        if (equals == nullptr) continue;
-        std::string key(*entry, static_cast<size_t>(equals - *entry));
-        setenv(key.c_str(), equals + 1, 1);
+inline bool applyEnvironment(const ValidatedRequest& request) {
+    if (!request.cwd.empty() && chdir(request.cwd.c_str()) != 0) return false;
+    for (const auto& assignment : request.environment) {
+        const size_t equals = assignment.find('=');
+        if (equals == std::string::npos || equals == 0) continue;
+        const std::string key = assignment.substr(0, equals);
+        if (setenv(key.c_str(), assignment.c_str() + equals + 1, 1) != 0) return false;
     }
+    return true;
 }
 
 }  // namespace mosaic::runtime::provider

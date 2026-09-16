@@ -93,12 +93,17 @@ void configureJSCForIOS() {
 }
 
 int runBun(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* host) {
-    if (request == nullptr || host == nullptr || host->abi_version != MOSAIC_RUNTIME_PROVIDER_ABI_V1) return 126;
+    ValidatedRequest validated;
+    if (!validHostABI(host) || !validateRequest(request, validated)) return 126;
     InvocationState state;
     InvocationState* expected = nullptr;
     if (!activeInvocation.compare_exchange_strong(expected, &state)) return 125;
     host->set_invocation_context(host->context, &state);
-    applyEnvironment(request);
+    if (!applyEnvironment(validated)) {
+        host->set_invocation_context(host->context, nullptr);
+        activeInvocation.store(nullptr);
+        return 126;
+    }
     configureJSCForIOS();
 
     const auto payload = packageRoot() / "Runtime" / "bun";
@@ -120,8 +125,7 @@ int runBun(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* hos
         activeInvocation.store(nullptr);
         return 126;
     }
-    std::vector<std::string> storage;
-    for (int index = 0; index < request->argc; ++index) storage.emplace_back(request->argv[index]);
+    std::vector<std::string> storage = validated.arguments;
     if (!storage.empty() && commandName(storage.front()) == "bunx") {
         storage.front() = "bun";
         storage.insert(storage.begin() + 1, "x");

@@ -48,12 +48,17 @@ void configurePythonPackageEnvironment() {
 }
 
 int runPython(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* host) {
-    if (request == nullptr || host == nullptr || host->abi_version != MOSAIC_RUNTIME_PROVIDER_ABI_V1) return 126;
+    ValidatedRequest validated;
+    if (!validHostABI(host) || !validateRequest(request, validated)) return 126;
     InvocationState state;
     InvocationState* expected = nullptr;
     if (!activeInvocation.compare_exchange_strong(expected, &state)) return 125;
     host->set_invocation_context(host->context, &state);
-    applyEnvironment(request);
+    if (!applyEnvironment(validated)) {
+        host->set_invocation_context(host->context, nullptr);
+        activeInvocation.store(nullptr);
+        return 126;
+    }
     configurePythonPackageEnvironment();
     StdioBridge stdio(host);
     if (!stdio.start(&state)) {
@@ -63,7 +68,7 @@ int runPython(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* 
     }
 
     std::vector<std::string> storage;
-    auto argv = mutableArgv(request, storage);
+    auto argv = mutableArgv(validated, storage);
     // `pip`/`pip3` are aliases of the same provider package. Rewriting them to
     // `python -m pip` avoids shipping a second interpreter entry point.
     if (!storage.empty() && (storage[0] == "pip" || storage[0] == "pip3")) {

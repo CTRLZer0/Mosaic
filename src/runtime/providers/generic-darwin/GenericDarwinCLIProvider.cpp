@@ -177,8 +177,8 @@ private:
 };
 
 int runTool(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* host) {
-    if (request == nullptr || request->argc <= 0 || request->argv == nullptr ||
-        host == nullptr || host->abi_version != MOSAIC_RUNTIME_PROVIDER_ABI_V1) return 126;
+    ValidatedRequest validated;
+    if (!validHostABI(host) || !validateRequest(request, validated)) return 126;
     InvocationState state;
     InvocationState* expected = nullptr;
     if (!activeInvocation.compare_exchange_strong(expected, &state)) return 125;
@@ -190,9 +190,9 @@ int runTool(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* ho
         }
     } invocationScope{host};
     host->set_invocation_context(host->context, &state);
-    applyEnvironment(request);
+    if (!applyEnvironment(validated)) return 126;
 
-    const std::string command = commandName(request->argv[0]);
+    const std::string command = commandName(validated.arguments.front());
     const std::filesystem::path root = packageRoot();
     const std::filesystem::path payload = root / "bin" / command;
     std::error_code ec;
@@ -226,7 +226,7 @@ int runTool(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* ho
         return 126;
     }
     std::vector<std::string> storage;
-    auto argv = mutableArgv(request, storage);
+    auto argv = mutableArgv(validated, storage);
     // Preserve normal exec semantics at the CLI boundary: multicall binaries
     // (Toybox/BusyBox) and compiler drivers dispatch from the invoked command
     // name, not from Mosaic's private native package path. Feeding the staged

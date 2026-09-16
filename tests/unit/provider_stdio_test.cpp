@@ -13,6 +13,8 @@ struct Host {
     std::mutex mutex;
     bool feed = false;
     bool reject = false;
+    bool oversizedRead = false;
+    bool oversizedSignals = false;
     std::atomic<bool> signalPending{false};
 };
 static void scenario(int mode) {
@@ -21,10 +23,14 @@ static void scenario(int mode) {
     context.feed = mode == 1 || mode == 2;
     context.reject = mode == 3;
     context.signalPending.store(mode == 5);
+    context.oversizedRead = mode == 7;
+    context.oversizedSignals = mode == 8;
     MosaicRuntimeHostV1 host{};
     host.context = &context;
     host.read_stdin = [](void* p, void* bytes, size_t count) -> size_t {
-        if (!static_cast<Host*>(p)->feed) return 0;
+        auto& host = *static_cast<Host*>(p);
+        if (host.oversizedRead) return count + 1;
+        if (!host.feed) return 0;
         memset(bytes, 'a', count); return count;
     };
     host.stdin_closed = [](void* p) { return static_cast<Host*>(p)->feed ? 0 : 1; };
@@ -34,8 +40,10 @@ static void scenario(int mode) {
         std::lock_guard lock(h.mutex);
         h.output.append(static_cast<const char*>(bytes), count); return 0;
     };
-    host.take_signals = [](void* p, MosaicProviderSignalV1* signals, size_t) -> size_t {
-        if (!static_cast<Host*>(p)->signalPending.exchange(false)) return 0;
+    host.take_signals = [](void* p, MosaicProviderSignalV1* signals, size_t capacity) -> size_t {
+        auto& host = *static_cast<Host*>(p);
+        if (host.oversizedSignals) return capacity + 1;
+        if (!host.signalPending.exchange(false)) return 0;
         signals[0] = MOSAIC_PROVIDER_TERMINATE_V1;
         return 1;
     };
@@ -76,12 +84,40 @@ static void scenario(int mode) {
     // mode 2 leaves an unread, full input pipe. stop() must unblock its pump.
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
     if (mode == 5) assert(state.pendingSignals.load() == (1u << SIGTERM));
+    if (mode == 7 || mode == 8) assert(state.stopRequested.load());
     bridge.stop();
     bridge.stop(); // teardown is idempotent
     if (mode == 0) assert(context.output == std::string(32768, 'z'));
 }
+
+static void requestValidationContracts() {
+    const char* argv[] = {"tool", "arg", nullptr};
+    const char* envp[] = {"A=B", nullptr};
+    MosaicRuntimeRequestV1 request{2, argv, "/", envp, 0};
+    ValidatedRequest validated;
+    assert(validateRequest(&request, validated));
+    assert(validated.arguments.size() == 2 && validated.arguments[1] == "arg");
+    assert(validated.environment.size() == 1 && validated.environment[0] == "A=B");
+
+    std::vector<const char*> saturatedEnvironment(kMaximumProviderEnvironmentEntries, "A=B");
+    request.envp = saturatedEnvironment.data();
+    assert(!validateRequest(&request, validated));
+    request.envp = envp;
+
+    request.argc = kMaximumProviderArguments + 1;
+    assert(!validateRequest(&request, validated));
+    request.argc = 2;
+
+    std::string oversized(kMaximumProviderEntryBytes + 1, 'x');
+    const char* oversizedArgv[] = {oversized.c_str(), nullptr};
+    request.argc = 1;
+    request.argv = oversizedArgv;
+    assert(!validateRequest(&request, validated));
+}
+
 int main() {
-    for (int mode = 0; mode < 7; ++mode) {
+    requestValidationContracts();
+    for (int mode = 0; mode < 9; ++mode) {
         const auto pid = fork();
         assert(pid >= 0);
         if (pid == 0) { alarm(5); scenario(mode); _exit(0); }
