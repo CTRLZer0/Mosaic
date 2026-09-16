@@ -4,6 +4,7 @@
 
 #if defined(_WIN32)
 #include "Win32ProviderBridge.h"
+#include "Win32ProviderMemory.h"
 
 #include <cstring>
 #include <memory>
@@ -67,18 +68,6 @@ uint64_t errorStringAddress(uint32_t error) {
     return reinterpret_cast<uint64_t>(kErrorStrings + offset);
 }
 
-uint8_t* writableGuestBytes(exec::AArch64GuestServiceCallFrame& frame,
-                            uint64_t address, size_t size) {
-    if (address == 0 || size == 0) return nullptr;
-    for (const auto& region : frame.memory) {
-        if (!exec::hasAccess(region.access, exec::GuestMemoryAccess::Write) ||
-            address < region.guestBase) continue;
-        const uint64_t offset = address - region.guestBase;
-        if (offset <= region.size && size <= region.size - static_cast<size_t>(offset))
-            return region.hostBase + static_cast<size_t>(offset);
-    }
-    return nullptr;
-}
 template <typename T>
 bool writeGuest(exec::AArch64GuestServiceCallFrame& frame,
                 uint64_t address, const T& value) {
