@@ -69,11 +69,26 @@ int main(int argc, char** argv) {
     char victimDir[4096]; snprintf(victimDir, sizeof(victimDir), "%s/victim-dir", root);
     if (mkdir(victimDir, 0700) != 0) return 4;
 
-    if (strstr(argv[1], "create") != NULL) {
+    const int mutationParentSwap =
+        strcmp(argv[1], "unlink") == 0 || strcmp(argv[1], "mkdir") == 0 ||
+        strcmp(argv[1], "rmdir") == 0 || strcmp(argv[1], "rename") == 0;
+    if (strstr(argv[1], "create") != NULL || mutationParentSwap) {
         g_parent_swap = 1;
-        snprintf(g_target, sizeof(g_target), "%s/new.txt", g_safe_dir);
         snprintf(g_backup, sizeof(g_backup), "%s/safe.old", root);
         snprintf(g_victim, sizeof(g_victim), "%s", victimDir);
+        if (strcmp(argv[1], "mkdir") == 0 || strstr(argv[1], "create") != NULL) {
+            snprintf(g_target, sizeof(g_target), "%s/new.txt", g_safe_dir);
+        } else if (strcmp(argv[1], "rmdir") == 0) {
+            snprintf(g_target, sizeof(g_target), "%s/subdir", g_safe_dir);
+            char external[4096];
+            snprintf(external, sizeof(external), "%s/subdir", victimDir);
+            if (mkdir(g_target, 0700) != 0 || mkdir(external, 0700) != 0) return 5;
+        } else {
+            snprintf(g_target, sizeof(g_target), "%s/file", g_safe_dir);
+            char external[4096];
+            snprintf(external, sizeof(external), "%s/file", victimDir);
+            if (!raw_write(g_target, "SAFE") || !raw_write(external, "HOST-SECRET")) return 5;
+        }
     } else {
         snprintf(g_target, sizeof(g_target), "%s/file", g_safe_dir);
         snprintf(g_backup, sizeof(g_backup), "%s/file.old", g_safe_dir);
@@ -84,7 +99,9 @@ int main(int argc, char** argv) {
     if (g_parent_swap) {
         char canonicalSafe[4096];
         if (realpath(g_safe_dir, canonicalSafe) == NULL) return 6;
-        snprintf(g_hook_target, sizeof(g_hook_target), "%s/new.txt", canonicalSafe);
+        const char* leaf = strrchr(g_target, '/');
+        if (leaf == NULL || leaf[1] == '\0') return 6;
+        snprintf(g_hook_target, sizeof(g_hook_target), "%s/%s", canonicalSafe, leaf + 1);
     } else if (realpath(g_target, g_hook_target) == NULL) {
         return 6;
     }
@@ -167,6 +184,49 @@ int main(int argc, char** argv) {
         int escapedExists=exists_raw(escaped), anchoredExists=exists_raw(anchored);
         printf("openat-create fd=%d errno=%d hooked=%d escaped=%d anchored=%d\n",fd,e,g_hooked,escapedExists,anchoredExists);
         return (g_hooked && !escapedExists && (fd < 0 || anchoredExists)) ? 0 : 18;
+    }
+
+    if (strcmp(argv[1], "unlink") == 0) {
+        g_arm = 1;
+        int rc = unlink(g_target); int e = errno;
+        char external[4096], anchored[4096];
+        snprintf(external, sizeof(external), "%s/file", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/file", g_backup);
+        int outsideExists = exists_raw(external), anchoredExists = exists_raw(anchored);
+        printf("unlink rc=%d errno=%d hooked=%d outside=%d anchored=%d\n", rc,e,g_hooked,outsideExists,anchoredExists);
+        return (g_hooked && outsideExists && (rc < 0 || !anchoredExists)) ? 0 : 19;
+    }
+    if (strcmp(argv[1], "mkdir") == 0) {
+        g_arm = 1;
+        int rc = mkdir(g_target, 0700); int e = errno;
+        char external[4096], anchored[4096];
+        snprintf(external, sizeof(external), "%s/new.txt", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/new.txt", g_backup);
+        int outsideExists = exists_raw(external), anchoredExists = exists_raw(anchored);
+        printf("mkdir rc=%d errno=%d hooked=%d outside=%d anchored=%d\n", rc,e,g_hooked,outsideExists,anchoredExists);
+        return (g_hooked && !outsideExists && (rc < 0 || anchoredExists)) ? 0 : 20;
+    }
+    if (strcmp(argv[1], "rmdir") == 0) {
+        g_arm = 1;
+        int rc = rmdir(g_target); int e = errno;
+        char external[4096], anchored[4096];
+        snprintf(external, sizeof(external), "%s/subdir", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/subdir", g_backup);
+        int outsideExists = exists_raw(external), anchoredExists = exists_raw(anchored);
+        printf("rmdir rc=%d errno=%d hooked=%d outside=%d anchored=%d\n", rc,e,g_hooked,outsideExists,anchoredExists);
+        return (g_hooked && outsideExists && (rc < 0 || !anchoredExists)) ? 0 : 21;
+    }
+    if (strcmp(argv[1], "rename") == 0) {
+        char destination[4096]; snprintf(destination, sizeof(destination), "%s/renamed", g_safe_dir);
+        g_arm = 1;
+        int rc = rename(g_target, destination); int e = errno;
+        char outsideSource[4096], outsideDest[4096], anchoredDest[4096];
+        snprintf(outsideSource, sizeof(outsideSource), "%s/file", victimDir);
+        snprintf(outsideDest, sizeof(outsideDest), "%s/renamed", victimDir);
+        snprintf(anchoredDest, sizeof(anchoredDest), "%s/renamed", g_backup);
+        int sourceExists=exists_raw(outsideSource), outsideMoved=exists_raw(outsideDest), anchoredMoved=exists_raw(anchoredDest);
+        printf("rename rc=%d errno=%d hooked=%d source=%d outsideMoved=%d anchoredMoved=%d\n",rc,e,g_hooked,sourceExists,outsideMoved,anchoredMoved);
+        return (g_hooked && sourceExists && !outsideMoved && (rc < 0 || anchoredMoved)) ? 0 : 22;
     }
     if (strcmp(argv[1], "create") == 0) {
         g_arm = 1;

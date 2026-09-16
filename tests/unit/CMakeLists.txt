@@ -97,6 +97,14 @@ if(APPLE)
         COMMAND mosaic_path_compat_toctou_security_test truncate)
     add_test(NAME path_compat_toctou_create_contract
         COMMAND mosaic_path_compat_toctou_security_test create)
+    add_test(NAME path_compat_toctou_unlink_contract
+        COMMAND mosaic_path_compat_toctou_security_test unlink)
+    add_test(NAME path_compat_toctou_mkdir_contract
+        COMMAND mosaic_path_compat_toctou_security_test mkdir)
+    add_test(NAME path_compat_toctou_rmdir_contract
+        COMMAND mosaic_path_compat_toctou_security_test rmdir)
+    add_test(NAME path_compat_toctou_rename_contract
+        COMMAND mosaic_path_compat_toctou_security_test rename)
     set_tests_properties(
         path_compat_toctou_read_contract
         path_compat_toctou_write_contract
@@ -107,6 +115,10 @@ if(APPLE)
         path_compat_toctou_fwrite_contract
         path_compat_toctou_truncate_contract
         path_compat_toctou_create_contract
+        path_compat_toctou_unlink_contract
+        path_compat_toctou_mkdir_contract
+        path_compat_toctou_rmdir_contract
+        path_compat_toctou_rename_contract
         PROPERTIES LABELS "security;sandbox;filesystem;unit;host")
 
     find_package(LibArchive QUIET)
