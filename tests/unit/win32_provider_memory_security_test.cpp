@@ -16,9 +16,8 @@ int main() {
 
     AArch64GuestServiceCallFrame emptyFrame{};
     std::vector<uint8_t> output;
-    const auto unmapped = copyGuestBytes(
-        emptyFrame, 0x1000, std::numeric_limits<size_t>::max() / 2,
-        output, "unmapped probe");
+    const auto unmapped = copyGuestBytes(emptyFrame, 0x1000, std::numeric_limits<size_t>::max() / 2,
+                                         output, "unmapped probe");
     assert(unmapped.code == StatusCode::InvalidFormat);
     assert(output.empty());
     std::array<uint8_t, 2> first{{1, 2}};
@@ -37,5 +36,13 @@ int main() {
     const auto gap = copyGuestBytes(splitFrame, 0x2001, 5, output, "gap range");
     assert(gap.code == StatusCode::InvalidFormat);
     assert(output.empty());
+
+    std::array<AArch64GuestMemoryRegion, 1> unbacked{{
+        {0x3000, nullptr, 32, GuestMemoryAccess::Read | GuestMemoryAccess::Write},
+    }};
+    AArch64GuestServiceCallFrame unbackedFrame{};
+    unbackedFrame.memory = unbacked;
+    assert(mosaic::runtime::detail::readableGuestBytes(unbackedFrame, 0x3001, 4) == nullptr);
+    assert(mosaic::runtime::detail::writableGuestBytes(unbackedFrame, 0x3001, 4) == nullptr);
     return 0;
 }

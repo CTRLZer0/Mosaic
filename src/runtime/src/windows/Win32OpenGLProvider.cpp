@@ -3,16 +3,17 @@
 #include "Win32OpenGLProvider.h"
 
 #if defined(_WIN32)
-#include "Win32ProviderBridge.h"
 #include "Win32OpenGLLegacyDispatch.h"
+#include "Win32ProviderBridge.h"
+#include "Win32ProviderMemory.h"
 
 #include <array>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <memory>
 
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
@@ -51,15 +52,19 @@ ProviderState& state() {
 }
 
 std::string_view bareSymbol(std::string_view symbol) {
-    if (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);
+    if (!symbol.empty() && symbol.front() == '_')
+        symbol.remove_prefix(1);
     return symbol;
 }
 
 uint64_t publishString(const unsigned char* source) {
-    if (source == nullptr) return 0;
+    if (source == nullptr)
+        return 0;
     size_t length = 0;
-    while (length < kMaximumGLString && source[length] != 0) ++length;
-    if (length == kMaximumGLString) return 0;
+    while (length < kMaximumGLString && source[length] != 0)
+        ++length;
+    if (length == kMaximumGLString)
+        return 0;
 
     std::string value(reinterpret_cast<const char*>(source), length);
     auto& provider = state();
@@ -67,7 +72,8 @@ uint64_t publishString(const unsigned char* source) {
     if (const auto found = provider.strings.find(value); found != provider.strings.end()) {
         return found->second;
     }
-    if (length + 1 > provider.arena.size() - provider.used) return 0;
+    if (length + 1 > provider.arena.size() - provider.used)
+        return 0;
     char* destination = provider.arena.data() + provider.used;
     std::memcpy(destination, value.data(), length);
     destination[length] = '\0';
@@ -77,45 +83,29 @@ uint64_t publishString(const unsigned char* source) {
     return address;
 }
 
-uint8_t* writableGuestBytes(exec::AArch64GuestServiceCallFrame& frame,
-                            uint64_t address, size_t size) {
-    if (address == 0 || size == 0) return nullptr;
-    for (const auto& region : frame.memory) {
-        if (!exec::hasAccess(region.access, exec::GuestMemoryAccess::Write) ||
-            address < region.guestBase) continue;
-        const uint64_t offset = address - region.guestBase;
-        if (offset <= region.size && size <= region.size - static_cast<size_t>(offset))
-            return region.hostBase + static_cast<size_t>(offset);
-    }
-    return nullptr;
-}
-
 bool supported(std::string_view symbol) {
-    return symbol == "glGetString" || symbol == "glGetStringi" ||
-           symbol == "glGetIntegerv" || symbol == "glGetError";
+    return symbol == "glGetString" || symbol == "glGetStringi" || symbol == "glGetIntegerv" ||
+           symbol == "glGetError";
 }
 
-}  // namespace
+} // namespace
 
 bool isWin32OpenGLInstallName(std::string_view installName) {
-    return installName == "@rpath/M8.framework/M8" ||
-           installName == "M8" ||
+    return installName == "@rpath/M8.framework/M8" || installName == "M8" ||
            installName == "/System/Library/Frameworks/OpenGL.framework/OpenGL" ||
            installName == "/System/Library/Frameworks/OpenGL.framework/Versions/A/OpenGL";
 }
 
-core::Status bindWin32OpenGLProviderSymbol(
-    std::string_view symbolName,
-    exec::AArch64HostCallBridge& bridge,
-    uint64_t& guestAddress,
-    bool& handled) {
+core::Status bindWin32OpenGLProviderSymbol(std::string_view symbolName,
+                                           exec::AArch64HostCallBridge& bridge,
+                                           uint64_t& guestAddress, bool& handled) {
     const std::string symbol(bareSymbol(symbolName));
     if (!supported(symbol)) {
-        return bindWin32OpenGLLegacySymbol(
-            symbolName, bridge, guestAddress, handled);
+        return bindWin32OpenGLLegacySymbol(symbolName, bridge, guestAddress, handled);
     }
     handled = true;
-    return bindWin32ProviderCall("M8", symbolName, bridge,
+    return bindWin32ProviderCall(
+        "M8", symbolName, bridge,
         [symbol](auto& frame) -> core::Status {
             if (symbol == "glGetString") {
                 frame.generalPurpose[0] = publishString(
@@ -123,15 +113,15 @@ core::Status bindWin32OpenGLProviderSymbol(
                 return core::Status::ok();
             }
             if (symbol == "glGetStringi") {
-                frame.generalPurpose[0] = publishString(MOSAICOpenGLGetStringi(
-                    static_cast<uint32_t>(frame.generalPurpose[0]),
-                    static_cast<uint32_t>(frame.generalPurpose[1])));
+                frame.generalPurpose[0] = publishString(
+                    MOSAICOpenGLGetStringi(static_cast<uint32_t>(frame.generalPurpose[0]),
+                                           static_cast<uint32_t>(frame.generalPurpose[1])));
                 return core::Status::ok();
             }
             if (symbol == "glGetIntegerv") {
                 int32_t value = 0;
-                if (!MOSAICOpenGLGetInteger(
-                        static_cast<uint32_t>(frame.generalPurpose[0]), &value)) {
+                if (!MOSAICOpenGLGetInteger(static_cast<uint32_t>(frame.generalPurpose[0]),
+                                            &value)) {
                     return core::Status::error(core::StatusCode::Unsupported,
                                                "M8 OpenGL integer query is unavailable");
                 }
@@ -145,7 +135,8 @@ core::Status bindWin32OpenGLProviderSymbol(
             }
             frame.generalPurpose[0] = MOSAICOpenGLGetError();
             return core::Status::ok();
-        }, guestAddress);
+        },
+        guestAddress);
 }
 
 Win32OpenGLProviderData win32OpenGLProviderData() {
@@ -153,5 +144,5 @@ Win32OpenGLProviderData win32OpenGLProviderData() {
     return {reinterpret_cast<uint64_t>(provider.arena.data()), provider.arena.size()};
 }
 
-}  // namespace mosaic::runtime::detail
+} // namespace mosaic::runtime::detail
 #endif
