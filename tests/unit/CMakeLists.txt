@@ -333,6 +333,12 @@ target_link_libraries(mosaic_platform_crypto_test PRIVATE mosaic::platform)
 add_test(NAME platform_crypto_contracts COMMAND mosaic_platform_crypto_test)
 set_tests_properties(platform_crypto_contracts PROPERTIES LABELS "security;platform;crypto;unit;host")
 
+add_executable(mosaic_platform_dynamic_loader_test platform_dynamic_loader_test.cpp)
+target_link_libraries(mosaic_platform_dynamic_loader_test PRIVATE mosaic::platform)
+add_test(NAME platform_dynamic_loader_contracts COMMAND mosaic_platform_dynamic_loader_test)
+set_tests_properties(platform_dynamic_loader_contracts PROPERTIES
+    LABELS "security;platform;loader;unit;host")
+
 add_executable(mosaic_process_transport_test process_transport_test.cpp)
 target_link_libraries(mosaic_process_transport_test PRIVATE mosaic::process)
 add_test(NAME process_transport_contracts COMMAND mosaic_process_transport_test)
