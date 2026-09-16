@@ -62,6 +62,18 @@ static int lexists_raw(const char* path) {
     struct stat status;
     return lstat(path, &status) == 0;
 }
+static mode_t mode_raw(const char* path) {
+    setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
+    struct stat status;
+    if (lstat(path, &status) != 0) return (mode_t)-1;
+    return status.st_mode & 0777;
+}
+static time_t mtime_raw(const char* path) {
+    setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
+    struct stat status;
+    if (lstat(path, &status) != 0) return (time_t)-1;
+    return status.st_mtime;
+}
 
 int main(int argc, char** argv) {
     if (argc != 2) return 64;
@@ -80,7 +92,9 @@ int main(int argc, char** argv) {
         strcmp(argv[1], "rmdir") == 0 || strcmp(argv[1], "rename") == 0 ||
         strcmp(argv[1], "renameat-absolute") == 0 || strcmp(argv[1], "link") == 0 ||
         strcmp(argv[1], "symlink") == 0 || strcmp(argv[1], "linkat-absolute") == 0 ||
-        strcmp(argv[1], "symlinkat-absolute") == 0;
+        strcmp(argv[1], "symlinkat-absolute") == 0 || strcmp(argv[1], "chmod") == 0 ||
+        strcmp(argv[1], "fchmodat-absolute") == 0 || strcmp(argv[1], "utimensat-absolute") == 0 ||
+        strcmp(argv[1], "mkfifoat-absolute") == 0;
     if (strstr(argv[1], "create") != NULL || mutationParentSwap) {
         g_parent_swap = 1;
         snprintf(g_backup, sizeof(g_backup), "%s/safe.old", root);
@@ -91,6 +105,8 @@ int main(int argc, char** argv) {
         } else if (strcmp(argv[1], "symlink") == 0 ||
                    strcmp(argv[1], "symlinkat-absolute") == 0) {
             snprintf(g_target, sizeof(g_target), "%s/new-link", g_safe_dir);
+        } else if (strcmp(argv[1], "mkfifoat-absolute") == 0) {
+            snprintf(g_target, sizeof(g_target), "%s/new-fifo", g_safe_dir);
         } else if (strcmp(argv[1], "rmdir") == 0) {
             snprintf(g_target, sizeof(g_target), "%s/subdir", g_safe_dir);
             char external[4096];
@@ -318,6 +334,55 @@ int main(int argc, char** argv) {
         printf("symlinkat-absolute rc=%d errno=%d hooked=%d outside=%d anchored=%d\n",
                rc, e, g_hooked, outsideExists, anchoredExists);
         return (g_hooked && !outsideExists && (rc < 0 || anchoredExists)) ? 0 : 29;
+    }
+    if (strcmp(argv[1], "chmod") == 0) {
+        g_arm = 1;
+        int rc = chmod(g_target, 0777); int e = errno;
+        char external[4096], anchored[4096];
+        snprintf(external, sizeof(external), "%s/file", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/file", g_backup);
+        mode_t outsideMode = mode_raw(external), anchoredMode = mode_raw(anchored);
+        printf("chmod rc=%d errno=%d hooked=%d outside=%o anchored=%o\n",
+               rc, e, g_hooked, outsideMode, anchoredMode);
+        return (g_hooked && outsideMode == 0600 && (rc < 0 || anchoredMode == 0777)) ? 0 : 30;
+    }
+    if (strcmp(argv[1], "fchmodat-absolute") == 0) {
+        g_arm = 1;
+        int rc = fchmodat(AT_FDCWD, g_target, 0777, 0); int e = errno;
+        char external[4096], anchored[4096];
+        snprintf(external, sizeof(external), "%s/file", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/file", g_backup);
+        mode_t outsideMode = mode_raw(external), anchoredMode = mode_raw(anchored);
+        printf("fchmodat-absolute rc=%d errno=%d hooked=%d outside=%o anchored=%o\n",
+               rc, e, g_hooked, outsideMode, anchoredMode);
+        return (g_hooked && outsideMode == 0600 && (rc < 0 || anchoredMode == 0777)) ? 0 : 31;
+    }
+    if (strcmp(argv[1], "utimensat-absolute") == 0) {
+        const time_t stamp = 123456789;
+        const struct timespec times[2] = {{stamp, 0}, {stamp, 0}};
+        g_arm = 1;
+        int rc = utimensat(AT_FDCWD, g_target, times, 0); int e = errno;
+        char external[4096], anchored[4096];
+        snprintf(external, sizeof(external), "%s/file", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/file", g_backup);
+        time_t outsideTime = mtime_raw(external), anchoredTime = mtime_raw(anchored);
+        printf("utimensat-absolute rc=%d errno=%d hooked=%d outside=%lld anchored=%lld\n",
+               rc, e, g_hooked, (long long)outsideTime, (long long)anchoredTime);
+        return (g_hooked && outsideTime != stamp && (rc < 0 || anchoredTime == stamp)) ? 0 : 32;
+    }
+    if (strcmp(argv[1], "mkfifoat-absolute") == 0) {
+        g_arm = 1;
+        int rc = mkfifoat(AT_FDCWD, g_target, 0600); int e = errno;
+        char external[4096], anchored[4096];
+        snprintf(external, sizeof(external), "%s/new-fifo", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/new-fifo", g_backup);
+        int outsideExists = lexists_raw(external), anchoredExists = lexists_raw(anchored);
+        struct stat anchoredStatus; memset(&anchoredStatus, 0, sizeof(anchoredStatus));
+        setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
+        int anchoredFifo = anchoredExists && lstat(anchored, &anchoredStatus) == 0 && S_ISFIFO(anchoredStatus.st_mode);
+        printf("mkfifoat-absolute rc=%d errno=%d hooked=%d outside=%d anchoredFifo=%d\n",
+               rc, e, g_hooked, outsideExists, anchoredFifo);
+        return (g_hooked && !outsideExists && (rc < 0 || anchoredFifo)) ? 0 : 33;
     }
     if (strcmp(argv[1], "create") == 0) {
         g_arm = 1;
