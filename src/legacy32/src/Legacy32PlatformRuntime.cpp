@@ -490,7 +490,7 @@ Legacy32PlatformRuntime::Legacy32PlatformRuntime(
     std::string mainStoryboardName)
     : imports_(imports), memory_(memory), objcRuntime_(std::move(objcRuntime)),
       objcCatalog_(std::move(objcCatalog)), cAbiCatalog_(std::move(cAbiCatalog)), heap_(memory),
-      audioQueue_(memory, heap_), cxxAbi_(memory, imports), stdlib_(memory),
+      audio_(memory, heap_), cxxAbi_(memory, imports), stdlib_(memory),
       cAbiRecipes_(memory, heap_, files), coreGraphics_(memory), files_(files),
       guestBundlePath_(std::move(guestBundlePath)),
       mainStoryboardName_(std::move(mainStoryboardName)) {
@@ -3541,8 +3541,8 @@ core::Status Legacy32PlatformRuntime::scheduleStdlibComparator(
 core::Status Legacy32PlatformRuntime::schedulePendingAudioQueueCallback(Arm32State& state) {
     if (audioQueueCallbackContext_.has_value()) return core::Status::ok();
 
-    Legacy32AudioQueueRuntime::CallbackRequest request;
-    if (!audioQueue_.pollCallback(request) || !request) return core::Status::ok();
+    Legacy32AudioRuntime::CallbackRequest request;
+    if (!audio_.pollCallback(request) || !request) return core::Status::ok();
 
     const uint32_t pc = request.target & ~uint32_t{1U};
     if (!memory_.validate(pc, 2U, MemoryAccess::Execute) && !imports_.ownsCallable(pc)) {
@@ -3795,8 +3795,8 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
         return pthreadStatus;
     if (const auto* contract = cAbiCatalog_.find(symbol);
         contract != nullptr && !contract->recipe.empty()) {
-        if (audioQueue_.handlesRecipe(contract->recipe))
-            return audioQueue_.invoke(contract->recipe, state);
+        if (audio_.handlesRecipe(contract->recipe))
+            return audio_.invokeRecipe(contract->recipe, state);
         if (contract->recipe == "stdlib-qsort" || contract->recipe == "stdlib-bsearch") {
             Legacy32StdlibRuntime::CallbackRequest request;
             auto status = contract->recipe == "stdlib-qsort"
@@ -3893,6 +3893,8 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
     }
     if (coreGraphics_.handles(symbol))
         return coreGraphics_.invoke(symbol, state);
+    if (audio_.handlesSymbol(symbol))
+        return audio_.invokeSymbol(symbol, state);
     if (symbol == "CFNetworkCopySystemProxySettings") {
         if (!objcRuntime_)
             return unsupported("Legacy32 CFNetwork bridge requires Objective-C runtime");

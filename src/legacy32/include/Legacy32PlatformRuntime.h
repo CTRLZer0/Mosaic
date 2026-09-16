@@ -17,7 +17,7 @@
 #include <Dyld32ImageSetLoader.h>
 #include <Dyld32PlatformImports.h>
 #include <Legacy32GuestHeap.h>
-#include <Legacy32AudioQueueRuntime.h>
+#include <Legacy32AudioRuntime.h>
 #include <Legacy32CxxAbiRuntime.h>
 #include <Legacy32CoreGraphicsRuntime.h>
 #include <Legacy32GuestStdio.h>
@@ -118,7 +118,7 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     CAbi32Catalog cAbiCatalog_;
     ObjC32ProxyRegistry proxies_;
     Legacy32GuestHeap heap_;
-    Legacy32AudioQueueRuntime audioQueue_;
+    Legacy32AudioRuntime audio_;
     Legacy32CxxAbiRuntime cxxAbi_;
     Legacy32StdlibRuntime stdlib_;
     CAbi32RecipeRuntime cAbiRecipes_;
