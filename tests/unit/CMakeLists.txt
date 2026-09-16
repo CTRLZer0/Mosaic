@@ -23,6 +23,15 @@ if(MOSAIC_BUILD_DBT)
 endif()
 
 if(APPLE)
+    add_executable(mosaic_qt_qpa_macho_inspection_test qt_qpa_macho_inspection_test.cpp)
+    target_include_directories(mosaic_qt_qpa_macho_inspection_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/include")
+    target_compile_options(mosaic_qt_qpa_macho_inspection_test PRIVATE -UNDEBUG)
+    add_test(NAME qt_qpa_macho_inspection_security_contracts
+        COMMAND mosaic_qt_qpa_macho_inspection_test)
+    set_tests_properties(qt_qpa_macho_inspection_security_contracts PROPERTIES
+        LABELS "security;loader;qt;mobile;unit;host")
+
     add_executable(mosaic_guest_dependency_anchor_test guest_dependency_anchor_test.mm
         "${PROJECT_SOURCE_DIR}/apps/mobile-host/src/packaging/macho/MosaicMachO.mm")
     target_include_directories(mosaic_guest_dependency_anchor_test PRIVATE

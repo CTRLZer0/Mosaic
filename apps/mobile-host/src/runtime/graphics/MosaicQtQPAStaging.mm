@@ -7,6 +7,7 @@
  */
 #import "MosaicQtQPAStaging.h"
 #import "MosaicQtQPAResolver.h"
+#import "MosaicQtMachOInspection.h"
 #import "MosaicLocalization.h"
 
 #include <mosaic/platform/Crypto.h>
@@ -45,122 +46,37 @@ static NSString* SHA256Hex(NSData* data) {
     return [NSString stringWithUTF8String:digest.c_str()];
 }
 
-static NSData* ARM64Slice(NSData* file) {
-    if (file.length < sizeof(uint32_t)) return nil;
-    const auto* bytes = static_cast<const uint8_t*>(file.bytes);
-    const uint32_t magic = *reinterpret_cast<const uint32_t*>(bytes);
-    if (magic == MH_MAGIC_64) {
-        if (file.length < sizeof(mach_header_64)) return nil;
-        const auto* header = reinterpret_cast<const mach_header_64*>(bytes);
-        return header->cputype == CPU_TYPE_ARM64 ? file : nil;
-    }
-
-    const bool fat32 = magic == FAT_MAGIC || magic == FAT_CIGAM;
-    const bool fat64 = magic == FAT_MAGIC_64 || magic == FAT_CIGAM_64;
-    if (!fat32 && !fat64 || file.length < sizeof(fat_header)) return nil;
-
-    const bool swapped = magic == FAT_CIGAM || magic == FAT_CIGAM_64;
-    const auto* header = reinterpret_cast<const fat_header*>(bytes);
-    const uint32_t count = swapped ? CFSwapInt32BigToHost(header->nfat_arch) : header->nfat_arch;
-    if (count == 0 || count > 64) return nil;
-
-    const size_t entrySize = fat64 ? sizeof(fat_arch_64) : sizeof(fat_arch);
-    if (count > (SIZE_MAX - sizeof(fat_header)) / entrySize) return nil;
-    const size_t tableSize = sizeof(fat_header) + static_cast<size_t>(count) * entrySize;
-    if (tableSize > file.length) return nil;
-
-    for (uint32_t index = 0; index < count; ++index) {
-        uint32_t cpu = 0;
-        uint64_t offset = 0;
-        uint64_t size = 0;
-        if (fat64) {
-            const auto* arch = reinterpret_cast<const fat_arch_64*>(bytes + sizeof(fat_header)) + index;
-            cpu = swapped ? CFSwapInt32BigToHost(arch->cputype) : arch->cputype;
-            offset = swapped ? CFSwapInt64BigToHost(arch->offset) : arch->offset;
-            size = swapped ? CFSwapInt64BigToHost(arch->size) : arch->size;
-        } else {
-            const auto* arch = reinterpret_cast<const fat_arch*>(bytes + sizeof(fat_header)) + index;
-            cpu = swapped ? CFSwapInt32BigToHost(arch->cputype) : arch->cputype;
-            offset = swapped ? CFSwapInt32BigToHost(arch->offset) : arch->offset;
-            size = swapped ? CFSwapInt32BigToHost(arch->size) : arch->size;
-        }
-        if (cpu != CPU_TYPE_ARM64 || offset > file.length || size > file.length - offset) continue;
-        return [file subdataWithRange:NSMakeRange(static_cast<NSUInteger>(offset),
-                                                   static_cast<NSUInteger>(size))];
-    }
-    return nil;
+static std::span<const uint8_t> DataBytes(NSData* data) {
+    return std::span<const uint8_t>(static_cast<const uint8_t*>(data.bytes),
+                                    static_cast<size_t>(data.length));
 }
 
-static bool ReadDylibIdentity(const uint8_t* cursor,
-                              const load_command* command,
-                              std::string_view* identity) {
-    if (command->cmdsize < sizeof(dylib_command)) return false;
-    const auto* dylib = reinterpret_cast<const dylib_command*>(cursor);
-    const uint32_t nameOffset = dylib->dylib.name.offset;
-    if (nameOffset >= command->cmdsize) return false;
-    const char* name = reinterpret_cast<const char*>(cursor + nameOffset);
-    const size_t maximum = command->cmdsize - nameOffset;
-    if (std::memchr(name, '\0', maximum) == nullptr) return false;
-    *identity = std::string_view(name);
-    return true;
+static NSData* ARM64Slice(NSData* file) {
+    if (file == nil) return nil;
+    const auto slice = mosaic::mobile::qt_macho::arm64Slice(DataBytes(file));
+    if (!slice.has_value()) return nil;
+    if (slice->offset == 0 && slice->size == static_cast<size_t>(file.length)) return file;
+    return [file subdataWithRange:NSMakeRange(static_cast<NSUInteger>(slice->offset),
+                                               static_cast<NSUInteger>(slice->size))];
 }
 
 static std::optional<QtVersion> QtCoreVersionFromMachO(NSData* image) {
-    if (image.length < sizeof(mach_header_64)) return std::nullopt;
-    const auto* bytes = static_cast<const uint8_t*>(image.bytes);
-    const auto* header = reinterpret_cast<const mach_header_64*>(bytes);
-    if (header->magic != MH_MAGIC_64 || header->cputype != CPU_TYPE_ARM64) return std::nullopt;
-    if (header->sizeofcmds > image.length - sizeof(mach_header_64)) return std::nullopt;
-
-    const uint8_t* cursor = bytes + sizeof(mach_header_64);
-    const uint8_t* end = cursor + header->sizeofcmds;
-    for (uint32_t index = 0; index < header->ncmds; ++index) {
-        if (static_cast<size_t>(end - cursor) < sizeof(load_command)) return std::nullopt;
-        const auto* command = reinterpret_cast<const load_command*>(cursor);
-        if (command->cmdsize < sizeof(load_command) ||
-            command->cmdsize > static_cast<uint32_t>(end - cursor)) return std::nullopt;
-        if (command->cmd == LC_ID_DYLIB || command->cmd == LC_LOAD_DYLIB ||
-            command->cmd == LC_LOAD_WEAK_DYLIB || command->cmd == LC_REEXPORT_DYLIB ||
-            command->cmd == LC_LOAD_UPWARD_DYLIB) {
-            std::string_view identity;
-            if (ReadDylibIdentity(cursor, command, &identity) &&
-                (identity.find("QtCore") != std::string_view::npos ||
-                 identity.find("Qt6Core") != std::string_view::npos)) {
-                const auto* dylib = reinterpret_cast<const dylib_command*>(cursor);
-                const QtVersion version = mosaic::compatibility::decodeMachODylibVersion(
-                    dylib->dylib.current_version);
-                if (version.major == 6) return version;
-            }
-        }
-        cursor += command->cmdsize;
-    }
-    return std::nullopt;
+    if (image == nil) return std::nullopt;
+    const auto currentVersion = mosaic::mobile::qt_macho::qtCoreCurrentVersion(DataBytes(image));
+    if (!currentVersion.has_value()) return std::nullopt;
+    const QtVersion version = mosaic::compatibility::decodeMachODylibVersion(*currentVersion);
+    return version.major == 6 ? std::optional<QtVersion>(version) : std::nullopt;
 }
 
 static bool IsQCocoaMachO(NSData* image) {
-    if (image.length < sizeof(mach_header_64)) return false;
-    const auto* bytes = static_cast<const uint8_t*>(image.bytes);
-    const auto* header = reinterpret_cast<const mach_header_64*>(bytes);
-    if (header->magic != MH_MAGIC_64 || header->sizeofcmds > image.length - sizeof(mach_header_64))
-        return false;
+    return image != nil && mosaic::mobile::qt_macho::isQCocoa(DataBytes(image));
+}
 
-    const uint8_t* cursor = bytes + sizeof(mach_header_64);
-    const uint8_t* end = cursor + header->sizeofcmds;
-    for (uint32_t index = 0; index < header->ncmds; ++index) {
-        if (static_cast<size_t>(end - cursor) < sizeof(load_command)) return false;
-        const auto* command = reinterpret_cast<const load_command*>(cursor);
-        if (command->cmdsize < sizeof(load_command) ||
-            command->cmdsize > static_cast<uint32_t>(end - cursor)) return false;
-        if (command->cmd == LC_ID_DYLIB) {
-            std::string_view identity;
-            if (!ReadDylibIdentity(cursor, command, &identity)) return false;
-            const auto slash = identity.find_last_of('/');
-            const auto name = slash == std::string_view::npos ? identity : identity.substr(slash + 1);
-            return name == "libqcocoa.dylib" || name == "qcocoa.dylib" || name == "qcocoa";
-        }
-        cursor += command->cmdsize;
-    }
-    return false;
+static BOOL FailStagingClosed(void (^outputHandler)(NSString*), NSError** error,
+                              NSInteger code, NSString* line, NSString* detail) {
+    if (outputHandler != nil) outputHandler(line);
+    if (error != nullptr) *error = StagingError(code, detail);
+    return NO;
 }
 
 static bool PathIdentifiesQCocoa(NSString* path) {
@@ -495,15 +411,9 @@ BOOL MOSAICStageQtPlatformBackend(NSURL* guestBundleURL,
     NSArray<NSURL*>* cocoaPlugins = CocoaPlatformPlugins(guestBundleURL);
     if (cocoaPlugins.count == 0) return YES;
 
-    const auto failClosed = ^(NSInteger code, NSString* line, NSString* detail) {
-        if (outputHandler != nil) outputHandler(line);
-        if (error != nullptr) *error = StagingError(code, detail);
-        return NO;
-    };
-
     const auto version = DetectGuestQtVersion(guestBundleURL);
     if (!version.has_value()) {
-        return failClosed(6,
+        return FailStagingClosed(outputHandler, error, 6,
             @"[MosaicQtQPA] qcocoa found but QtCore version could not be proven",
             @"Qt Cocoa cannot start because the guest QtCore version could not be proven.");
     }
@@ -513,13 +423,13 @@ BOOL MOSAICStageQtPlatformBackend(NSURL* guestBundleURL,
         version->major, version->minor, version->patch];
     NSString* family = [NSString stringWithUTF8String:plan.family.c_str()];
     if (!plan.supportedFamily) {
-        return failClosed(7,
+        return FailStagingClosed(outputHandler, error, 7,
             [NSString stringWithFormat:@"[MosaicQtQPA] Qt %@ has no explicit QPA ABI family", versionText],
             [NSString stringWithFormat:
                 @"Qt Cocoa cannot start: Qt %@ has no explicit Mosaic QPA ABI family.", versionText]);
     }
     if (!plan.packagedFacadeAvailable) {
-        return failClosed(8,
+        return FailStagingClosed(outputHandler, error, 8,
             [NSString stringWithFormat:
                 @"[MosaicQtQPA] Qt %@ detected but facade %@ is not packaged", versionText, family],
             [NSString stringWithFormat:
@@ -529,7 +439,7 @@ BOOL MOSAICStageQtPlatformBackend(NSURL* guestBundleURL,
 
     NSURL* facade = PackagedFacadeForFamily(family);
     if (facade == nil || ![NSFileManager.defaultManager fileExistsAtPath:facade.path]) {
-        return failClosed(8,
+        return FailStagingClosed(outputHandler, error, 8,
             [NSString stringWithFormat:
                 @"[MosaicQtQPA] Qt %@ detected but facade %@ is not packaged", versionText, family],
             [NSString stringWithFormat:
