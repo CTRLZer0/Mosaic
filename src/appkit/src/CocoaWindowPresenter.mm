@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "PlatformWindowPresenter.h"
+#include <mosaic/appkit/UIKitPresenter.h>
 
 @interface MosaicFlippedView : NSView
 @end
@@ -166,6 +167,46 @@ public:
             nativeView.layer.masksToBounds = YES;
             [nativeView setNeedsDisplay:YES];
         }
+    }
+
+    void setViewBitmap(void* view, const void* bytes, size_t length, uint32_t width,
+                       uint32_t height, uint32_t bytesPerRow, uint32_t format) override {
+        NSView* nativeView = presentationView(view);
+        if (nativeView == nil || bytes == nullptr || width == 0 || height == 0 || bytesPerRow == 0)
+            return;
+        const uint64_t required = static_cast<uint64_t>(bytesPerRow) * height;
+        if (required > length || required > SIZE_MAX ||
+            format != MOSAIC_UIKIT_PIXEL_FORMAT_XRGB1555_LE)
+            return;
+        CFDataRef data = CFDataCreate(kCFAllocatorDefault, static_cast<const UInt8*>(bytes),
+                                      static_cast<CFIndex>(required));
+        if (data == nullptr) return;
+        CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+        CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+        CGImageRef image = nullptr;
+        if (provider != nullptr && colorSpace != nullptr) {
+            const CGBitmapInfo info = static_cast<CGBitmapInfo>(
+                kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder16Little);
+            image = CGImageCreate(width, height, 5, 16, bytesPerRow, colorSpace, info, provider,
+                                  nullptr, false, kCGRenderingIntentDefault);
+        }
+        if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE");
+            trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+            std::fprintf(stderr,
+                         "[uikit-presenter] bitmap view=%p native=%p %ux%u row=%u len=%zu format=%u image=%p\n",
+                         view, (__bridge void*)nativeView, width, height, bytesPerRow, length, format, image);
+        }
+        if (image != nullptr) {
+            nativeView.wantsLayer = YES;
+            nativeView.layer.contents = (__bridge id)image;
+            nativeView.layer.contentsGravity = @"resize";
+            nativeView.layer.masksToBounds = YES;
+            [nativeView setNeedsDisplay:YES];
+            CGImageRelease(image);
+        }
+        if (colorSpace != nullptr) CGColorSpaceRelease(colorSpace);
+        if (provider != nullptr) CGDataProviderRelease(provider);
+        CFRelease(data);
     }
 
     void setViewAlpha(void* view, double alpha) override {

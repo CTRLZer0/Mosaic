@@ -90,6 +90,13 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     core::Status ensurePlatformDataPage(uint32_t guestAddress);
     std::optional<ObjC32MethodABI> guestInstanceMethod(uint32_t guestObject,
                                                        std::string_view selector);
+    std::optional<ObjC32MethodABI> guestClassMethod(uint32_t guestClass,
+                                                    std::string_view selector);
+    core::Status beginUIKitLayerOperation(uint32_t guestView, bool display, Arm32State& state,
+                                         bool& handled);
+    core::Status continueUIKitLayerOperation(Arm32State& state);
+    core::Status scheduleUIKitLayerDisplay(Arm32State& state);
+    core::Status presentGuestLayerContents(uint32_t guestLayer, uint32_t guestImage);
     core::Status schedulePendingUIKitLifecycle(Arm32State& state, bool createContext,
                                                bool& scheduled);
     core::Status schedulePendingUIKitTableReload(Arm32State& state, bool createContext,
@@ -150,7 +157,15 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     std::vector<DeferredDispatchBlock> deferredDispatchBlocks_;
     uint32_t nextDispatchSemaphoreHandle_ = 0xf0ffd000U;
     std::unordered_map<uint32_t, int64_t> dispatchSemaphores_;
-    enum class GuestThreadRunState : uint8_t { Ready, Running, Sleeping, WaitingCondition, WaitingMutex, Exited };
+    enum class GuestThreadRunState : uint8_t {
+        Ready,
+        Running,
+        Sleeping,
+        WaitingCondition,
+        WaitingMutex,
+        WaitingUIKitMain,
+        Exited
+    };
     struct GuestThreadContext {
         uint32_t handle = 0;
         Arm32State state{};
@@ -183,6 +198,29 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
         Arm32State returnState{};
     };
     std::optional<AudioQueueCallbackContext> audioQueueCallbackContext_;
+    struct UIKitLayerContext {
+        enum class Stage : uint8_t { LayerClass, Init, Display };
+        Arm32State returnState{};
+        uint32_t viewObject = 0U;
+        uint32_t layerObject = 0U;
+        bool display = false;
+        Stage stage = Stage::LayerClass;
+    };
+    std::vector<UIKitLayerContext> uikitLayerStack_;
+    std::unordered_map<uint32_t, uint32_t> guestViewLayers_;
+    std::unordered_map<uint32_t, uint32_t> guestLayerViews_;
+    struct GuestBitmapContext {
+        uint32_t data = 0U;
+        uint32_t width = 0U;
+        uint32_t height = 0U;
+        uint32_t bitsPerComponent = 0U;
+        uint32_t bytesPerRow = 0U;
+        uint32_t bitmapInfo = 0U;
+    };
+    std::unordered_map<uint32_t, GuestBitmapContext> guestBitmapContexts_;
+    std::unordered_map<uint32_t, uint32_t> guestBitmapImages_;
+    std::vector<uint32_t> freeCoreGraphicsHandles_;
+    uint32_t nextCoreGraphicsHandle_ = 0xf0ff0efcU;
     struct UIKitLifecycleCallbackContext {
         uint32_t returnAddress = 0;
         uint32_t resultR0 = 0;

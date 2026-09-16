@@ -26,6 +26,11 @@ typedef enum MosaicUIKitObjectKind {
     MOSAIC_UIKIT_OBJECT_BUTTON = 4,
 } MosaicUIKitObjectKind;
 
+typedef enum MosaicUIKitPixelFormat {
+    MOSAIC_UIKIT_PIXEL_FORMAT_INVALID = 0,
+    MOSAIC_UIKIT_PIXEL_FORMAT_XRGB1555_LE = 1,
+} MosaicUIKitPixelFormat;
+
 /// Resets all presenter-owned semantic state. Platform objects remain owned by
 /// the platform presenter and are released according to that backend's policy.
 void MosaicUIKitPresenterReset(void);
@@ -42,6 +47,9 @@ void MosaicUIKitPresenterAddSubview(MosaicUIKitHandle parent, MosaicUIKitHandle 
 void MosaicUIKitPresenterSetLabelText(MosaicUIKitHandle label, const char* utf8Text);
 void MosaicUIKitPresenterSetLabelAlignment(MosaicUIKitHandle label, uint64_t alignment);
 void MosaicUIKitPresenterSetViewImageData(MosaicUIKitHandle object, const void* bytes, size_t length);
+void MosaicUIKitPresenterSetViewBitmap(MosaicUIKitHandle object, const void* bytes, size_t length,
+                                       uint32_t width, uint32_t height, uint32_t bytesPerRow,
+                                       MosaicUIKitPixelFormat format);
 void MosaicUIKitPresenterSetViewAlpha(MosaicUIKitHandle object, double alpha);
 void MosaicUIKitPresenterSetViewBackgroundRGBA(MosaicUIKitHandle object, double red, double green,
                                                double blue, double alpha);

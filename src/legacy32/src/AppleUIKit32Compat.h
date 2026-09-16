@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <span>
 
 #import <objc/runtime.h>
 
@@ -28,6 +29,9 @@ bool installAppleUIKit32CompatGuestCallback(uintptr_t hostObject, std::string_vi
                                              size_t objectArgumentCount);
 bool consumeAppleUIKit32CompatLifecycleRequest(AppleUIKit32LifecycleRequest& request);
 void applyAppleUIKit32CompatImageToView(uintptr_t hostView, uintptr_t hostImage);
+bool presentAppleUIKit32CompatBitmap(uintptr_t hostView, std::span<const uint8_t> bytes,
+                                      uint32_t width, uint32_t height, uint32_t bytesPerRow,
+                                      uint32_t pixelFormat);
 void enqueueAppleUIKit32CompatTableReload(uintptr_t tableHostObject, uintptr_t dataSourceHostObject);
 bool consumeAppleUIKit32CompatTableReloadRequest(AppleUIKit32TableReloadRequest& request);
 

@@ -55,6 +55,10 @@ struct ObjC32HostTableReloadRequest {
     uint32_t dataSourceGuestObject = 0;
 };
 
+enum class ObjC32HostPixelFormat : uint32_t {
+    XRGB1555LE = 1,
+};
+
 class ObjC32HostRuntime {
 public:
     virtual ~ObjC32HostRuntime() = default;
@@ -128,6 +132,12 @@ public:
     virtual core::Status attachTableCell(uintptr_t, uintptr_t, uint32_t, uint32_t) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "host UIKit table cell attachment is unavailable");
+    }
+
+    virtual core::Status presentBitmap(uintptr_t, std::span<const uint8_t>, uint32_t, uint32_t,
+                                       uint32_t, ObjC32HostPixelFormat) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "host UIKit bitmap presentation is unavailable");
     }
 };
 

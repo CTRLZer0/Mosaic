@@ -143,6 +143,16 @@ public:
         platformWindowPresenter().setViewImageData(state->hostObject, bytes, length);
     }
 
+    void setViewBitmap(MosaicUIKitHandle object, const void* bytes, size_t length,
+                       uint32_t width, uint32_t height, uint32_t bytesPerRow,
+                       MosaicUIKitPixelFormat format) {
+        std::scoped_lock lock(mutex_);
+        auto* state = find(object);
+        if (state == nullptr || state->kind == MOSAIC_UIKIT_OBJECT_WINDOW) return;
+        platformWindowPresenter().setViewBitmap(state->hostObject, bytes, length, width, height,
+                                                 bytesPerRow, static_cast<uint32_t>(format));
+    }
+
     void setViewAlpha(MosaicUIKitHandle object, double alpha) {
         std::scoped_lock lock(mutex_);
         auto* state = find(object);
@@ -316,6 +326,13 @@ void MosaicUIKitPresenterSetLabelAlignment(MosaicUIKitHandle label, uint64_t ali
 
 void MosaicUIKitPresenterSetViewImageData(MosaicUIKitHandle object, const void* bytes, size_t length) {
     mosaic::appkit::detail::UIKitPresenter::shared().setViewImageData(object, bytes, length);
+}
+
+void MosaicUIKitPresenterSetViewBitmap(MosaicUIKitHandle object, const void* bytes, size_t length,
+                                       uint32_t width, uint32_t height, uint32_t bytesPerRow,
+                                       MosaicUIKitPixelFormat format) {
+    mosaic::appkit::detail::UIKitPresenter::shared().setViewBitmap(
+        object, bytes, length, width, height, bytesPerRow, format);
 }
 
 void MosaicUIKitPresenterSetViewAlpha(MosaicUIKitHandle object, double alpha) {

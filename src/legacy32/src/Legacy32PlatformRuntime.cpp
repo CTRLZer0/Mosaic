@@ -49,6 +49,7 @@ constexpr uint32_t kModuleInitializerContinuation = 0xf0fff018U;
 constexpr uint32_t kExitCallbackContinuation = 0xf0fff01cU;
 constexpr uint32_t kStdlibComparatorContinuation = 0xf0fff020U;
 constexpr uint32_t kAudioQueueCallbackContinuation = 0xf0fff024U;
+constexpr uint32_t kUIKitLayerContinuation = 0xf0fff028U;
 constexpr uint32_t kDispatchMainQueueHandle = 0xf0ffe100U;
 constexpr uint32_t kDispatchGlobalQueueHandle = 0xf0ffe104U;
 constexpr uint8_t kUILifecycleIdle = 0U;
@@ -509,7 +510,8 @@ bool Legacy32PlatformRuntime::ownsTarget(uint32_t guestAddress) const {
            guestAddress == kModuleInitializerContinuation ||
            guestAddress == kExitCallbackContinuation ||
            guestAddress == kStdlibComparatorContinuation ||
-           guestAddress == kAudioQueueCallbackContinuation;
+           guestAddress == kAudioQueueCallbackContinuation ||
+           guestAddress == kUIKitLayerContinuation;
 }
 
 core::Status Legacy32PlatformRuntime::ensurePlatformDataPage(uint32_t guestAddress) {
@@ -558,6 +560,249 @@ Legacy32PlatformRuntime::guestInstanceMethod(uint32_t guestObject, std::string_v
         classAddress = superclass;
     }
     return std::nullopt;
+}
+
+
+std::optional<ObjC32MethodABI>
+Legacy32PlatformRuntime::guestClassMethod(uint32_t guestClass, std::string_view selector) {
+    if (guestClass == 0U || selector.empty())
+        return std::nullopt;
+    constexpr size_t kMaximumSuperclassDepth = 256U;
+    uint32_t classAddress = guestClass;
+    for (size_t depth = 0; depth < kMaximumSuperclassDepth && classAddress != 0U; ++depth) {
+        if (const auto method = objcCatalog_.lookupGuest(classAddress, selector, true);
+            method.has_value()) {
+            return method;
+        }
+        if (imports_.find(classAddress) != nullptr ||
+            !memory_.validate(classAddress, 2U * sizeof(uint32_t), MemoryAccess::Read)) {
+            break;
+        }
+        uint32_t superclass = 0U;
+        if (!readGuestU32(memory_, classAddress + sizeof(uint32_t), superclass) ||
+            superclass == classAddress) {
+            break;
+        }
+        classAddress = superclass;
+    }
+    return std::nullopt;
+}
+
+core::Status Legacy32PlatformRuntime::beginUIKitLayerOperation(uint32_t guestView, bool display,
+                                                               Arm32State& state, bool& handled) {
+    handled = false;
+    const bool traceLayer = [] {
+        const char* value = std::getenv("MOSAIC_UIKIT_TRACE");
+        return value != nullptr && value[0] != '\0' && value[0] != '0';
+    }();
+    if (guestView == 0U || !memory_.validate(guestView, sizeof(uint32_t), MemoryAccess::Read))
+        return core::Status::ok();
+
+    if (const auto existing = guestViewLayers_.find(guestView); existing != guestViewLayers_.end()) {
+        handled = true;
+        if (!display) {
+            state.r[0] = existing->second;
+            return core::Status::ok();
+        }
+        UIKitLayerContext context;
+        context.returnState = state;
+        context.viewObject = guestView;
+        context.layerObject = existing->second;
+        context.display = true;
+        context.stage = UIKitLayerContext::Stage::Display;
+        uikitLayerStack_.push_back(context);
+        return scheduleUIKitLayerDisplay(state);
+    }
+
+    uint32_t guestClass = 0U;
+    auto status = readGuestU32(memory_, guestView, guestClass);
+    if (!status || guestClass == 0U)
+        return status;
+    const auto layerClass = guestClassMethod(guestClass, "layerClass");
+    if (traceLayer) {
+        const auto className = objcCatalog_.guestClassName(guestClass);
+        std::fprintf(stderr, "[legacy32-uikit-layer] view=%08x class=%08x name=%s display=%d layerClass=%s\n",
+                     guestView, guestClass, className.has_value() ? className->c_str() : "?",
+                     display ? 1 : 0, layerClass.has_value() ? "guest" : "default");
+    }
+    if (!layerClass.has_value())
+        return core::Status::ok();
+    if (layerClass->guestIMP == 0U || layerClass->guestSelectorAddress == 0U) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 UIKit +layerClass method is incomplete");
+    }
+
+    UIKitLayerContext context;
+    context.returnState = state;
+    context.viewObject = guestView;
+    context.display = display;
+    context.stage = UIKitLayerContext::Stage::LayerClass;
+    uikitLayerStack_.push_back(context);
+
+    state.r[0] = guestClass;
+    state.r[1] = layerClass->guestSelectorAddress;
+    state.r[2] = state.r[3] = 0U;
+    state.lr = kUIKitLayerContinuation;
+    pendingGuestTransfer_ = AOT32GuestTransfer{layerClass->guestIMP};
+    if (traceLayer)
+        std::fprintf(stderr, "[legacy32-uikit-layer] schedule +layerClass imp=%08x sel=%08x cont=%08x\n",
+                     layerClass->guestIMP, layerClass->guestSelectorAddress,
+                     kUIKitLayerContinuation);
+    handled = true;
+    return core::Status::ok();
+}
+
+core::Status Legacy32PlatformRuntime::scheduleUIKitLayerDisplay(Arm32State& state) {
+    if (uikitLayerStack_.empty()) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 UIKit layer display has no active context");
+    }
+    auto& context = uikitLayerStack_.back();
+    const auto displayMethod = guestInstanceMethod(context.layerObject, "display");
+    if (!displayMethod.has_value()) {
+        const Arm32State returnState = context.returnState;
+        const bool returnsLayer = !context.display;
+        const uint32_t layer = context.layerObject;
+        uikitLayerStack_.pop_back();
+        state = returnState;
+        if (returnsLayer)
+            state.r[0] = layer;
+        return core::Status::ok();
+    }
+    if (displayMethod->guestIMP == 0U || displayMethod->guestSelectorAddress == 0U) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 UIKit layer -display method is incomplete");
+    }
+    context.stage = UIKitLayerContext::Stage::Display;
+    state.r[0] = context.layerObject;
+    state.r[1] = displayMethod->guestSelectorAddress;
+    state.r[2] = state.r[3] = 0U;
+    state.lr = kUIKitLayerContinuation;
+    pendingGuestTransfer_ = AOT32GuestTransfer{displayMethod->guestIMP};
+    return core::Status::ok();
+}
+
+core::Status Legacy32PlatformRuntime::continueUIKitLayerOperation(Arm32State& state) {
+    if (uikitLayerStack_.empty()) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 UIKit layer continuation has no active context");
+    }
+    auto& context = uikitLayerStack_.back();
+    if (context.stage == UIKitLayerContext::Stage::LayerClass) {
+        const uint32_t layerClass = state.r[0];
+        if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE"); trace && trace[0] && trace[0] != '0')
+            std::fprintf(stderr, "[legacy32-uikit-layer] +layerClass returned %08x\n", layerClass);
+        if (!objcCatalog_.isGuestClass(layerClass)) {
+            return unsupported("Legacy32 UIKit +layerClass returned a non-guest layer class");
+        }
+        uint32_t instanceSize = 0U;
+        auto status = guestClassInstanceSize(memory_, layerClass, instanceSize);
+        if (!status)
+            return status;
+        uint32_t layerObject = 0U;
+        status = heap_.allocateZeroed(1U, instanceSize, layerObject);
+        if (!status)
+            return status;
+        status = writeGuestU32(memory_, layerObject, layerClass);
+        if (!status)
+            return status;
+        context.layerObject = layerObject;
+        const auto initMethod = guestInstanceMethod(layerObject, "init");
+        if (initMethod.has_value()) {
+            if (initMethod->guestIMP == 0U || initMethod->guestSelectorAddress == 0U) {
+                return core::Status::error(core::StatusCode::IntegrityFailure,
+                                           "Legacy32 UIKit custom layer -init is incomplete");
+            }
+            context.stage = UIKitLayerContext::Stage::Init;
+            state.r[0] = layerObject;
+            state.r[1] = initMethod->guestSelectorAddress;
+            state.r[2] = state.r[3] = 0U;
+            state.lr = kUIKitLayerContinuation;
+            pendingGuestTransfer_ = AOT32GuestTransfer{initMethod->guestIMP};
+            return core::Status::ok();
+        }
+        guestViewLayers_[context.viewObject] = layerObject;
+        guestLayerViews_[layerObject] = context.viewObject;
+    } else if (context.stage == UIKitLayerContext::Stage::Init) {
+        if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE"); trace && trace[0] && trace[0] != '0')
+            std::fprintf(stderr, "[legacy32-uikit-layer] -init returned %08x\n", state.r[0]);
+        if (state.r[0] != 0U)
+            context.layerObject = state.r[0];
+        guestViewLayers_[context.viewObject] = context.layerObject;
+        guestLayerViews_[context.layerObject] = context.viewObject;
+    } else {
+        const Arm32State returnState = context.returnState;
+        uikitLayerStack_.pop_back();
+        state = returnState;
+        return core::Status::ok();
+    }
+
+    if (context.display)
+        return scheduleUIKitLayerDisplay(state);
+    const Arm32State returnState = context.returnState;
+    const uint32_t layer = context.layerObject;
+    uikitLayerStack_.pop_back();
+    state = returnState;
+    state.r[0] = layer;
+    return core::Status::ok();
+}
+
+core::Status Legacy32PlatformRuntime::presentGuestLayerContents(uint32_t guestLayer,
+                                                                uint32_t guestImage) {
+    if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE"); trace && trace[0] && trace[0] != '0')
+        std::fprintf(stderr, "[legacy32-uikit-layer] setContents layer=%08x image=%08x\n", guestLayer, guestImage);
+    const auto viewIt = guestLayerViews_.find(guestLayer);
+    if (viewIt == guestLayerViews_.end())
+        return unsupported("Legacy32 CALayer contents has no owning guest view");
+    const auto imageIt = guestBitmapImages_.find(guestImage);
+    if (imageIt == guestBitmapImages_.end())
+        return unsupported("Legacy32 CALayer contents is not a guest bitmap image");
+    const auto contextIt = guestBitmapContexts_.find(imageIt->second);
+    if (contextIt == guestBitmapContexts_.end())
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 guest bitmap image lost its context");
+    const auto& bitmap = contextIt->second;
+    if (bitmap.bitsPerComponent != 5U || bitmap.width == 0U || bitmap.height == 0U ||
+        bitmap.bytesPerRow < bitmap.width * 2U) {
+        return unsupported("Legacy32 bitmap format is not supported by the presenter");
+    }
+    const uint64_t byteCount64 = static_cast<uint64_t>(bitmap.bytesPerRow) * bitmap.height;
+    if (byteCount64 == 0U || byteCount64 > kMaximumHostBufferMirror ||
+        byteCount64 > std::numeric_limits<size_t>::max()) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "Legacy32 bitmap exceeds presentation safety limit");
+    }
+    const size_t byteCount = static_cast<size_t>(byteCount64);
+    auto status = memory_.validate(bitmap.data, byteCount, MemoryAccess::Read);
+    if (!status)
+        return status;
+    std::vector<uint8_t> bytes(byteCount);
+    status = memory_.read(bitmap.data, bytes);
+    if (!status)
+        return status;
+    if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE");
+        trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+        uint32_t checksum = 2166136261u;
+        uint16_t first = 0, middle = 0, last = 0;
+        for (const uint8_t byte : bytes) checksum = (checksum ^ byte) * 16777619u;
+        if (bytes.size() >= 2) std::memcpy(&first, bytes.data(), 2);
+        if (bytes.size() >= 4) std::memcpy(&middle, bytes.data() + (bytes.size()/2 & ~size_t{1}), 2);
+        if (bytes.size() >= 2) std::memcpy(&last, bytes.data() + bytes.size() - 2, 2);
+        std::fprintf(stderr,
+                     "[legacy32-uikit-layer] bitmap data=%08x size=%ux%u row=%u bytes=%zu crc=%08x samples=%04x,%04x,%04x\n",
+                     bitmap.data, bitmap.width, bitmap.height, bitmap.bytesPerRow, bytes.size(),
+                     checksum, first, middle, last);
+    }
+
+    uintptr_t hostView = 0U;
+    ObjC32ProxyKind kind = ObjC32ProxyKind::Object;
+    status = resolveReceiver(viewIt->second, hostView, kind);
+    if (!status)
+        return status;
+    if (kind != ObjC32ProxyKind::Object || hostView == 0U || !objcRuntime_)
+        return unsupported("Legacy32 bitmap owner has no host UIKit shadow");
+    return objcRuntime_->presentBitmap(hostView, bytes, bitmap.width, bitmap.height,
+                                       bitmap.bytesPerRow, ObjC32HostPixelFormat::XRGB1555LE);
 }
 
 core::Status Legacy32PlatformRuntime::schedulePendingUIKitLifecycle(Arm32State& state,
@@ -769,6 +1014,12 @@ bool Legacy32PlatformRuntime::consumeGuestTransfer(AOT32GuestTransfer& transfer)
     if (!pendingGuestTransfer_.has_value())
         return false;
     transfer = *pendingGuestTransfer_;
+    if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE"); trace && trace[0] && trace[0] != '0') {
+        if (!uikitLayerStack_.empty())
+            std::fprintf(stderr, "[legacy32-uikit-layer] consume transfer target=%08x stage=%u\n",
+                         transfer.targetAddress,
+                         static_cast<unsigned>(uikitLayerStack_.back().stage));
+    }
     pendingGuestTransfer_.reset();
     return true;
 }
@@ -823,13 +1074,22 @@ core::Status Legacy32PlatformRuntime::invoke(uint32_t guestAddress, Arm32State& 
         guestAddress == kModuleInitializerContinuation ||
         guestAddress == kExitCallbackContinuation ||
         guestAddress == kStdlibComparatorContinuation ||
-        guestAddress == kAudioQueueCallbackContinuation) {
+        guestAddress == kAudioQueueCallbackContinuation ||
+        guestAddress == kUIKitLayerContinuation) {
         return invokeRuntimeContinuation(guestAddress, state);
     }
     const auto* entry = imports_.find(guestAddress);
     if (entry == nullptr)
         return unsupported("Legacy32 external target is not a registered platform import");
     const std::string_view symbol = canonicalSymbol(entry->symbolName);
+    if (!uikitLayerStack_.empty()) {
+        if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE");
+            trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+            std::fprintf(stderr, "[legacy32-uikit-layer] import=%.*s stage=%u lr=%08x\n",
+                         static_cast<int>(symbol.size()), symbol.data(),
+                         static_cast<unsigned>(uikitLayerStack_.back().stage), state.lr);
+        }
+    }
     if (const char* trace = std::getenv("MOSAIC_LEGACY32_TRACE");
         trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
         std::fprintf(stderr,
@@ -865,7 +1125,7 @@ core::Status Legacy32PlatformRuntime::invoke(uint32_t guestAddress, Arm32State& 
 
         // Host asynchronous services never execute ARM32 directly. Opportunistically
         // deliver completed work only at an already-safe guest/runtime boundary.
-        if (!pendingGuestTransfer_.has_value()) {
+        if (!pendingGuestTransfer_.has_value() && uikitLayerStack_.empty()) {
             bool scheduled = false;
             auto callbackStatus = schedulePendingUIKitLifecycle(state, true, scheduled);
             if (!callbackStatus) return callbackStatus;
@@ -1906,6 +2166,8 @@ core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAd
         state = returnState;
         return schedulePendingAudioQueueCallback(state);
     }
+    if (guestAddress == kUIKitLayerContinuation)
+        return continueUIKitLayerOperation(state);
     if (guestAddress == kPthreadThreadExitContinuation)
         return finishCurrentGuestThread(state);
     if (guestAddress == kUIKitTableContinuation) {
@@ -2071,9 +2333,39 @@ core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAd
             "Legacy32 UIKit continuation arrived in an invalid lifecycle stage");
     }
 
-    // A full window/event loop owns this continuation in the desktop frontend.
-    // Until one is attached, complete the initialization probe by returning from
-    // UIApplicationMain with a successful status instead of spinning Dynarmic.
+    // UIApplicationMain is a process-lifetime main loop.  If the application
+    // created guest pthreads during launch, returning here would let guest main()
+    // immediately run its teardown/exit path and strand otherwise healthy worker
+    // threads.  Park the UIKit main context and keep scheduling those workers.
+    if (currentGuestThread_.has_value() && *currentGuestThread_ < guestThreads_.size()) {
+        const size_t currentIndex = *currentGuestThread_;
+        const bool hasLiveWorker = std::any_of(
+            guestThreads_.begin(), guestThreads_.end(), [&](const GuestThreadContext& thread) {
+                const size_t index = static_cast<size_t>(&thread - guestThreads_.data());
+                return index != currentIndex && thread.runState != GuestThreadRunState::Exited &&
+                       thread.runState != GuestThreadRunState::WaitingUIKitMain;
+            });
+        if (hasLiveWorker) {
+            auto& mainThread = guestThreads_[currentIndex];
+            Arm32State parked = state;
+            parked.r[0] = 0U;
+            parked.pc = uiApplicationReturnAddress_ & ~uint32_t{1U};
+            parked.setThumb((uiApplicationReturnAddress_ & 1U) != 0U);
+            mainThread.state = parked;
+            mainThread.runState = GuestThreadRunState::WaitingUIKitMain;
+            bool switched = false;
+            auto status = switchToNextGuestThread(state, switched);
+            if (!status)
+                return status;
+            if (!switched)
+                return core::Status::error(core::StatusCode::IntegrityFailure,
+                                           "Legacy32 UIKit main loop could not schedule a worker");
+            return core::Status::ok();
+        }
+    }
+
+    // Static applications with no guest worker retain the historical behavior: the
+    // host frontend owns the outer event loop once launch initialization completes.
     state.r[0] = 0;
     state.lr = uiApplicationReturnAddress_;
     return core::Status::ok();
@@ -2125,7 +2417,54 @@ core::Status Legacy32PlatformRuntime::invokeMessageSendSuper2(Arm32State& state)
             if (selectorName == "init" || selectorName.starts_with("initWith")) {
                 uintptr_t shadow = 0;
                 ObjC32ProxyKind shadowKind = ObjC32ProxyKind::Object;
-                (void)resolveReceiver(receiver, shadow, shadowKind);
+                status = resolveReceiver(receiver, shadow, shadowKind);
+                if (!status)
+                    return status;
+
+                // Guest UIKit subclasses keep their 32-bit identity, but their host
+                // shadow still needs presentation-critical initializer state.  In
+                // particular, UIView -initWithFrame: carries a CGRect using the
+                // ARM32 aggregate ABI.  Reuse the normal Objective-C marshaller and
+                // apply that frame to the already materialized host shadow instead
+                // of silently falling back to the neutral 0x0 -init geometry.
+                if (shadow != 0U && shadowKind == ObjC32ProxyKind::Object &&
+                    selectorName == "initWithFrame:") {
+                    ObjC32HostMethod setFrameMethod;
+                    status = objcRuntime_->describeMethod(shadow, "setFrame:", false,
+                                                          setFrameMethod);
+                    if (!status)
+                        return status;
+
+                    ObjCMethodSignature guestSignature;
+                    status = synthesizeGuestSignature(setFrameMethod, guestSignature);
+                    if (!status)
+                        return status;
+                    AppleARM32CallLayout layout;
+                    status = AppleARM32CallPlanner::plan(guestSignature, layout);
+                    if (!status)
+                        return status;
+                    if (layout.arguments.size() < 3U || guestSignature.arguments.size() < 3U ||
+                        setFrameMethod.arguments.size() < 3U) {
+                        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                                   "Legacy32 initWithFrame ABI is incomplete");
+                    }
+
+                    std::vector<uint8_t> guestFrame;
+                    status = readArgument(layout.arguments[2], state, memory_, guestFrame);
+                    if (!status)
+                        return status;
+                    ObjC32HostArgument hostFrame;
+                    hostFrame.type = setFrameMethod.arguments[2];
+                    status = convertAggregateGuestToHost(guestSignature.arguments[2], hostFrame.type,
+                                                         guestFrame, hostFrame.bytes);
+                    if (!status)
+                        return status;
+                    ObjC32HostResult ignored;
+                    const std::array<ObjC32HostArgument, 1> args{std::move(hostFrame)};
+                    status = objcRuntime_->invoke(shadow, setFrameMethod, args, ignored);
+                    if (!status)
+                        return status;
+                }
                 state.r[0] = receiver;
                 return core::Status::ok();
             }
@@ -2179,6 +2518,14 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
         std::fprintf(stderr, "[legacy32-objc] receiver=%08x selector=%s%s\n", receiverValue,
                      selectorName.c_str(), structureReturn ? " [stret]" : "");
     }
+    if (!uikitLayerStack_.empty()) {
+        if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE");
+            trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+            std::fprintf(stderr, "[legacy32-uikit-layer] objc receiver=%08x selector=%s stage=%u lr=%08x\n",
+                         receiverValue, selectorName.c_str(),
+                         static_cast<unsigned>(uikitLayerStack_.back().stage), state.lr);
+        }
+    }
 
     // Guest constant NSString objects live in guest memory but their class is a
     // platform import. Route them through the host Foundation bridge before the
@@ -2213,6 +2560,40 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
             status = readGuestU32(memory_, receiverValue, classAddress);
             if (!status)
                 return status;
+            if (!uikitLayerStack_.empty()) {
+                if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE");
+                    trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+                    const auto name = objcCatalog_.guestClassName(classAddress);
+                    const auto* importedClass = imports_.find(classAddress);
+                    std::fprintf(stderr,
+                                 "[legacy32-uikit-layer] receiver=%08x isa=%08x class=%s imported=%s\n",
+                                 receiverValue, classAddress,
+                                 name.has_value() ? name->c_str() : "-",
+                                 importedClass != nullptr ? importedClass->symbolName.c_str() : "-");
+                }
+            }
+
+            if (!structureReturn && selectorName == "layer") {
+                bool handled = false;
+                status = beginUIKitLayerOperation(receiverValue, false, state, handled);
+                if (!status || handled)
+                    return status;
+            }
+            if (!structureReturn &&
+                (selectorName == "setNeedsDisplay" || selectorName == "setNeedsDisplayInRect:")) {
+                bool handled = false;
+                status = beginUIKitLayerOperation(receiverValue, true, state, handled);
+                if (!status || handled)
+                    return status;
+            }
+            if (!structureReturn && selectorName == "setContents:" &&
+                guestLayerViews_.contains(receiverValue) && guestBitmapImages_.contains(state.r[2])) {
+                status = presentGuestLayerContents(receiverValue, state.r[2]);
+                if (!status)
+                    return status;
+                state.r[0] = receiverValue;
+                return core::Status::ok();
+            }
         }
 
         // NSObject root semantics that do not require an actual guest IMP.
@@ -2803,6 +3184,20 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
                 return unsupported("performSelector callback has more than one object argument: " +
                                    callbackName);
             }
+
+            // UIKit-owned selectors already exist on the host compatibility shadow, so
+            // installing a host-to-guest trampoline would leave the inherited host method
+            // in place. Route visual invalidation through the guest object's semantic layer
+            // machinery instead; this mirrors UIKit's deferred display pass without ever
+            // executing ARM32 from the AppKit/Foundation call stack.
+            if (!classMethod &&
+                (callbackName == "setNeedsDisplay" || callbackName == "setNeedsDisplayInRect:")) {
+                bool handled = false;
+                status = beginUIKitLayerOperation(receiverValue, true, state, handled);
+                if (!status || handled)
+                    return status;
+            }
+
             status = objcRuntime_->installGuestCallback(hostReceiver, callbackName, objectArguments);
             if (!status)
                 return status;
@@ -2823,6 +3218,13 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
             return status;
     }
     auto scheduleUIKitCallbacks = [&]() -> core::Status {
+        // A synchronous guest UIKit continuation (for example +layerClass,
+        // CALayer -init or -display) must run to completion before unrelated
+        // host->guest lifecycle/table callbacks are injected. Otherwise a
+        // queued main-thread callback can overwrite the continuation return
+        // path and strand the active layer operation.
+        if (!uikitLayerStack_.empty())
+            return core::Status::ok();
         bool scheduled = false;
         auto callbackStatus = schedulePendingUIKitLifecycle(state, true, scheduled);
         if (!callbackStatus || scheduled)
@@ -3429,6 +3831,87 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
         if (recipeStatus || recipeStatus.code != core::StatusCode::Unsupported)
             return recipeStatus;
     }
+    auto allocateCoreGraphicsHandle = [this](uint32_t& handle) -> core::Status {
+        if (!freeCoreGraphicsHandles_.empty()) {
+            handle = freeCoreGraphicsHandles_.back();
+            freeCoreGraphicsHandles_.pop_back();
+            return core::Status::ok();
+        }
+        if (nextCoreGraphicsHandle_ < 0xf0ff0004U) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "Legacy32 CoreGraphics handle range exhausted");
+        }
+        handle = nextCoreGraphicsHandle_;
+        nextCoreGraphicsHandle_ -= 4U;
+        return core::Status::ok();
+    };
+    constexpr uint32_t kDeviceRGBColorSpace = 0xf0ff0ffcU;
+    if (symbol == "CGColorSpaceCreateDeviceRGB") {
+        state.r[0] = kDeviceRGBColorSpace;
+        return core::Status::ok();
+    }
+    if (symbol == "CGColorSpaceRelease")
+        return core::Status::ok();
+    if (symbol == "CGBitmapContextCreate") {
+        uint32_t bytesPerRow = 0U, colorSpace = 0U, bitmapInfo = 0U;
+        auto status = readGuestU32(memory_, state.sp, bytesPerRow);
+        if (!status) return status;
+        status = readGuestU32(memory_, state.sp + 4U, colorSpace);
+        if (!status) return status;
+        status = readGuestU32(memory_, state.sp + 8U, bitmapInfo);
+        if (!status) return status;
+        const uint32_t data = state.r[0];
+        const uint32_t width = state.r[1];
+        const uint32_t height = state.r[2];
+        const uint32_t bitsPerComponent = state.r[3];
+        if (data == 0U || width == 0U || height == 0U || bytesPerRow == 0U ||
+            width > 16384U || height > 16384U || bitsPerComponent == 0U ||
+            bitsPerComponent > 16U) {
+            state.r[0] = 0U;
+            return core::Status::ok();
+        }
+        const uint64_t byteCount = static_cast<uint64_t>(bytesPerRow) * height;
+        if (byteCount > kMaximumHostBufferMirror || byteCount > std::numeric_limits<size_t>::max()) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "Legacy32 CGBitmapContext exceeds safety limit");
+        }
+        status = memory_.validate(data, static_cast<size_t>(byteCount), MemoryAccess::Read);
+        if (!status)
+            return status;
+        if (colorSpace != 0U && colorSpace != kDeviceRGBColorSpace) {
+            return unsupported("Legacy32 CGBitmapContext uses an unknown color space");
+        }
+        uint32_t handle = 0U;
+        status = allocateCoreGraphicsHandle(handle);
+        if (!status)
+            return status;
+        guestBitmapContexts_[handle] =
+            {data, width, height, bitsPerComponent, bytesPerRow, bitmapInfo};
+        state.r[0] = handle;
+        return core::Status::ok();
+    }
+    if (symbol == "CGBitmapContextCreateImage") {
+        if (state.r[0] == 0U) {
+            state.r[0] = 0U;
+            return core::Status::ok();
+        }
+        if (!guestBitmapContexts_.contains(state.r[0]))
+            return invalid("CGBitmapContextCreateImage received an unknown guest context");
+        uint32_t image = 0U;
+        auto status = allocateCoreGraphicsHandle(image);
+        if (!status)
+            return status;
+        guestBitmapImages_[image] = state.r[0];
+        state.r[0] = image;
+        return core::Status::ok();
+    }
+    if (symbol == "CGImageRetain")
+        return core::Status::ok();
+    if (symbol == "CGImageRelease") {
+        if (guestBitmapImages_.erase(state.r[0]) != 0U)
+            freeCoreGraphicsHandles_.push_back(state.r[0]);
+        return core::Status::ok();
+    }
     if (symbol == "CFNetworkCopySystemProxySettings") {
         if (!objcRuntime_)
             return unsupported("Legacy32 CFNetwork bridge requires Objective-C runtime");
@@ -3451,6 +3934,14 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
         return proxyForHost(dictionary, ObjC32ProxyKind::Object, state.r[0]);
     }
     if (symbol == "CFRelease") {
+        if (guestBitmapImages_.erase(state.r[0]) != 0U) {
+            freeCoreGraphicsHandles_.push_back(state.r[0]);
+            return core::Status::ok();
+        }
+        if (guestBitmapContexts_.erase(state.r[0]) != 0U) {
+            freeCoreGraphicsHandles_.push_back(state.r[0]);
+            return core::Status::ok();
+        }
         // Host Objective-C proxies are generation-owned by Mosaic. CFRelease must
         // not expose host retain-counting details to the 32-bit guest.
         return core::Status::ok();

@@ -288,6 +288,17 @@ public:
         return core::Status::ok();
     }
 
+    core::Status presentBitmap(uintptr_t hostView, std::span<const uint8_t> bytes, uint32_t width,
+                               uint32_t height, uint32_t bytesPerRow,
+                               ObjC32HostPixelFormat format) override {
+        if (!detail::presentAppleUIKit32CompatBitmap(hostView, bytes, width, height, bytesPerRow,
+                                                      static_cast<uint32_t>(format))) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "unable to present UIKit bitmap");
+        }
+        return core::Status::ok();
+    }
+
     core::Status invoke(uintptr_t receiver, const ObjC32HostMethod& method,
                         std::span<const ObjC32HostArgument> arguments,
                         ObjC32HostResult& result) override {

@@ -9,6 +9,7 @@
 
 #include "AppleUIKit32Compat.h"
 #include "AppleUIKit32StructuralCompat.h"
+#include <ObjC32HostRuntime.h>
 #include <mosaic/appkit/UIKitPresenter.h>
 
 #include <cstdio>
@@ -1910,6 +1911,27 @@ void applyAppleUIKit32CompatImageToView(uintptr_t hostView, uintptr_t hostImage)
         MosaicUIKitPresenterSetViewImageData(handle, encoded.bytes, encoded.length);
 #else
     (void)hostView; (void)hostImage;
+#endif
+}
+
+bool presentAppleUIKit32CompatBitmap(uintptr_t hostView, std::span<const uint8_t> bytes,
+                                      uint32_t width, uint32_t height, uint32_t bytesPerRow,
+                                      uint32_t pixelFormat) {
+#if TARGET_OS_OSX
+    id view = (__bridge id)reinterpret_cast<void*>(hostView);
+    if (view == nil || bytes.empty()) return false;
+    const MosaicUIKitHandle handle = presenterHandle(view);
+    if (handle == 0) return false;
+    MosaicUIKitPixelFormat format = MOSAIC_UIKIT_PIXEL_FORMAT_INVALID;
+    if (pixelFormat == static_cast<uint32_t>(ObjC32HostPixelFormat::XRGB1555LE))
+        format = MOSAIC_UIKIT_PIXEL_FORMAT_XRGB1555_LE;
+    if (format == MOSAIC_UIKIT_PIXEL_FORMAT_INVALID) return false;
+    MosaicUIKitPresenterSetViewBitmap(handle, bytes.data(), bytes.size(), width, height, bytesPerRow,
+                                      format);
+    return true;
+#else
+    (void)hostView; (void)bytes; (void)width; (void)height; (void)bytesPerRow; (void)pixelFormat;
+    return false;
 #endif
 }
 
