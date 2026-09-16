@@ -127,6 +127,12 @@ if(APPLE)
         COMMAND mosaic_path_compat_toctou_security_test utimensat-absolute)
     add_test(NAME path_compat_toctou_mkfifoat_absolute_contract
         COMMAND mosaic_path_compat_toctou_security_test mkfifoat-absolute)
+    add_test(NAME path_compat_toctou_fchownat_absolute_contract
+        COMMAND mosaic_path_compat_toctou_security_test fchownat-absolute)
+    add_test(NAME path_compat_toctou_utimes_contract
+        COMMAND mosaic_path_compat_toctou_security_test utimes)
+    add_test(NAME path_compat_toctou_lutimes_contract
+        COMMAND mosaic_path_compat_toctou_security_test lutimes)
     set_tests_properties(
         path_compat_toctou_read_contract
         path_compat_toctou_write_contract
@@ -152,6 +158,9 @@ if(APPLE)
         path_compat_toctou_fchmodat_absolute_contract
         path_compat_toctou_utimensat_absolute_contract
         path_compat_toctou_mkfifoat_absolute_contract
+        path_compat_toctou_fchownat_absolute_contract
+        path_compat_toctou_utimes_contract
+        path_compat_toctou_lutimes_contract
         PROPERTIES LABELS "security;sandbox;filesystem;unit;host")
 
     find_package(LibArchive QUIET)

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 static char g_target[4096], g_hook_target[4096], g_backup[4096], g_victim[4096], g_safe_dir[4096];
@@ -74,6 +75,12 @@ static time_t mtime_raw(const char* path) {
     if (lstat(path, &status) != 0) return (time_t)-1;
     return status.st_mtime;
 }
+static gid_t gid_raw(const char* path) {
+    setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
+    struct stat status;
+    if (lstat(path, &status) != 0) return (gid_t)-1;
+    return status.st_gid;
+}
 
 int main(int argc, char** argv) {
     if (argc != 2) return 64;
@@ -94,7 +101,8 @@ int main(int argc, char** argv) {
         strcmp(argv[1], "symlink") == 0 || strcmp(argv[1], "linkat-absolute") == 0 ||
         strcmp(argv[1], "symlinkat-absolute") == 0 || strcmp(argv[1], "chmod") == 0 ||
         strcmp(argv[1], "fchmodat-absolute") == 0 || strcmp(argv[1], "utimensat-absolute") == 0 ||
-        strcmp(argv[1], "mkfifoat-absolute") == 0;
+        strcmp(argv[1], "mkfifoat-absolute") == 0 || strcmp(argv[1], "fchownat-absolute") == 0 ||
+        strcmp(argv[1], "utimes") == 0 || strcmp(argv[1], "lutimes") == 0;
     if (strstr(argv[1], "create") != NULL || mutationParentSwap) {
         g_parent_swap = 1;
         snprintf(g_backup, sizeof(g_backup), "%s/safe.old", root);
@@ -383,6 +391,47 @@ int main(int argc, char** argv) {
         printf("mkfifoat-absolute rc=%d errno=%d hooked=%d outside=%d anchoredFifo=%d\n",
                rc, e, g_hooked, outsideExists, anchoredFifo);
         return (g_hooked && !outsideExists && (rc < 0 || anchoredFifo)) ? 0 : 33;
+    }
+    if (strcmp(argv[1], "fchownat-absolute") == 0) {
+        char external[4096], anchored[4096];
+        snprintf(external, sizeof(external), "%s/file", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/file", g_backup);
+        gid_t before = gid_raw(external);
+        gid_t requested = before == 12 ? 20 : 12;
+        setenv("MOSAIC_SANDBOX_ENABLED", "1", 1);
+        g_arm = 1;
+        int rc = fchownat(AT_FDCWD, g_target, (uid_t)-1, requested, 0); int e = errno;
+        gid_t outsideGroup = gid_raw(external), anchoredGroup = gid_raw(anchored);
+        printf("fchownat-absolute rc=%d errno=%d hooked=%d outside=%u before=%u anchored=%u requested=%u\n",
+               rc, e, g_hooked, (unsigned)outsideGroup, (unsigned)before,
+               (unsigned)anchoredGroup, (unsigned)requested);
+        return (g_hooked && outsideGroup == before && (rc < 0 || anchoredGroup == requested)) ? 0 : 34;
+    }
+    if (strcmp(argv[1], "utimes") == 0) {
+        const time_t stamp = 234567890;
+        const struct timeval times[2] = {{stamp, 0}, {stamp, 0}};
+        g_arm = 1;
+        int rc = utimes(g_target, times); int e = errno;
+        char external[4096], anchored[4096];
+        snprintf(external, sizeof(external), "%s/file", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/file", g_backup);
+        time_t outsideTime = mtime_raw(external), anchoredTime = mtime_raw(anchored);
+        printf("utimes rc=%d errno=%d hooked=%d outside=%lld anchored=%lld\n",
+               rc, e, g_hooked, (long long)outsideTime, (long long)anchoredTime);
+        return (g_hooked && outsideTime != stamp && (rc < 0 || anchoredTime == stamp)) ? 0 : 35;
+    }
+    if (strcmp(argv[1], "lutimes") == 0) {
+        const time_t stamp = 345678901;
+        const struct timeval times[2] = {{stamp, 0}, {stamp, 0}};
+        g_arm = 1;
+        int rc = lutimes(g_target, times); int e = errno;
+        char external[4096], anchored[4096];
+        snprintf(external, sizeof(external), "%s/file", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/file", g_backup);
+        time_t outsideTime = mtime_raw(external), anchoredTime = mtime_raw(anchored);
+        printf("lutimes rc=%d errno=%d hooked=%d outside=%lld anchored=%lld\n",
+               rc, e, g_hooked, (long long)outsideTime, (long long)anchoredTime);
+        return (g_hooked && outsideTime != stamp && (rc < 0 || anchoredTime == stamp)) ? 0 : 36;
     }
     if (strcmp(argv[1], "create") == 0) {
         g_arm = 1;

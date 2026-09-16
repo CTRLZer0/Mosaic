@@ -1274,8 +1274,24 @@ int fchownat(int directoryFD, const char* path, uid_t owner, gid_t group, int fl
     if (native == NULL) { errno = ENOSYS; return -1; }
     char storage[PATH_MAX];
     const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
-    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "write")) return -1;
-    return native(directoryFD, actual, owner, group, flags);
+    if (actual == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(directoryFD, actual, owner, group, flags);
+    char policyStorage[PATH_MAX];
+    const char* policy = mosaicOpenAtPolicyPath(directoryFD, path, policyStorage, sizeof(policyStorage));
+    MosaicAnchoredPath anchored;
+    int prepared = 0;
+#ifdef AT_SYMLINK_NOFOLLOW
+    if ((flags & AT_SYMLINK_NOFOLLOW) != 0)
+        prepared = policy != NULL && mosaicPrepareAnchoredMutation(policy, "write", 0, &anchored);
+    else
+#endif
+        prepared = policy != NULL && mosaicPrepareAnchoredFollowingMutation(policy, "write", &anchored);
+    if (!prepared) return -1;
+    int result = native(anchored.parentFD, anchored.leaf, owner, group, flags);
+    const int savedErrno = errno;
+    mosaicAnchoredPathClose(&anchored);
+    errno = savedErrno;
+    return result;
 }
 
 __attribute__((used, visibility("default")))
@@ -1447,21 +1463,65 @@ int truncate(const char* path, off_t length) {
 __attribute__((used, visibility("default")))
 int utimes(const char* path, const struct timeval times[2]) {
     MosaicUtimesFn native = mosaic_native_utimes();
-    if (native == NULL) { errno = ENOSYS; return -1; }
+    MosaicUtimensAtFn nativeAt = mosaic_native_utimensat();
+    if (native == NULL || nativeAt == NULL) { errno = ENOSYS; return -1; }
     char storage[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
-    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("write", actual)) return -1;
-    return native(actual, times);
+    if (actual == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(actual, times);
+    char policyStorage[PATH_MAX];
+    const char* policy = path != NULL && path[0] == '/' ? actual
+        : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
+    MosaicAnchoredPath anchored;
+    if (policy == NULL || !mosaicPrepareAnchoredFollowingMutation(policy, "write", &anchored)) return -1;
+    struct timespec converted[2];
+    const struct timespec* nativeTimes = NULL;
+    if (times != NULL) {
+        for (int index = 0; index < 2; ++index) {
+            converted[index].tv_sec = times[index].tv_sec;
+            converted[index].tv_nsec = times[index].tv_usec * 1000L;
+        }
+        nativeTimes = converted;
+    }
+    int result = nativeAt(anchored.parentFD, anchored.leaf, nativeTimes, 0);
+    const int savedErrno = errno;
+    mosaicAnchoredPathClose(&anchored);
+    errno = savedErrno;
+    return result;
 }
 
 __attribute__((used, visibility("default")))
 int lutimes(const char* path, const struct timeval times[2]) {
     MosaicLutimesFn native = mosaic_native_lutimes();
-    if (native == NULL) { errno = ENOSYS; return -1; }
+    MosaicUtimensAtFn nativeAt = mosaic_native_utimensat();
+    if (native == NULL || nativeAt == NULL) { errno = ENOSYS; return -1; }
     char storage[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
-    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("write", actual)) return -1;
-    return native(actual, times);
+    if (actual == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(actual, times);
+    char policyStorage[PATH_MAX];
+    const char* policy = path != NULL && path[0] == '/' ? actual
+        : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
+    MosaicAnchoredPath anchored;
+    if (policy == NULL || !mosaicPrepareAnchoredMutation(policy, "write", 0, &anchored)) return -1;
+    struct timespec converted[2];
+    const struct timespec* nativeTimes = NULL;
+    if (times != NULL) {
+        for (int index = 0; index < 2; ++index) {
+            converted[index].tv_sec = times[index].tv_sec;
+            converted[index].tv_nsec = times[index].tv_usec * 1000L;
+        }
+        nativeTimes = converted;
+    }
+    int flags = 0;
+#ifdef AT_SYMLINK_NOFOLLOW
+    flags = AT_SYMLINK_NOFOLLOW;
+#endif
+    int result = nativeAt(anchored.parentFD, anchored.leaf, nativeTimes, flags);
+    const int savedErrno = errno;
+    mosaicAnchoredPathClose(&anchored);
+    errno = savedErrno;
+    return result;
 }
 
 __attribute__((used, visibility("default")))
