@@ -21,15 +21,11 @@
 #include <utility>
 #include <vector>
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <Windows.h>
-
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
 #include <mosaic/objc/WindowsHostRuntime.h>
 
+#include "Win32GuestEnvironment.h"
 #include "Win32LibSystemPrimitives.h"
 #include "Win32ProviderBridge.h"
 #include "Win32ProviderMemory.h"
@@ -103,22 +99,6 @@ core::Status fatalGuest(std::string_view reason) {
                                "guest libSystem termination: " + std::string(reason));
 }
 
-std::unordered_map<std::string, std::string> snapshotHostEnvironment() {
-    std::unordered_map<std::string, std::string> result;
-    using EnvironmentBlock = std::unique_ptr<char, decltype(&FreeEnvironmentStringsA)>;
-    EnvironmentBlock block(GetEnvironmentStringsA(), &FreeEnvironmentStringsA);
-    if (!block) return result;
-    for (const char* entry = block.get(); *entry != '\0';
-         entry += std::strlen(entry) + 1U) {
-        if (*entry == '=') continue;
-        const std::string_view text(entry);
-        const size_t split = text.find('=');
-        if (split == std::string_view::npos || split == 0) continue;
-        result.insert_or_assign(std::string(text.substr(0, split)),
-                                std::string(text.substr(split + 1)));
-    }
-    return result;
-}
 
 }  // namespace
 
@@ -228,8 +208,7 @@ struct Win32PThreadAttr {
 };
 
 struct Win32LibSystemProviderState {
-    Win32LibSystemProviderState()
-        : environment(snapshotHostEnvironment()), primitivesStatus(primitives.initialize()) {
+    Win32LibSystemProviderState() : primitivesStatus(primitives.initialize()) {
         timezoneData.refresh();
     }
 
@@ -251,7 +230,7 @@ struct Win32LibSystemProviderState {
     size_t returnOffset = 0;
     std::array<char, kLoaderErrorSize> loaderError{};
     bool loaderErrorPending = false;
-    std::unordered_map<std::string, std::string> environment;
+    Win32GuestEnvironment environment;
     Win32LibSystemPrimitives primitives;
     core::Status primitivesStatus;
     std::unordered_map<int, uint64_t> signalHandlers;
@@ -289,28 +268,6 @@ uint64_t storeReturnString(Win32LibSystemProviderState& state,
     return storeReturnStringLocked(state, value);
 }
 
-core::Status parseGuestEnvironment(
-    const std::vector<std::string>& entries,
-    std::unordered_map<std::string, std::string>& environment) {
-    environment.clear();
-    try {
-        environment.reserve(entries.size());
-        for (const auto& entry : entries) {
-            const size_t split = entry.find('=');
-            if (split == std::string::npos || split == 0) continue;
-            environment.insert_or_assign(entry.substr(0, split), entry.substr(split + 1));
-        }
-    } catch (const std::bad_alloc&) {
-        environment.clear();
-        return core::Status::error(core::StatusCode::ResourceExhausted,
-                                   "guest environment exhausted host memory");
-    } catch (const std::length_error&) {
-        environment.clear();
-        return core::Status::error(core::StatusCode::ResourceExhausted,
-                                   "guest environment exceeds host container limits");
-    }
-    return core::Status::ok();
-}
 
 core::Status bindGetEnv(std::string_view identity,
                         exec::AArch64HostCallBridge& bridge,
@@ -322,13 +279,16 @@ core::Status bindGetEnv(std::string_view identity,
             auto status = readGuestCString(frame, frame.generalPurpose[0], name,
                                            "getenv name");
             if (!status) return status;
-            std::lock_guard lock(state->mutex);
-            const auto found = state->environment.find(name);
-            if (found == state->environment.end()) {
+            std::string value;
+            bool found = false;
+            status = state->environment.lookup(name, value, found);
+            if (!status) return status;
+            if (!found) {
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
-            const uint64_t address = storeReturnStringLocked(*state, found->second);
+            std::lock_guard lock(state->mutex);
+            const uint64_t address = storeReturnStringLocked(*state, value);
             if (address == 0) {
                 return core::Status::error(core::StatusCode::Unsupported,
                                            "libSystem getenv return arena is full");
@@ -663,8 +623,8 @@ core::Status bindExecve(
         status = state->primitives.cloneCStringVector(
             frame, frame.generalPurpose[2], {}, envp, envc, &environmentEntries);
         if (!status) return status;
-        std::unordered_map<std::string, std::string> nextEnvironment;
-        status = parseGuestEnvironment(environmentEntries, nextEnvironment);
+        Win32GuestEnvironment::Values nextEnvironment;
+        status = Win32GuestEnvironment::parse(environmentEntries, nextEnvironment);
         if (!status) return status;
         (void)envc;
         Win32GuestDynamicLoader loader;
@@ -678,10 +638,8 @@ core::Status bindExecve(
         if (entryPoint == 0 || frame.invocationReturnAddress == 0)
             return core::Status::error(core::StatusCode::InvalidFormat,
                                        "guest exec handoff has no entry/return address");
-        {
-            std::lock_guard lock(state->mutex);
-            state->environment = std::move(nextEnvironment);
-        }
+        status = state->environment.replace(std::move(nextEnvironment));
+        if (!status) return status;
         frame.generalPurpose[0] = static_cast<uint64_t>(argc);
         frame.generalPurpose[1] = argv;
         frame.generalPurpose[2] = envp;
