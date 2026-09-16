@@ -41,6 +41,16 @@ if(APPLE)
     add_test(NAME mobile_macho_security_contracts COMMAND mosaic_mobile_macho_security_test)
     set_tests_properties(mobile_macho_security_contracts PROPERTIES LABELS "security;loader;mobile;unit;host")
 
+    add_executable(mosaic_opengl_shader_source_security_test
+        opengl_shader_source_security_test.m
+        "${PROJECT_SOURCE_DIR}/src/compatibility/shims/ios/graphics/MosaicOpenGLCompat.m")
+    target_compile_options(mosaic_opengl_shader_source_security_test PRIVATE -fobjc-arc -UNDEBUG)
+    target_link_libraries(mosaic_opengl_shader_source_security_test PRIVATE "-framework Foundation")
+    add_test(NAME opengl_shader_source_security_contracts
+        COMMAND mosaic_opengl_shader_source_security_test)
+    set_tests_properties(opengl_shader_source_security_contracts PROPERTIES
+        LABELS "security;graphics;opengl;unit;host")
+
     add_executable(mosaic_mobile_control_plane_test mobile_control_plane_test.mm)
     target_include_directories(mosaic_mobile_control_plane_test PRIVATE
         "${PROJECT_SOURCE_DIR}/apps/mobile-host/include/runtime/runner")

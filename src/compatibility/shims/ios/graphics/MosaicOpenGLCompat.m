@@ -622,24 +622,47 @@ static char* MosaicReplaceAllOwned(char* source, const char* needle, const char*
     return result;
 }
 
-static char* MosaicTranslateGLSLSource(const char* source) {
-    if (source == NULL) return NULL;
-    const char* marker = strstr(source, "#version");
-    if (marker == NULL) return NULL;
-    const char* version = marker + strlen("#version");
-    while (*version == ' ' || *version == '\t') ++version;
-    const BOOL legacy120 = strncmp(version, "120", 3) == 0;
-    if ((!legacy120 && strncmp(version, "150", 3) != 0 && strncmp(version, "330", 3) != 0) ||
-        (version[3] != '\0' && version[3] != ' ' && version[3] != '\t' &&
-         version[3] != '\r' && version[3] != '\n')) return NULL;
+static const char* MosaicFindBytes(const char* bytes, size_t length,
+                                   const char* needle, size_t needleLength) {
+    if (bytes == NULL || needle == NULL || needleLength == 0 || needleLength > length) return NULL;
+    const size_t last = length - needleLength;
+    for (size_t offset = 0; offset <= last; ++offset) {
+        if (bytes[offset] == needle[0] &&
+            memcmp(bytes + offset, needle, needleLength) == 0) return bytes + offset;
+    }
+    return NULL;
+}
 
-    const char* lineEnd = strchr(marker, '\n');
-    const size_t sourceLength = strlen(source);
-    const size_t bodyOffset = lineEnd == NULL ? sourceLength : (size_t)(lineEnd - source) + 1;
-    const size_t prefixLength = (size_t)(marker - source);
+static char* MosaicTranslateGLSLSource(const char* source, size_t sourceLength) {
+    static const size_t kMaximumTranslatedGLSLBytes = 16U * 1024U * 1024U;
+    static const char versionMarker[] = "#version";
+    if (source == NULL || sourceLength == 0 || sourceLength > kMaximumTranslatedGLSLBytes ||
+        memchr(source, '\0', sourceLength) != NULL) return NULL;
+
+    const char* marker = MosaicFindBytes(source, sourceLength,
+                                         versionMarker, sizeof(versionMarker) - 1U);
+    if (marker == NULL) return NULL;
+    const char* end = source + sourceLength;
+    const char* version = marker + sizeof(versionMarker) - 1U;
+    while (version < end && (*version == ' ' || *version == '\t')) ++version;
+    if ((size_t)(end - version) < 3U) return NULL;
+    const BOOL legacy120 = memcmp(version, "120", 3U) == 0;
+    if (!legacy120 && memcmp(version, "150", 3U) != 0 && memcmp(version, "330", 3U) != 0)
+        return NULL;
+    if ((size_t)(end - version) > 3U) {
+        const char delimiter = version[3];
+        if (delimiter != ' ' && delimiter != '\t' && delimiter != '\r' && delimiter != '\n')
+            return NULL;
+    }
+
+    const size_t markerOffset = (size_t)(marker - source);
+    const char* lineEnd = memchr(marker, '\n', sourceLength - markerOffset);
+    const size_t bodyOffset = lineEnd == NULL ? sourceLength : (size_t)(lineEnd - source) + 1U;
+    const size_t prefixLength = markerOffset;
+    const size_t bodyLength = sourceLength - bodyOffset;
     const BOOL fragment120 = legacy120 &&
-        (strstr(source + bodyOffset, "gl_FragColor") != NULL ||
-         strstr(source + bodyOffset, "gl_FragData[0]") != NULL);
+        (MosaicFindBytes(source + bodyOffset, bodyLength, "gl_FragColor", sizeof("gl_FragColor") - 1U) != NULL ||
+         MosaicFindBytes(source + bodyOffset, bodyLength, "gl_FragData[0]", sizeof("gl_FragData[0]") - 1U) != NULL);
     const char* replacement = fragment120
         ? "#version 300 es\n"
           "precision highp float;\n"
@@ -649,8 +672,9 @@ static char* MosaicTranslateGLSLSource(const char* source) {
           "precision highp float;\n"
           "precision highp int;\n";
     const size_t replacementLength = strlen(replacement);
-    const size_t bodyLength = sourceLength - bodyOffset;
-    char* translated = (char*)malloc(prefixLength + replacementLength + bodyLength + 1);
+    if (prefixLength > SIZE_MAX - replacementLength ||
+        prefixLength + replacementLength > SIZE_MAX - bodyLength - 1U) return NULL;
+    char* translated = (char*)malloc(prefixLength + replacementLength + bodyLength + 1U);
     if (translated == NULL) return NULL;
     memcpy(translated, source, prefixLength);
     memcpy(translated + prefixLength, replacement, replacementLength);
@@ -685,26 +709,42 @@ void MosaicOpenGLShaderSource(GLuint shader, GLsizei count, const char* const* s
     typedef void (*MosaicProc)(GLuint, GLsizei, const char* const*, const GLint*);
     MosaicProc proc = (MosaicProc)MosaicOpenGLESResolve("glShaderSource");
     if (proc == NULL || strings == NULL || count <= 0) return;
-    const char** translated = (const char**)calloc((size_t)count, sizeof(char*));
-    char** owned = (char**)calloc((size_t)count, sizeof(char*));
-    if (translated == NULL || owned == NULL) {
+    const size_t entryCount = (size_t)count;
+    const char** translated = (const char**)calloc(entryCount, sizeof(char*));
+    char** owned = (char**)calloc(entryCount, sizeof(char*));
+    GLint* forwardedLengths = (GLint*)calloc(entryCount, sizeof(GLint));
+    if (translated == NULL || owned == NULL || forwardedLengths == NULL) {
         free(translated);
         free(owned);
+        free(forwardedLengths);
         proc(shader, count, strings, lengths);
         return;
     }
     for (GLsizei index = 0; index < count; ++index) {
-        const char* source = strings[index] ?: "";
-        char* copy = MosaicTranslateGLSLSource(source);
+        const char* source = strings[index] != NULL ? strings[index] : "";
+        const GLint declaredLength = lengths != NULL ? lengths[index] : -1;
+        const size_t sourceLength = declaredLength >= 0
+            ? (size_t)declaredLength : strlen(source);
+        char* copy = MosaicTranslateGLSLSource(source, sourceLength);
         if (copy == NULL) {
             translated[index] = source;
+            forwardedLengths[index] = declaredLength;
+            continue;
+        }
+        const size_t translatedLength = strlen(copy);
+        if (translatedLength > INT32_MAX) {
+            free(copy);
+            translated[index] = source;
+            forwardedLengths[index] = declaredLength;
             continue;
         }
         translated[index] = copy;
         owned[index] = copy;
+        forwardedLengths[index] = (GLint)translatedLength;
     }
-    proc(shader, count, translated, NULL);
+    proc(shader, count, translated, forwardedLengths);
     for (GLsizei index = 0; index < count; ++index) free(owned[index]);
+    free(forwardedLengths);
     free(owned);
     free(translated);
 }
