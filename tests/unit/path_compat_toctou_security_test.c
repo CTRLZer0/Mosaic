@@ -104,7 +104,9 @@ int main(int argc, char** argv) {
         strcmp(argv[1], "fchmodat-absolute") == 0 || strcmp(argv[1], "utimensat-absolute") == 0 ||
         strcmp(argv[1], "mkfifoat-absolute") == 0 || strcmp(argv[1], "fchownat-absolute") == 0 ||
         strcmp(argv[1], "utimes") == 0 || strcmp(argv[1], "lutimes") == 0 ||
-        strcmp(argv[1], "setattrlist") == 0 || strcmp(argv[1], "chdir") == 0;
+        strcmp(argv[1], "setattrlist") == 0 || strcmp(argv[1], "chdir") == 0 ||
+        strcmp(argv[1], "stat") == 0 || strcmp(argv[1], "lstat") == 0 ||
+        strcmp(argv[1], "realpath") == 0;
     if (strstr(argv[1], "create") != NULL || mutationParentSwap) {
         g_parent_swap = 1;
         snprintf(g_backup, sizeof(g_backup), "%s/safe.old", root);
@@ -150,6 +152,29 @@ int main(int argc, char** argv) {
     setenv("MOSAIC_SANDBOX_USER_READ_ROOTS", g_safe_dir, 1);
     setenv("MOSAIC_SANDBOX_USER_WRITE_ROOTS", g_safe_dir, 1);
     errno = 0;
+    if (strcmp(argv[1], "stat") == 0 || strcmp(argv[1], "lstat") == 0) {
+        struct stat status; memset(&status, 0, sizeof(status));
+        g_arm = 1;
+        int rc = strcmp(argv[1], "stat") == 0 ? stat(g_target, &status) : lstat(g_target, &status);
+        int e = errno;
+        printf("%s rc=%d errno=%d hooked=%d size=%lld\n", argv[1], rc, e, g_hooked,
+               (long long)status.st_size);
+        return (g_hooked && (rc < 0 || status.st_size == 4)) ? 0 :
+               (strcmp(argv[1], "stat") == 0 ? 39 : 40);
+    }
+    if (strcmp(argv[1], "realpath") == 0) {
+        char resolved[4096] = {0};
+        g_arm = 1;
+        char* result = realpath(g_target, resolved); int e = errno;
+        char escaped[4096], anchored[4096];
+        snprintf(escaped, sizeof(escaped), "%s/file", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/file", g_backup);
+        printf("realpath result=%s errno=%d hooked=%d escaped=%s anchored=%s\n",
+               result != NULL ? result : "<null>", e, g_hooked, escaped, anchored);
+        return (g_hooked && (result == NULL ||
+                strcmp(logical_alias(result), logical_alias(escaped)) != 0) &&
+                (result == NULL || strcmp(logical_alias(result), logical_alias(anchored)) == 0)) ? 0 : 41;
+    }
     if (strcmp(argv[1], "chdir") == 0) {
         g_arm = 1;
         int rc = chdir(g_target); int e = errno;

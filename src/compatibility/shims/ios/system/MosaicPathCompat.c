@@ -1025,8 +1025,53 @@ int chdir(const char* path) {
     if (result != 0) errno = savedErrno;
     return result;
 }
-MOSAIC_ONE_PATH_WRAPPER(stat, MosaicStatFn, (const char* path, struct stat* status), (actual, status), "metadata")
-MOSAIC_ONE_PATH_WRAPPER(lstat, MosaicLstatFn, (const char* path, struct stat* status), (actual, status), "metadata")
+__attribute__((used, visibility("default")))
+int stat(const char* path, struct stat* status) {
+    MosaicStatFn native = mosaic_native_stat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char translated[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, translated, sizeof(translated));
+    if (actual == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(actual, status);
+    char policyStorage[PATH_MAX];
+    const char* policy = path != NULL && path[0] == '/' ? actual
+        : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
+    MosaicAnchoredPath anchored;
+    if (policy == NULL || !mosaicPrepareAnchoredFollowingMutation(policy, "metadata", &anchored))
+        return -1;
+    int fd = mosaicOpenAnchoredObject(&anchored);
+    mosaicAnchoredPathClose(&anchored);
+    if (fd < 0) return -1;
+    const int result = fstat(fd, status);
+    const int savedErrno = result != 0 ? errno : 0;
+    close(fd);
+    if (result != 0) errno = savedErrno;
+    return result;
+}
+
+__attribute__((used, visibility("default")))
+int lstat(const char* path, struct stat* status) {
+    MosaicLstatFn native = mosaic_native_lstat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char translated[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, translated, sizeof(translated));
+    if (actual == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(actual, status);
+    char policyStorage[PATH_MAX];
+    const char* policy = path != NULL && path[0] == '/' ? actual
+        : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
+    MosaicAnchoredPath anchored;
+    if (policy == NULL || !mosaicPrepareAnchoredMutation(policy, "metadata", 0, &anchored))
+        return -1;
+    int fd = mosaicOpenAnchoredObject(&anchored);
+    mosaicAnchoredPathClose(&anchored);
+    if (fd < 0) return -1;
+    const int result = fstat(fd, status);
+    const int savedErrno = result != 0 ? errno : 0;
+    close(fd);
+    if (result != 0) errno = savedErrno;
+    return result;
+}
 __attribute__((used, visibility("default")))
 int unlink(const char* path) {
     MosaicUnlinkFn native = mosaic_native_unlink();
@@ -1208,9 +1253,31 @@ char* realpath(const char* path, char* resolved) {
     if (native == NULL) { errno = ENOSYS; return NULL; }
     char storage[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
-    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("metadata", actual)) return NULL;
+    if (actual == NULL) return NULL;
+    if (mosaicSandboxFastPathDisabled()) return native(actual, resolved);
+    char policyStorage[PATH_MAX];
+    const char* policy = path != NULL && path[0] == '/' ? actual
+        : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
+    MosaicAnchoredPath anchored;
+    if (policy == NULL || !mosaicPrepareAnchoredFollowingMutation(policy, "metadata", &anchored))
+        return NULL;
+    int fd = mosaicOpenAnchoredObject(&anchored);
+    mosaicAnchoredPathClose(&anchored);
+    if (fd < 0) return NULL;
     char nativeResult[PATH_MAX];
-    if (native(actual, nativeResult) == NULL) return NULL;
+#if defined(F_GETPATH)
+    if (fcntl(fd, F_GETPATH, nativeResult) != 0) {
+        const int savedErrno = errno;
+        close(fd);
+        errno = savedErrno;
+        return NULL;
+    }
+#else
+    close(fd);
+    errno = ENOTSUP;
+    return NULL;
+#endif
+    close(fd);
     const char* guest = mosaicGuestPathFromNative(nativeResult);
     if (resolved == NULL) return strdup(guest);
     const size_t length = strlen(guest) + 1;
