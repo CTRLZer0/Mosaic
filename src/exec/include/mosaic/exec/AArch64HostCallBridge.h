@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -41,9 +42,9 @@ public:
     std::optional<uint64_t> addressFor(std::string_view identity) const;
     std::optional<TranslatedBridgeABI> abiFor(std::string_view identity) const;
 
-    AArch64GuestMemoryRegion memoryRegion() noexcept;
-    bool empty() const noexcept { return handlers_.empty(); }
-    size_t size() const noexcept { return handlers_.size(); }
+    AArch64GuestMemoryRegion memoryRegion();
+    bool empty() const;
+    size_t size() const;
 
     core::Status dispatch(
         uint32_t service,
@@ -55,9 +56,11 @@ private:
                           uint64_t& guestAddress);
     static constexpr size_t kWordsPerTrampoline = 2;
 
+    mutable std::shared_mutex mutex_;
     std::vector<uint32_t> code_;
     std::vector<AArch64TypedHostCallHandler> handlers_;
     std::vector<TranslatedBridgeABI> abis_;
+    std::vector<bool> tailCalls_;
     std::unordered_map<std::string, size_t> identities_;
 };
 

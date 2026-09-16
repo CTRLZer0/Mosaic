@@ -45,6 +45,15 @@ if(MOSAIC_BUILD_TESTS)
     add_test(NAME guest_address_space_contracts
              COMMAND mosaic_guest_address_space_test)
 
+    add_executable(mosaic_host_call_bridge_concurrency_test
+        tests/host_call_bridge_concurrency_test.cpp)
+    target_link_libraries(mosaic_host_call_bridge_concurrency_test PRIVATE mosaic::exec)
+    mosaic_enable_warnings(mosaic_host_call_bridge_concurrency_test)
+    add_test(NAME host_call_bridge_concurrency_contracts
+             COMMAND mosaic_host_call_bridge_concurrency_test)
+    set_tests_properties(host_call_bridge_concurrency_contracts PROPERTIES
+        LABELS "security;exec;concurrency;host")
+
     if(MOSAIC_ENABLE_ARM64_DBT)
         add_executable(mosaic_dynarmic_a64_smoke_test
             tests/dynarmic_a64_smoke_test.cpp)
