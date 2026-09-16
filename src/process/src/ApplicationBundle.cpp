@@ -241,7 +241,7 @@ core::Status ApplicationBundle::inspect(const std::string& bundlePath, Applicati
         return invalid("bundle executable resolves outside the application bundle");
     }
     parsed.executablePath = canonicalExecutable.string();
-    out = std::move(parsed);
+    out = parsed;
     return core::Status::ok();
 }
 
