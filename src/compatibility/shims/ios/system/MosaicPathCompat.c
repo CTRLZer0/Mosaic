@@ -717,10 +717,8 @@ static int mosaicOpenAnchoredObject(const MosaicAnchoredPath* anchored) {
     return fd;
 }
 
-static int mosaicPrepareAnchoredMutation(const char* policyPath,
-                                         const char* operation,
-                                         int allowMissing,
-                                         MosaicAnchoredPath* anchored) {
+static int mosaicPrepareAnchoredPath(const char* policyPath, const char* operation,
+                                     int allowMissing, MosaicAnchoredPath* anchored) {
     if (!mosaicAnchorPath(policyPath, allowMissing, anchored)) return 0;
     if (!mosaicSandboxAuthorizeFilesystem(operation, anchored->canonical)) {
         mosaicAnchoredPathClose(anchored);
@@ -734,16 +732,38 @@ static int mosaicPrepareAnchoredMutation(const char* policyPath,
     return 1;
 }
 
-static int mosaicPrepareAnchoredFollowingMutation(const char* policyPath,
-                                                  const char* operation,
-                                                  MosaicAnchoredPath* anchored) {
+static int mosaicPrepareAnchoredFollowingPath(const char* policyPath, const char* operation,
+                                              MosaicAnchoredPath* anchored) {
     MosaicSandboxNativeRealpathFn nativeRealpath = mosaicSandboxFastPathNativeRealpath();
     if (nativeRealpath == NULL) { errno = ENOSYS; return 0; }
     char resolved[PATH_MAX];
     if (nativeRealpath(policyPath, resolved) == NULL) return 0;
-    return mosaicPrepareAnchoredMutation(resolved, operation, 0, anchored);
+    return mosaicPrepareAnchoredPath(resolved, operation, 0, anchored);
 }
 
+static int mosaicOpenAuthorizedExistingObject(const char* policyPath, const char* operation,
+                                              int followFinalSymlink) {
+    MosaicAnchoredPath anchored;
+    const int prepared = followFinalSymlink
+                             ? mosaicPrepareAnchoredFollowingPath(policyPath, operation, &anchored)
+                             : mosaicPrepareAnchoredPath(policyPath, operation, 0, &anchored);
+    if (!prepared)
+        return -1;
+    const int fd = mosaicOpenAnchoredObject(&anchored);
+    const int savedErrno = fd < 0 ? errno : 0;
+    mosaicAnchoredPathClose(&anchored);
+    if (fd < 0)
+        errno = savedErrno;
+    return fd;
+}
+
+static int mosaicCloseAfterResult(int fd, int result) {
+    const int savedErrno = result != 0 ? errno : 0;
+    close(fd);
+    if (result != 0)
+        errno = savedErrno;
+    return result;
+}
 
 static int mosaicSecureRename(const char* fromPolicy, const char* toPolicy,
                               unsigned int flags, int extended) {
@@ -991,19 +1011,20 @@ DIR* opendir(const char* path) {
     return directory;
 }
 
-#define MOSAIC_ONE_PATH_WRAPPER(name, type, args, callargs, permissionOperation) \
-    __attribute__((used, visibility("default"))) \
-    int name args { \
-        type native = mosaic_native_##name(); \
-        if (native == NULL) { errno = ENOSYS; return -1; } \
-        char translated[PATH_MAX]; \
-        const char* actual = mosaicTranslatePath(path, translated, sizeof(translated)); \
-        if (actual == NULL || !mosaicSandboxAuthorizeFilesystem(permissionOperation, actual)) return -1; \
-        MOSAIC_PATH_COMPAT_AFTER_AUTHORIZATION(actual); \
-        return native callargs; \
+__attribute__((used, visibility("default"))) int access(const char* path, int mode) {
+    MosaicAccessFn native = mosaic_native_access();
+    if (native == NULL) {
+        errno = ENOSYS;
+        return -1;
     }
-
-MOSAIC_ONE_PATH_WRAPPER(access, MosaicAccessFn, (const char* path, int mode), (actual, mode), "metadata")
+    char translated[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, translated, sizeof(translated));
+    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("metadata", actual))
+        return -1;
+    MOSAIC_PATH_COMPAT_AFTER_AUTHORIZATION(actual);
+    /* access(2) is advisory; mutating/data-returning wrappers below are descriptor-bound. */
+    return native(actual, mode);
+}
 __attribute__((used, visibility("default")))
 int chdir(const char* path) {
     MosaicChdirFn native = mosaic_native_chdir();
@@ -1015,17 +1036,14 @@ int chdir(const char* path) {
     char policyStorage[PATH_MAX];
     const char* policy = path != NULL && path[0] == '/' ? actual
         : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
-    MosaicAnchoredPath anchored;
-    if (policy == NULL || !mosaicPrepareAnchoredFollowingMutation(policy, "metadata", &anchored))
+    if (policy == NULL) {
+        errno = EPERM;
         return -1;
-    int fd = mosaicOpenAnchoredObject(&anchored);
-    mosaicAnchoredPathClose(&anchored);
-    if (fd < 0) return -1;
-    const int result = fchdir(fd);
-    const int savedErrno = result != 0 ? errno : 0;
-    close(fd);
-    if (result != 0) errno = savedErrno;
-    return result;
+    }
+    const int fd = mosaicOpenAuthorizedExistingObject(policy, "metadata", 1);
+    if (fd < 0)
+        return -1;
+    return mosaicCloseAfterResult(fd, fchdir(fd));
 }
 __attribute__((used, visibility("default")))
 int stat(const char* path, struct stat* status) {
@@ -1038,17 +1056,14 @@ int stat(const char* path, struct stat* status) {
     char policyStorage[PATH_MAX];
     const char* policy = path != NULL && path[0] == '/' ? actual
         : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
-    MosaicAnchoredPath anchored;
-    if (policy == NULL || !mosaicPrepareAnchoredFollowingMutation(policy, "metadata", &anchored))
+    if (policy == NULL) {
+        errno = EPERM;
         return -1;
-    int fd = mosaicOpenAnchoredObject(&anchored);
-    mosaicAnchoredPathClose(&anchored);
-    if (fd < 0) return -1;
-    const int result = fstat(fd, status);
-    const int savedErrno = result != 0 ? errno : 0;
-    close(fd);
-    if (result != 0) errno = savedErrno;
-    return result;
+    }
+    const int fd = mosaicOpenAuthorizedExistingObject(policy, "metadata", 1);
+    if (fd < 0)
+        return -1;
+    return mosaicCloseAfterResult(fd, fstat(fd, status));
 }
 
 __attribute__((used, visibility("default")))
@@ -1062,17 +1077,14 @@ int lstat(const char* path, struct stat* status) {
     char policyStorage[PATH_MAX];
     const char* policy = path != NULL && path[0] == '/' ? actual
         : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
-    MosaicAnchoredPath anchored;
-    if (policy == NULL || !mosaicPrepareAnchoredMutation(policy, "metadata", 0, &anchored))
+    if (policy == NULL) {
+        errno = EPERM;
         return -1;
-    int fd = mosaicOpenAnchoredObject(&anchored);
-    mosaicAnchoredPathClose(&anchored);
-    if (fd < 0) return -1;
-    const int result = fstat(fd, status);
-    const int savedErrno = result != 0 ? errno : 0;
-    close(fd);
-    if (result != 0) errno = savedErrno;
-    return result;
+    }
+    const int fd = mosaicOpenAuthorizedExistingObject(policy, "metadata", 0);
+    if (fd < 0)
+        return -1;
+    return mosaicCloseAfterResult(fd, fstat(fd, status));
 }
 __attribute__((used, visibility("default")))
 int unlink(const char* path) {
@@ -1087,7 +1099,8 @@ int unlink(const char* path) {
     const char* policy = path != NULL && path[0] == '/' ? actual
         : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
     MosaicAnchoredPath anchored;
-    if (policy == NULL || !mosaicPrepareAnchoredMutation(policy, "remove", 0, &anchored)) return -1;
+    if (policy == NULL || !mosaicPrepareAnchoredPath(policy, "remove", 0, &anchored))
+        return -1;
     int result = nativeAt(anchored.parentFD, anchored.leaf, 0);
     const int savedErrno = errno;
     mosaicAnchoredPathClose(&anchored);
@@ -1108,7 +1121,8 @@ int mkdir(const char* path, mode_t mode) {
     const char* policy = path != NULL && path[0] == '/' ? actual
         : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
     MosaicAnchoredPath anchored;
-    if (policy == NULL || !mosaicPrepareAnchoredMutation(policy, "mkdir", 1, &anchored)) return -1;
+    if (policy == NULL || !mosaicPrepareAnchoredPath(policy, "mkdir", 1, &anchored))
+        return -1;
     int result = nativeAt(anchored.parentFD, anchored.leaf, mode);
     const int savedErrno = errno;
     mosaicAnchoredPathClose(&anchored);
@@ -1129,7 +1143,8 @@ int rmdir(const char* path) {
     const char* policy = path != NULL && path[0] == '/' ? actual
         : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
     MosaicAnchoredPath anchored;
-    if (policy == NULL || !mosaicPrepareAnchoredMutation(policy, "remove", 0, &anchored)) return -1;
+    if (policy == NULL || !mosaicPrepareAnchoredPath(policy, "remove", 0, &anchored))
+        return -1;
     int result = nativeAt(anchored.parentFD, anchored.leaf, AT_REMOVEDIR);
     const int savedErrno = errno;
     mosaicAnchoredPathClose(&anchored);
@@ -1149,7 +1164,8 @@ int chmod(const char* path, mode_t mode) {
     const char* policy = path != NULL && path[0] == '/' ? actual
         : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
     MosaicAnchoredPath anchored;
-    if (policy == NULL || !mosaicPrepareAnchoredFollowingMutation(policy, "chmod", &anchored)) return -1;
+    if (policy == NULL || !mosaicPrepareAnchoredFollowingPath(policy, "chmod", &anchored))
+        return -1;
     int result = nativeAt(anchored.parentFD, anchored.leaf, mode, 0);
     const int savedErrno = errno;
     mosaicAnchoredPathClose(&anchored);
@@ -1260,11 +1276,11 @@ char* realpath(const char* path, char* resolved) {
     char policyStorage[PATH_MAX];
     const char* policy = path != NULL && path[0] == '/' ? actual
         : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
-    MosaicAnchoredPath anchored;
-    if (policy == NULL || !mosaicPrepareAnchoredFollowingMutation(policy, "metadata", &anchored))
+    if (policy == NULL) {
+        errno = EPERM;
         return NULL;
-    int fd = mosaicOpenAnchoredObject(&anchored);
-    mosaicAnchoredPathClose(&anchored);
+    }
+    const int fd = mosaicOpenAuthorizedExistingObject(policy, "metadata", 1);
     if (fd < 0) return NULL;
     char nativeResult[PATH_MAX];
 #if defined(F_GETPATH)
@@ -1338,7 +1354,8 @@ int mkdirat(int directoryFD, const char* path, mode_t mode) {
     char policyStorage[PATH_MAX];
     const char* policy = mosaicOpenAtPolicyPath(directoryFD, path, policyStorage, sizeof(policyStorage));
     MosaicAnchoredPath anchored;
-    if (policy == NULL || !mosaicPrepareAnchoredMutation(policy, "mkdir", 1, &anchored)) return -1;
+    if (policy == NULL || !mosaicPrepareAnchoredPath(policy, "mkdir", 1, &anchored))
+        return -1;
     int result = native(anchored.parentFD, anchored.leaf, mode);
     const int savedErrno = errno;
     mosaicAnchoredPathClose(&anchored);
@@ -1357,7 +1374,8 @@ int unlinkat(int directoryFD, const char* path, int flags) {
     char policyStorage[PATH_MAX];
     const char* policy = mosaicOpenAtPolicyPath(directoryFD, path, policyStorage, sizeof(policyStorage));
     MosaicAnchoredPath anchored;
-    if (policy == NULL || !mosaicPrepareAnchoredMutation(policy, "remove", 0, &anchored)) return -1;
+    if (policy == NULL || !mosaicPrepareAnchoredPath(policy, "remove", 0, &anchored))
+        return -1;
     int result = native(anchored.parentFD, anchored.leaf, flags);
     const int savedErrno = errno;
     mosaicAnchoredPathClose(&anchored);
@@ -1379,10 +1397,10 @@ int fchmodat(int directoryFD, const char* path, mode_t mode, int flags) {
     int prepared = 0;
 #ifdef AT_SYMLINK_NOFOLLOW
     if ((flags & AT_SYMLINK_NOFOLLOW) != 0)
-        prepared = policy != NULL && mosaicPrepareAnchoredMutation(policy, "chmod", 0, &anchored);
+        prepared = policy != NULL && mosaicPrepareAnchoredPath(policy, "chmod", 0, &anchored);
     else
 #endif
-        prepared = policy != NULL && mosaicPrepareAnchoredFollowingMutation(policy, "chmod", &anchored);
+        prepared = policy != NULL && mosaicPrepareAnchoredFollowingPath(policy, "chmod", &anchored);
     if (!prepared) return -1;
     int result = native(anchored.parentFD, anchored.leaf, mode, flags);
     const int savedErrno = errno;
@@ -1405,10 +1423,10 @@ int fchownat(int directoryFD, const char* path, uid_t owner, gid_t group, int fl
     int prepared = 0;
 #ifdef AT_SYMLINK_NOFOLLOW
     if ((flags & AT_SYMLINK_NOFOLLOW) != 0)
-        prepared = policy != NULL && mosaicPrepareAnchoredMutation(policy, "write", 0, &anchored);
+        prepared = policy != NULL && mosaicPrepareAnchoredPath(policy, "write", 0, &anchored);
     else
 #endif
-        prepared = policy != NULL && mosaicPrepareAnchoredFollowingMutation(policy, "write", &anchored);
+        prepared = policy != NULL && mosaicPrepareAnchoredFollowingPath(policy, "write", &anchored);
     if (!prepared) return -1;
     int result = native(anchored.parentFD, anchored.leaf, owner, group, flags);
     const int savedErrno = errno;
@@ -1428,7 +1446,8 @@ int mkfifoat(int directoryFD, const char* path, mode_t mode) {
     char policyStorage[PATH_MAX];
     const char* policy = mosaicOpenAtPolicyPath(directoryFD, path, policyStorage, sizeof(policyStorage));
     MosaicAnchoredPath anchored;
-    if (policy == NULL || !mosaicPrepareAnchoredMutation(policy, "create", 1, &anchored)) return -1;
+    if (policy == NULL || !mosaicPrepareAnchoredPath(policy, "create", 1, &anchored))
+        return -1;
     int result = native(anchored.parentFD, anchored.leaf, mode);
     const int savedErrno = errno;
     mosaicAnchoredPathClose(&anchored);
@@ -1450,10 +1469,10 @@ int utimensat(int directoryFD, const char* path, const struct timespec times[2],
     int prepared = 0;
 #ifdef AT_SYMLINK_NOFOLLOW
     if ((flags & AT_SYMLINK_NOFOLLOW) != 0)
-        prepared = policy != NULL && mosaicPrepareAnchoredMutation(policy, "write", 0, &anchored);
+        prepared = policy != NULL && mosaicPrepareAnchoredPath(policy, "write", 0, &anchored);
     else
 #endif
-        prepared = policy != NULL && mosaicPrepareAnchoredFollowingMutation(policy, "write", &anchored);
+        prepared = policy != NULL && mosaicPrepareAnchoredFollowingPath(policy, "write", &anchored);
     if (!prepared) return -1;
     int result = native(anchored.parentFD, anchored.leaf, times, flags);
     const int savedErrno = errno;
@@ -1596,7 +1615,8 @@ int utimes(const char* path, const struct timeval times[2]) {
     const char* policy = path != NULL && path[0] == '/' ? actual
         : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
     MosaicAnchoredPath anchored;
-    if (policy == NULL || !mosaicPrepareAnchoredFollowingMutation(policy, "write", &anchored)) return -1;
+    if (policy == NULL || !mosaicPrepareAnchoredFollowingPath(policy, "write", &anchored))
+        return -1;
     struct timespec converted[2];
     const struct timespec* nativeTimes = NULL;
     if (times != NULL) {
@@ -1626,7 +1646,8 @@ int lutimes(const char* path, const struct timeval times[2]) {
     const char* policy = path != NULL && path[0] == '/' ? actual
         : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
     MosaicAnchoredPath anchored;
-    if (policy == NULL || !mosaicPrepareAnchoredMutation(policy, "write", 0, &anchored)) return -1;
+    if (policy == NULL || !mosaicPrepareAnchoredPath(policy, "write", 0, &anchored))
+        return -1;
     struct timespec converted[2];
     const struct timespec* nativeTimes = NULL;
     if (times != NULL) {
@@ -1672,21 +1693,11 @@ static int mosaicSecureGetattrlist(const char* policyPath, void* attrList,
                                    unsigned long options) {
     MosaicFgetattrlistFn nativeFD = mosaic_native_fgetattrlist();
     if (nativeFD == NULL) { errno = ENOSYS; return -1; }
-    MosaicAnchoredPath anchored;
-    int prepared = 0;
-    if ((options & FSOPT_NOFOLLOW) != 0)
-        prepared = mosaicPrepareAnchoredMutation(policyPath, "metadata", 0, &anchored);
-    else
-        prepared = mosaicPrepareAnchoredFollowingMutation(policyPath, "metadata", &anchored);
-    if (!prepared) return -1;
-    int fd = mosaicOpenAnchoredObject(&anchored);
-    mosaicAnchoredPathClose(&anchored);
-    if (fd < 0) return -1;
-    const int result = nativeFD(fd, attrList, attrBuf, attrBufSize, options);
-    const int savedErrno = result != 0 ? errno : 0;
-    close(fd);
-    if (result != 0) errno = savedErrno;
-    return result;
+    const int fd =
+        mosaicOpenAuthorizedExistingObject(policyPath, "metadata", (options & FSOPT_NOFOLLOW) == 0);
+    if (fd < 0)
+        return -1;
+    return mosaicCloseAfterResult(fd, nativeFD(fd, attrList, attrBuf, attrBufSize, options));
 }
 
 __attribute__((used, visibility("default")))
@@ -1726,19 +1737,9 @@ int setattrlist(const char* path, void* attrList, void* attrBuf, size_t attrBufS
     if (actual == NULL) return -1;
     if (mosaicSandboxFastPathDisabled()) return native(actual, attrList, attrBuf, attrBufSize, options);
 
-    MosaicAnchoredPath anchored;
-    int prepared = 0;
-    if ((options & FSOPT_NOFOLLOW) != 0)
-        prepared = mosaicPrepareAnchoredMutation(actual, "write", 0, &anchored);
-    else
-        prepared = mosaicPrepareAnchoredFollowingMutation(actual, "write", &anchored);
-    if (!prepared) return -1;
-    int fd = mosaicOpenAnchoredObject(&anchored);
-    mosaicAnchoredPathClose(&anchored);
-    if (fd < 0) return -1;
-    const int result = nativeFD(fd, attrList, attrBuf, attrBufSize, options);
-    const int savedErrno = result != 0 ? errno : 0;
-    close(fd);
-    if (result != 0) errno = savedErrno;
-    return result;
+    const int fd =
+        mosaicOpenAuthorizedExistingObject(actual, "write", (options & FSOPT_NOFOLLOW) == 0);
+    if (fd < 0)
+        return -1;
+    return mosaicCloseAfterResult(fd, nativeFD(fd, attrList, attrBuf, attrBufSize, options));
 }
