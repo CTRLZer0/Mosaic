@@ -345,7 +345,8 @@ core::Status Legacy32ApplicationRunner::run(const Legacy32ApplicationRunConfig& 
     Darwin32SyscallDispatcher syscalls(memory, vfs);
     Legacy32PlatformRuntime platformRuntime(loaded.platformImports, memory, makeHostObjCRuntime(),
                                             std::move(objcCatalog), &syscalls,
-                                            std::move(cAbiCatalog), config.guestBundlePath);
+                                            std::move(cAbiCatalog), config.guestBundlePath,
+                                            config.mainStoryboardName);
     status = platformRuntime.initializePlatformData();
     if (!status)
         return status;

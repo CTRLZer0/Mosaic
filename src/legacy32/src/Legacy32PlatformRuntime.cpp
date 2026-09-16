@@ -11,6 +11,7 @@
 
 #include <mosaic/core/Log.h>
 #include <mosaic/appkit/UIKitPresenter.h>
+#include <mosaic/nib/NibLoader.h>
 
 #include <algorithm>
 #include <array>
@@ -50,6 +51,8 @@ constexpr uint32_t kExitCallbackContinuation = 0xf0fff01cU;
 constexpr uint32_t kStdlibComparatorContinuation = 0xf0fff020U;
 constexpr uint32_t kAudioQueueCallbackContinuation = 0xf0fff024U;
 constexpr uint32_t kUIKitLayerContinuation = 0xf0fff028U;
+constexpr uint32_t kUIKitStoryboardContinuation = 0xf0fff02cU;
+constexpr uint32_t kUIKitMainLoopContinuation = 0xf0fff030U;
 constexpr uint32_t kDispatchMainQueueHandle = 0xf0ffe100U;
 constexpr uint32_t kDispatchGlobalQueueHandle = 0xf0ffe104U;
 constexpr uint8_t kUILifecycleIdle = 0U;
@@ -482,12 +485,14 @@ core::Status buildLegacy32ObjCCatalog(const GuestAddressSpace& memory,
 Legacy32PlatformRuntime::Legacy32PlatformRuntime(
     const Dyld32PlatformImportRegistry& imports, AOT32MemoryArena& memory,
     std::unique_ptr<ObjC32HostRuntime> objcRuntime, ObjC32ABICatalog objcCatalog,
-    Darwin32SyscallDispatcher* files, CAbi32Catalog cAbiCatalog, std::string guestBundlePath)
+    Darwin32SyscallDispatcher* files, CAbi32Catalog cAbiCatalog, std::string guestBundlePath,
+    std::string mainStoryboardName)
     : imports_(imports), memory_(memory), objcRuntime_(std::move(objcRuntime)),
       objcCatalog_(std::move(objcCatalog)), cAbiCatalog_(std::move(cAbiCatalog)), heap_(memory),
       audioQueue_(memory, heap_), cxxAbi_(memory, imports), stdlib_(memory),
       cAbiRecipes_(memory, heap_, files), files_(files),
-      guestBundlePath_(std::move(guestBundlePath)) {
+      guestBundlePath_(std::move(guestBundlePath)),
+      mainStoryboardName_(std::move(mainStoryboardName)) {
     if (files_ != nullptr)
         stdio_ = std::make_unique<Legacy32GuestStdio>(memory_, heap_, *files_);
 }
@@ -511,7 +516,9 @@ bool Legacy32PlatformRuntime::ownsTarget(uint32_t guestAddress) const {
            guestAddress == kExitCallbackContinuation ||
            guestAddress == kStdlibComparatorContinuation ||
            guestAddress == kAudioQueueCallbackContinuation ||
-           guestAddress == kUIKitLayerContinuation;
+           guestAddress == kUIKitLayerContinuation ||
+           guestAddress == kUIKitStoryboardContinuation ||
+           guestAddress == kUIKitMainLoopContinuation;
 }
 
 core::Status Legacy32PlatformRuntime::ensurePlatformDataPage(uint32_t guestAddress) {
@@ -1075,7 +1082,9 @@ core::Status Legacy32PlatformRuntime::invoke(uint32_t guestAddress, Arm32State& 
         guestAddress == kExitCallbackContinuation ||
         guestAddress == kStdlibComparatorContinuation ||
         guestAddress == kAudioQueueCallbackContinuation ||
-        guestAddress == kUIKitLayerContinuation) {
+        guestAddress == kUIKitLayerContinuation ||
+        guestAddress == kUIKitStoryboardContinuation ||
+        guestAddress == kUIKitMainLoopContinuation) {
         return invokeRuntimeContinuation(guestAddress, state);
     }
     const auto* entry = imports_.find(guestAddress);
@@ -2070,38 +2079,13 @@ core::Status Legacy32PlatformRuntime::invokeUIKit(std::string_view symbol, Arm32
     uiDelegateClass_ = *delegateClass;
     uiDelegateObject_ = delegateObject;
 
-    constexpr std::string_view didFinish = "application:didFinishLaunchingWithOptions:";
-    constexpr std::string_view legacyDidFinish = "applicationDidFinishLaunching:";
-    auto method = objcCatalog_.lookupGuest(uiDelegateClass_, didFinish, false);
-    bool legacyLaunch = false;
-    if (!method.has_value()) {
-        method = objcCatalog_.lookupGuest(uiDelegateClass_, legacyDidFinish, false);
-        legacyLaunch = method.has_value();
-    }
-    if (!method.has_value()) {
-        uiLifecycleStage_ = kUILifecycleRunning;
-        state.r[0] = 0;
+    bool storyboardScheduled = false;
+    status = beginUIKitStoryboardBootstrap(state, storyboardScheduled);
+    if (!status)
+        return status;
+    if (storyboardScheduled)
         return core::Status::ok();
-    }
-    if (method->guestIMP == 0 || method->guestSelectorAddress == 0) {
-        return core::Status::error(
-            core::StatusCode::IntegrityFailure,
-            "Legacy32 UIApplicationMain delegate launch method is incomplete");
-    }
-
-    // UIApplication/launchOptions are nil until the synthetic UIKit object model
-    // is requested by a real guest. The ABI remains exact for both the modern
-    // four-word launch callback and the pre-iOS-3 applicationDidFinishLaunching:
-    // callback still used by historical ARMv7 applications.
-    state.r[0] = uiDelegateObject_;
-    state.r[1] = method->guestSelectorAddress;
-    state.r[2] = 0;
-    state.r[3] = 0;
-    state.lr = kUIKitLifecycleContinuation;
-    uiLifecycleStage_ = kUILifecycleDidFinish;
-    pendingGuestTransfer_ = AOT32GuestTransfer{method->guestIMP};
-    (void)legacyLaunch;
-    return core::Status::ok();
+    return scheduleUIApplicationLaunch(state);
 }
 
 core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAddress,
@@ -2168,6 +2152,10 @@ core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAd
     }
     if (guestAddress == kUIKitLayerContinuation)
         return continueUIKitLayerOperation(state);
+    if (guestAddress == kUIKitStoryboardContinuation)
+        return continueUIKitStoryboardBootstrap(state);
+    if (guestAddress == kUIKitMainLoopContinuation)
+        return runUIKitMainLoopSlice(state);
     if (guestAddress == kPthreadThreadExitContinuation)
         return finishCurrentGuestThread(state);
     if (guestAddress == kUIKitTableContinuation) {
@@ -2363,6 +2351,9 @@ core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAd
             return core::Status::ok();
         }
     }
+
+    if (uiUsesStoryboard_)
+        return runUIKitMainLoopSlice(state);
 
     // Static applications with no guest worker retain the historical behavior: the
     // host frontend owns the outer event loop once launch initialization completes.

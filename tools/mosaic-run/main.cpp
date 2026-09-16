@@ -91,6 +91,7 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
     config.guestExecutablePath = guestBundlePath + "/" + application.executableName;
     config.objectiveCAbiCatalogPath = std::string(objectiveCAbiCatalogPath);
     config.cAbiCatalogPath = std::string(cAbiCatalogPath);
+    config.mainStoryboardName = application.mainStoryboardName;
     for (int index = bundleIndex + 1; index < argc; ++index) {
         config.arguments.emplace_back(argv[index]);
     }

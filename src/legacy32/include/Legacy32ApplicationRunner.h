@@ -22,6 +22,7 @@ struct Legacy32ApplicationRunConfig {
     std::string guestExecutablePath;
     std::string objectiveCAbiCatalogPath;
     std::string cAbiCatalogPath;
+    std::string mainStoryboardName;
     std::vector<std::string> arguments;
     std::vector<std::string> environment;
     // Maximum Dynarmic work allowed between observable runtime boundaries.

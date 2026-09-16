@@ -39,7 +39,8 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
                             std::unique_ptr<ObjC32HostRuntime> objcRuntime,
                             ObjC32ABICatalog objcCatalog = {},
                             Darwin32SyscallDispatcher* files = nullptr,
-                            CAbi32Catalog cAbiCatalog = {}, std::string guestBundlePath = {});
+                            CAbi32Catalog cAbiCatalog = {}, std::string guestBundlePath = {},
+                            std::string mainStoryboardName = {});
     ~Legacy32PlatformRuntime();
 
     bool ownsTarget(uint32_t guestAddress) const override;
@@ -102,6 +103,11 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     core::Status schedulePendingUIKitTableReload(Arm32State& state, bool createContext,
                                                  bool& scheduled);
     core::Status scheduleUIKitTableCallback(Arm32State& state);
+    core::Status beginUIKitStoryboardBootstrap(Arm32State& state, bool& scheduled);
+    core::Status scheduleUIKitStoryboardCall(Arm32State& state);
+    core::Status continueUIKitStoryboardBootstrap(Arm32State& state);
+    core::Status scheduleUIApplicationLaunch(Arm32State& state);
+    core::Status runUIKitMainLoopSlice(Arm32State& state);
 
     const Dyld32PlatformImportRegistry& imports_;
     AOT32MemoryArena& memory_;
@@ -117,6 +123,7 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     std::unique_ptr<Legacy32GuestStdio> stdio_;
     Darwin32SyscallDispatcher* files_ = nullptr;
     std::string guestBundlePath_;
+    std::string mainStoryboardName_;
     std::unordered_map<uint32_t, void*> gzipStreams_;
     uint32_t nextGzipHandle_ = 0xf0ffb000U;
     uint32_t nextProxy_ = 0xf8000000U;
@@ -140,6 +147,10 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     uint32_t uiDelegateClass_ = 0;
     uint32_t uiDelegateObject_ = 0;
     uint8_t uiLifecycleStage_ = 0;
+    bool uiUsesStoryboard_ = false;
+    struct UIKitStoryboardCall { uint32_t receiver = 0U; ObjC32MethodABI method{}; uint32_t argument = 0U; bool hasArgument = false; };
+    struct UIKitStoryboardContext { std::vector<UIKitStoryboardCall> calls; size_t nextIndex = 0U; uint32_t windowObject = 0U; uint32_t controllerObject = 0U; bool viewDidLoadScheduled = false; bool didAppearScheduled = false; };
+    std::optional<UIKitStoryboardContext> uikitStoryboardContext_;
     struct DispatchOnceContext {
         uint32_t returnAddress = 0;
         uint32_t predicateAddress = 0;
