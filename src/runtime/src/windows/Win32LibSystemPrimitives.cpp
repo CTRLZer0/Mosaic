@@ -164,9 +164,15 @@ core::Status bindTLV(std::string_view identity, exec::AArch64HostCallBridge& bri
             if (!destination) return invalidMemory("_tlv_bootstrap storage");
             std::memset(destination, 0, descriptor.initialContentSize == 0 ? 1 : descriptor.initialContentSize);
             if (descriptor.initialContentDelta != 0 && descriptor.initialContentSize != 0) {
-                const int64_t sourceSigned = static_cast<int64_t>(descriptorAddress + offsetof(DarwinTLVDescriptor, initialContentDelta)) + descriptor.initialContentDelta;
-                if (sourceSigned < 0) return core::Status::error(core::StatusCode::InvalidFormat, "Darwin TLV template address underflows");
-                const auto* source = readableGuestBytes(frame, static_cast<uint64_t>(sourceSigned), descriptor.initialContentSize);
+                uint64_t sourceAddress = 0;
+                if (!checkedGuestRelativeAddress(
+                        descriptorAddress, offsetof(DarwinTLVDescriptor, initialContentDelta),
+                        descriptor.initialContentDelta, sourceAddress)) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "Darwin TLV template address overflows");
+                }
+                const auto* source =
+                    readableGuestBytes(frame, sourceAddress, descriptor.initialContentSize);
                 if (!source) return invalidMemory("_tlv_bootstrap template");
                 std::memcpy(destination, source, descriptor.initialContentSize);
             }

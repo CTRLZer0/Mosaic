@@ -12,6 +12,7 @@ int main() {
     using mosaic::exec::AArch64GuestMemoryRegion;
     using mosaic::exec::AArch64GuestServiceCallFrame;
     using mosaic::exec::GuestMemoryAccess;
+    using mosaic::runtime::detail::checkedGuestRelativeAddress;
     using mosaic::runtime::detail::copyGuestBytes;
 
     AArch64GuestServiceCallFrame emptyFrame{};
@@ -44,5 +45,13 @@ int main() {
     unbackedFrame.memory = unbacked;
     assert(mosaic::runtime::detail::readableGuestBytes(unbackedFrame, 0x3001, 4) == nullptr);
     assert(mosaic::runtime::detail::writableGuestBytes(unbackedFrame, 0x3001, 4) == nullptr);
+
+    uint64_t relative = 0;
+    assert(checkedGuestRelativeAddress(0x1000, 16, -8, relative));
+    assert(relative == 0x1008);
+    assert(!checkedGuestRelativeAddress(UINT64_MAX - 3, 8, 0, relative));
+    assert(!checkedGuestRelativeAddress(4, 0, -8, relative));
+    assert(!checkedGuestRelativeAddress(UINT64_MAX - 4, 0, 8, relative));
+    assert(!checkedGuestRelativeAddress(0, 0, INT64_MIN, relative));
     return 0;
 }

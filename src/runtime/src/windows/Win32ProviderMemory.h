@@ -102,6 +102,22 @@ inline bool nextReadableGuestChunk(const exec::AArch64GuestServiceCallFrame& fra
     return false;
 }
 
+inline bool checkedGuestRelativeAddress(uint64_t base, size_t fieldOffset, int64_t delta,
+                                        uint64_t& result) noexcept {
+    if (fieldOffset > UINT64_MAX - base) return false;
+    const uint64_t anchor = base + static_cast<uint64_t>(fieldOffset);
+    if (delta >= 0) {
+        const uint64_t amount = static_cast<uint64_t>(delta);
+        if (amount > UINT64_MAX - anchor) return false;
+        result = anchor + amount;
+        return true;
+    }
+    const uint64_t amount = static_cast<uint64_t>(-(delta + 1)) + 1U;
+    if (amount > anchor) return false;
+    result = anchor - amount;
+    return true;
+}
+
 inline bool validateReadableGuestRange(const exec::AArch64GuestServiceCallFrame& frame,
                                        uint64_t address, size_t length) noexcept {
     uint64_t cursor = address;
