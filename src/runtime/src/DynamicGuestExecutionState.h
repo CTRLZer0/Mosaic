@@ -6,6 +6,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -19,6 +20,9 @@
 namespace mosaic::runtime::detail {
 
 struct DynamicGuestExecutionState {
+    // Mirrors a recursive dynamic-loader lock: one thread publishes/initializes a
+    // closure at a time, while constructors on that same thread may reenter dlopen.
+    std::recursive_mutex mutex;
     const PreparedApplication* bootstrap = nullptr;
     exec::JITCapabilities executionCapabilities{};
     exec::AArch64HostCallBridge* bridge = nullptr;

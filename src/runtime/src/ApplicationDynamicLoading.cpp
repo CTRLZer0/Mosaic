@@ -113,6 +113,11 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
         return dynamicError("dynamic guest loader is not attached to an active DBT execution");
     }
 
+    // Keep planning, publication and initializers under one recursive loader lock.
+    // This prevents other guest threads from observing a half-initialized closure;
+    // constructors on this thread can still reenter dlopen safely.
+    std::lock_guard lock(state.mutex);
+
     const std::string* requesterPath = nullptr;
     const loader::ImageInfo* requesterInfo = nullptr;
     const auto& bootstrap = *state.bootstrap;
@@ -325,6 +330,7 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
 core::Status ApplicationRuntime::resolveDynamicGuestSymbol(
     detail::DynamicGuestExecutionState& state, uint64_t handle,
     std::string_view symbol, uint64_t& address) const {
+    std::lock_guard lock(state.mutex);
     address = 0;
     const auto path = state.pathsByHandle.find(handle);
     if (path == state.pathsByHandle.end()) {
@@ -356,6 +362,7 @@ core::Status ApplicationRuntime::resolveDynamicGuestSymbol(
 
 core::Status ApplicationRuntime::closeDynamicGuestImage(
     detail::DynamicGuestExecutionState& state, uint64_t handle) const {
+    std::lock_guard lock(state.mutex);
     const auto references = state.handleReferences.find(handle);
     if (references == state.handleReferences.end()) {
         return core::Status::error(core::StatusCode::InvalidArgument,

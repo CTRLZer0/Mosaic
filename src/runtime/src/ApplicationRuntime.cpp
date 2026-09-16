@@ -1347,6 +1347,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             return result;
         };
         const auto visitLoadedImage = [&](uint64_t address, auto&& visitor) -> bool {
+            std::lock_guard lock(dynamicGuestState.mutex);
             if (prepared.image.offsetForRuntimeAddress(address).has_value()) {
                 return visitor(prepared.image, prepared.plan.application.executablePath);
             }
@@ -1410,8 +1411,9 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 return true;
             });
         };
-        dynamicLoader.atExit = [&translatedTerminators, visitLoadedImage](
+        dynamicLoader.atExit = [&translatedTerminators, &dynamicGuestState, visitLoadedImage](
             uint64_t function, uint64_t argument, uint64_t dso) {
+            std::lock_guard lock(dynamicGuestState.mutex);
             if (function == 0) {
                 return core::Status::error(core::StatusCode::InvalidArgument,
                                            "__cxa_atexit function is null");
@@ -1433,7 +1435,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             translatedTerminators.push_back({function, argument, dso});
             return core::Status::ok();
         };
-        dynamicLoader.invokeGuest = [&translatedMemory, &translatedBridge](
+        dynamicLoader.invokeGuest = [&translatedMemory, &translatedBridge, &dynamicGuestState](
             uint64_t function, uint64_t argument, size_t requestedStackSize,
             uint64_t& result) {
             if (function == 0 || translatedBridge == nullptr) {
@@ -1458,11 +1460,20 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             if (!status) return status;
             status = stack.alignCursor(16U);
             if (!status) return status;
-            auto memory = translatedMemory;
-            memory.push_back({
-                reinterpret_cast<uint64_t>(stack.usableBegin()), stack.usableBegin(),
-                static_cast<size_t>(stack.usableEnd() - stack.usableBegin()),
-                exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write});
+            std::vector<exec::AArch64GuestMemoryRegion> memory;
+            try {
+                {
+                    std::lock_guard lock(dynamicGuestState.mutex);
+                    memory = translatedMemory;
+                }
+                memory.push_back({
+                    reinterpret_cast<uint64_t>(stack.usableBegin()), stack.usableBegin(),
+                    static_cast<size_t>(stack.usableEnd() - stack.usableBegin()),
+                    exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write});
+            } catch (const std::bad_alloc&) {
+                return core::Status::error(core::StatusCode::ResourceExhausted,
+                                           "pthread guest memory snapshot exhausted host memory");
+            }
             std::array<uint64_t, 8> args{};
             args[0] = argument;
             return invokeTranslatedGuest(
@@ -1495,35 +1506,80 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     }
 #endif
     auto* translatedMemoryPointer = translatedExecutor != nullptr ? &translatedMemory : nullptr;
+    const auto snapshotTranslatedMemory = [&](
+        std::vector<exec::AArch64GuestMemoryRegion>& snapshot) -> core::Status {
+        try {
+#if defined(_WIN32)
+            if (translatedExecutor != nullptr && win32SystemProviderState != nullptr) {
+                std::lock_guard lock(dynamicGuestState.mutex);
+                snapshot = translatedMemory;
+                return core::Status::ok();
+            }
+#endif
+            snapshot = translatedMemory;
+            return core::Status::ok();
+        } catch (const std::bad_alloc&) {
+            snapshot.clear();
+            return core::Status::error(
+                core::StatusCode::ResourceExhausted,
+                "translated guest memory snapshot exhausted host memory");
+        }
+    };
 
     emitInitializationTrace("initializers-enter", "@closure");
     for (const auto& guest : prepared.guestImages) {
+        std::vector<exec::AArch64GuestMemoryRegion> initializerMemory;
+        auto* initializerMemoryPointer = translatedMemoryPointer;
+        if (translatedExecutor != nullptr) {
+            status = snapshotTranslatedMemory(initializerMemory);
+            if (!status) return status;
+            initializerMemoryPointer = &initializerMemory;
+        }
         size_t guestInitializerCount = 0;
         status = runInitializers(
             guest.image, guest.plan.path, initializerContext, translatedExecutor.get(),
-            translatedMemoryPointer, translatedStackPointer, translatedBridge.get(),
+            initializerMemoryPointer, translatedStackPointer, translatedBridge.get(),
             guestInitializerCount);
         if (!status) return status;
         initializerCount += guestInitializerCount;
         size_t guestTerminatorCount = 0;
+#if defined(_WIN32)
+        std::unique_lock<std::recursive_mutex> guestTerminatorLock;
+        if (translatedExecutor != nullptr && win32SystemProviderState != nullptr)
+            guestTerminatorLock = std::unique_lock(dynamicGuestState.mutex);
+#endif
         status = registerTerminators(
             guest.image, translatedExecutor != nullptr ? &translatedTerminators : nullptr,
             guestTerminatorCount);
         if (!status) return status;
         terminatorCount += guestTerminatorCount;
     }
+    std::vector<exec::AArch64GuestMemoryRegion> mainInitializerMemory;
+    auto* mainInitializerMemoryPointer = translatedMemoryPointer;
+    if (translatedExecutor != nullptr) {
+        status = snapshotTranslatedMemory(mainInitializerMemory);
+        if (!status) return status;
+        mainInitializerMemoryPointer = &mainInitializerMemory;
+    }
     size_t mainInitializerCount = 0;
     status = runInitializers(
         prepared.image, "@main", initializerContext, translatedExecutor.get(),
-        translatedMemoryPointer, translatedStackPointer, translatedBridge.get(),
+        mainInitializerMemoryPointer, translatedStackPointer, translatedBridge.get(),
         mainInitializerCount);
     if (!status) return status;
     initializerCount += mainInitializerCount;
     emitInitializationTrace("initializers-complete", "@closure", {}, {}, initializerCount);
     size_t mainTerminatorCount = 0;
-    status = registerTerminators(
-        prepared.image, translatedExecutor != nullptr ? &translatedTerminators : nullptr,
-        mainTerminatorCount);
+    {
+#if defined(_WIN32)
+        std::unique_lock<std::recursive_mutex> mainTerminatorLock;
+        if (translatedExecutor != nullptr && win32SystemProviderState != nullptr)
+            mainTerminatorLock = std::unique_lock(dynamicGuestState.mutex);
+#endif
+        status = registerTerminators(
+            prepared.image, translatedExecutor != nullptr ? &translatedTerminators : nullptr,
+            mainTerminatorCount);
+    }
     if (!status) return status;
     terminatorCount += mainTerminatorCount;
 
@@ -1536,10 +1592,13 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             mainArguments[1] = reinterpret_cast<uint64_t>(argumentPointers.data());
             mainArguments[2] = reinterpret_cast<uint64_t>(mainEnvironmentPointers.data());
             mainArguments[3] = reinterpret_cast<uint64_t>(appleValues);
+            std::vector<exec::AArch64GuestMemoryRegion> mainMemory;
+            status = snapshotTranslatedMemory(mainMemory);
+            if (!status) return status;
             uint64_t returnValue = 0;
             status = invokeTranslatedGuest(
                 *translatedExecutor, *prepared.image.entryPointAddress(), mainArguments, 4,
-                translatedStackPointer, translatedMemory, returnValue,
+                translatedStackPointer, mainMemory, returnValue,
                 translatedBridge.get());
             if (!status) return status;
             exitCode = static_cast<int>(static_cast<int32_t>(
@@ -1555,14 +1614,33 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         emitInitializationTrace("main-return", "@main");
 
         if (translatedExecutor != nullptr) {
-            for (auto it = translatedTerminators.rbegin();
-                 it != translatedTerminators.rend(); ++it) {
+            std::vector<TranslatedTerminator> terminatorsToRun;
+            std::vector<exec::AArch64GuestMemoryRegion> terminationMemory;
+            try {
+#if defined(_WIN32)
+                if (win32SystemProviderState != nullptr) {
+                    std::lock_guard lock(dynamicGuestState.mutex);
+                    terminatorsToRun = translatedTerminators;
+                    terminationMemory = translatedMemory;
+                } else
+#endif
+                {
+                    terminatorsToRun = translatedTerminators;
+                    terminationMemory = translatedMemory;
+                }
+            } catch (const std::bad_alloc&) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "guest termination snapshot exhausted host memory");
+            }
+            for (auto it = terminatorsToRun.rbegin();
+                 it != terminatorsToRun.rend(); ++it) {
                 std::array<uint64_t, 8> terminatorArguments{};
                 terminatorArguments[0] = it->argument;
                 uint64_t ignored = 0;
                 status = invokeTranslatedGuest(
                     *translatedExecutor, it->function, terminatorArguments, 1,
-                    translatedStackPointer, translatedMemory, ignored,
+                    translatedStackPointer, terminationMemory, ignored,
                     translatedBridge.get());
                 if (!status) return status;
             }
