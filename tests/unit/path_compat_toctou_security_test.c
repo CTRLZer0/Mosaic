@@ -57,6 +57,11 @@ static int exists_raw(const char* path) {
     setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
     return access(path, F_OK) == 0;
 }
+static int lexists_raw(const char* path) {
+    setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
+    struct stat status;
+    return lstat(path, &status) == 0;
+}
 
 int main(int argc, char** argv) {
     if (argc != 2) return 64;
@@ -73,7 +78,9 @@ int main(int argc, char** argv) {
         strcmp(argv[1], "unlink") == 0 || strcmp(argv[1], "unlinkat-absolute") == 0 ||
         strcmp(argv[1], "mkdir") == 0 || strcmp(argv[1], "mkdirat-absolute") == 0 ||
         strcmp(argv[1], "rmdir") == 0 || strcmp(argv[1], "rename") == 0 ||
-        strcmp(argv[1], "renameat-absolute") == 0;
+        strcmp(argv[1], "renameat-absolute") == 0 || strcmp(argv[1], "link") == 0 ||
+        strcmp(argv[1], "symlink") == 0 || strcmp(argv[1], "linkat-absolute") == 0 ||
+        strcmp(argv[1], "symlinkat-absolute") == 0;
     if (strstr(argv[1], "create") != NULL || mutationParentSwap) {
         g_parent_swap = 1;
         snprintf(g_backup, sizeof(g_backup), "%s/safe.old", root);
@@ -81,6 +88,9 @@ int main(int argc, char** argv) {
         if (strcmp(argv[1], "mkdir") == 0 || strcmp(argv[1], "mkdirat-absolute") == 0 ||
             strstr(argv[1], "create") != NULL) {
             snprintf(g_target, sizeof(g_target), "%s/new.txt", g_safe_dir);
+        } else if (strcmp(argv[1], "symlink") == 0 ||
+                   strcmp(argv[1], "symlinkat-absolute") == 0) {
+            snprintf(g_target, sizeof(g_target), "%s/new-link", g_safe_dir);
         } else if (strcmp(argv[1], "rmdir") == 0) {
             snprintf(g_target, sizeof(g_target), "%s/subdir", g_safe_dir);
             char external[4096];
@@ -281,10 +291,33 @@ int main(int argc, char** argv) {
         char outsideDest[4096], anchoredDest[4096];
         snprintf(outsideDest, sizeof(outsideDest), "%s/new-link", victimDir);
         snprintf(anchoredDest, sizeof(anchoredDest), "%s/new-link", g_backup);
-        int outsideExists = exists_raw(outsideDest), anchoredExists = exists_raw(anchoredDest);
+        int outsideExists = lexists_raw(outsideDest), anchoredExists = lexists_raw(anchoredDest);
         printf("symlink rc=%d errno=%d hooked=%d outside=%d anchored=%d\n",
                rc, e, g_hooked, outsideExists, anchoredExists);
         return (g_hooked && !outsideExists && (rc < 0 || anchoredExists)) ? 0 : 27;
+    }
+    if (strcmp(argv[1], "linkat-absolute") == 0) {
+        char destination[4096]; snprintf(destination, sizeof(destination), "%s/hardlink-at", g_safe_dir);
+        g_arm = 1;
+        int rc = linkat(AT_FDCWD, g_target, AT_FDCWD, destination, 0); int e = errno;
+        char outsideDest[4096], anchoredDest[4096];
+        snprintf(outsideDest, sizeof(outsideDest), "%s/hardlink-at", victimDir);
+        snprintf(anchoredDest, sizeof(anchoredDest), "%s/hardlink-at", g_backup);
+        int outsideExists = exists_raw(outsideDest), anchoredExists = exists_raw(anchoredDest);
+        printf("linkat-absolute rc=%d errno=%d hooked=%d outside=%d anchored=%d\n",
+               rc, e, g_hooked, outsideExists, anchoredExists);
+        return (g_hooked && !outsideExists && (rc < 0 || anchoredExists)) ? 0 : 28;
+    }
+    if (strcmp(argv[1], "symlinkat-absolute") == 0) {
+        g_arm = 1;
+        int rc = symlinkat("guest-target", AT_FDCWD, g_target); int e = errno;
+        char outsideDest[4096], anchoredDest[4096];
+        snprintf(outsideDest, sizeof(outsideDest), "%s/new-link", victimDir);
+        snprintf(anchoredDest, sizeof(anchoredDest), "%s/new-link", g_backup);
+        int outsideExists = lexists_raw(outsideDest), anchoredExists = lexists_raw(anchoredDest);
+        printf("symlinkat-absolute rc=%d errno=%d hooked=%d outside=%d anchored=%d\n",
+               rc, e, g_hooked, outsideExists, anchoredExists);
+        return (g_hooked && !outsideExists && (rc < 0 || anchoredExists)) ? 0 : 29;
     }
     if (strcmp(argv[1], "create") == 0) {
         g_arm = 1;

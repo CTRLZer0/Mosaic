@@ -741,9 +741,20 @@ static int mosaicSecureRename(const char* fromPolicy, const char* toPolicy,
 
 static int mosaicSecureHardLink(const char* fromPolicy, const char* toPolicy, int flags) {
     MosaicLinkAtFn nativeLinkAt = mosaic_native_linkat();
-    if (nativeLinkAt == NULL) { errno = ENOSYS; return -1; }
+    MosaicSandboxNativeRealpathFn nativeRealpath = mosaicSandboxFastPathNativeRealpath();
+    if (nativeLinkAt == NULL || nativeRealpath == NULL) { errno = ENOSYS; return -1; }
+    char resolvedSource[PATH_MAX];
+    const char* sourcePolicy = fromPolicy;
+    int effectiveFlags = flags;
+#ifdef AT_SYMLINK_FOLLOW
+    if ((flags & AT_SYMLINK_FOLLOW) != 0) {
+        if (nativeRealpath(fromPolicy, resolvedSource) == NULL) return -1;
+        sourcePolicy = resolvedSource;
+        effectiveFlags &= ~AT_SYMLINK_FOLLOW;
+    }
+#endif
     MosaicAnchoredPath fromAnchor, toAnchor;
-    if (!mosaicAnchorPath(fromPolicy, 0, &fromAnchor)) return -1;
+    if (!mosaicAnchorPath(sourcePolicy, 0, &fromAnchor)) return -1;
     if (!mosaicAnchorPath(toPolicy, 1, &toAnchor)) {
         mosaicAnchoredPathClose(&fromAnchor);
         return -1;
@@ -761,7 +772,7 @@ static int mosaicSecureHardLink(const char* fromPolicy, const char* toPolicy, in
         return -1;
     }
     const int result = nativeLinkAt(fromAnchor.parentFD, fromAnchor.leaf,
-                                    toAnchor.parentFD, toAnchor.leaf, flags);
+                                    toAnchor.parentFD, toAnchor.leaf, effectiveFlags);
     const int savedErrno = errno;
     mosaicAnchoredPathClose(&fromAnchor);
     mosaicAnchoredPathClose(&toAnchor);
@@ -1293,11 +1304,13 @@ int symlinkat(const char* target, int directoryFD, const char* linkPath) {
     const char* actualTarget = target != NULL && target[0] == '/'
         ? mosaicTranslatePath(target, targetStorage, sizeof(targetStorage)) : target;
     const char* actualLink = mosaicAtArgument(linkPath, linkStorage, sizeof(linkStorage));
-    if (actualTarget == NULL || actualLink == NULL ||
-        !mosaicAuthorizeAt(directoryFD, linkPath, "symlink")) return -1;
-    if (actualTarget[0] == '/' &&
-        !mosaicSandboxAuthorizeFilesystem("symlink", actualTarget)) return -1;
-    return native(actualTarget, directoryFD, actualLink);
+    if (actualTarget == NULL || actualLink == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(actualTarget, directoryFD, actualLink);
+    char linkPolicyStorage[PATH_MAX];
+    const char* linkPolicy = mosaicOpenAtPolicyPath(directoryFD, linkPath,
+        linkPolicyStorage, sizeof(linkPolicyStorage));
+    if (linkPolicy == NULL) { errno = EPERM; return -1; }
+    return mosaicSecureSymlinkCreate(actualTarget, linkPolicy);
 }
 
 __attribute__((used, visibility("default")))
@@ -1307,9 +1320,15 @@ int linkat(int fromFD, const char* from, int toFD, const char* to, int flags) {
     char fromStorage[PATH_MAX], toStorage[PATH_MAX];
     const char* actualFrom = mosaicAtArgument(from, fromStorage, sizeof(fromStorage));
     const char* actualTo = mosaicAtArgument(to, toStorage, sizeof(toStorage));
-    if (actualFrom == NULL || actualTo == NULL ||
-        !mosaicAuthorizeAt(fromFD, from, "link") || !mosaicAuthorizeAt(toFD, to, "link")) return -1;
-    return native(fromFD, actualFrom, toFD, actualTo, flags);
+    if (actualFrom == NULL || actualTo == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(fromFD, actualFrom, toFD, actualTo, flags);
+    char fromPolicyStorage[PATH_MAX], toPolicyStorage[PATH_MAX];
+    const char* fromPolicy = mosaicOpenAtPolicyPath(fromFD, from,
+        fromPolicyStorage, sizeof(fromPolicyStorage));
+    const char* toPolicy = mosaicOpenAtPolicyPath(toFD, to,
+        toPolicyStorage, sizeof(toPolicyStorage));
+    if (fromPolicy == NULL || toPolicy == NULL) { errno = EPERM; return -1; }
+    return mosaicSecureHardLink(fromPolicy, toPolicy, flags);
 }
 
 __attribute__((used, visibility("default")))
