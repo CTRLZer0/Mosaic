@@ -7,7 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include <mosaic/core/Status.h>
 
@@ -33,8 +35,8 @@ public:
 
     core::Status cloneCStringVector(
         const exec::AArch64GuestServiceCallFrame& frame, uint64_t sourceArray,
-        std::string_view fallbackFirst, bool adoptEnvironment,
-        uint64_t& clonedArray, size_t& count);
+        std::string_view fallbackFirst, uint64_t& clonedArray, size_t& count,
+        std::vector<std::string>* clonedEntries = nullptr);
 
     uint64_t heapAddress() const noexcept;
     size_t heapSize() const noexcept;

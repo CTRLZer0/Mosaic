@@ -40,11 +40,23 @@ int main() {
     require(!runtime::isWin32LibSystemInstallName("/usr/lib/libobjc.A.dylib"),
             "non-libSystem provider is rejected");
 
+    constexpr char kEnvironmentProbe[] = "MOSAIC_TEST_GUEST_ENV_ISOLATION";
+    char* originalEnvironment = nullptr;
+    size_t originalEnvironmentLength = 0;
+    const bool hadOriginalEnvironment =
+        _dupenv_s(&originalEnvironment, &originalEnvironmentLength, kEnvironmentProbe) == 0 &&
+        originalEnvironment != nullptr;
+    const std::string savedEnvironment = hadOriginalEnvironment ? originalEnvironment : "";
+    std::free(originalEnvironment);
+    require(_putenv_s(kEnvironmentProbe, "host-value") == 0,
+            "host environment probe is installed");
+
     auto state = runtime::makeWin32LibSystemProviderState();
     require(state != nullptr, "libSystem provider state is created");
     exec::AArch64HostCallBridge bridge;
     uint64_t guestAddress = 0;
     bool handled = false;
+    mosaic::core::Status status = mosaic::core::Status::ok();
 
     uint64_t lifetimeTrampoline = 0;
     {
@@ -78,6 +90,13 @@ int main() {
         return mosaic::core::Status::ok();
     };
     std::atomic<bool> pthreadInvoked{false};
+    uint64_t execEntryPoint = 0;
+    loader.execute = [&](exec::AArch64GuestServiceCallFrame&, uint64_t,
+                         std::string_view path, uint64_t& entryPoint) {
+        require(path == "/guest/bin/env-probe", "execve forwards the guest executable path");
+        entryPoint = execEntryPoint;
+        return mosaic::core::Status::ok();
+    };
     const auto contractThread = std::this_thread::get_id();
     loader.invokeGuest = [&](uint64_t function, uint64_t argument, size_t stackSize, uint64_t& result) {
         require(function == 0x44440000ULL, "pthread forwards the guest start routine");
@@ -89,8 +108,84 @@ int main() {
     };
     runtime::configureWin32LibSystemDynamicLoader(state, std::move(loader));
 
+    uint64_t getenvTrampoline = 0;
+    handled = false;
+    status = runtime::bindWin32LibSystemProviderSymbol(
+        "_getenv", bridge, state, getenvTrampoline, handled);
+    require(status && handled && getenvTrampoline != 0,
+            "getenv binds through the isolated guest environment");
+
+    std::array<char, sizeof(kEnvironmentProbe)> getenvName{};
+    std::memcpy(getenvName.data(), kEnvironmentProbe, sizeof(kEnvironmentProbe));
+    std::vector<exec::AArch64GuestMemoryRegion> getenvMemory{
+        bridge.memoryRegion(),
+        {reinterpret_cast<uint64_t>(getenvName.data()),
+         reinterpret_cast<uint8_t*>(getenvName.data()), getenvName.size(),
+         exec::GuestMemoryAccess::Read}};
+    exec::AArch64GuestCall getenvCall;
+    getenvCall.entryPoint = getenvTrampoline;
+    getenvCall.arguments[0] = reinterpret_cast<uint64_t>(getenvName.data());
+    getenvCall.argumentCount = 1;
+    getenvCall.serviceDispatcher = &bridge;
+    exec::AArch64GuestCallResult getenvResult;
+    auto getenvStatus = lifetimeExecutor->invoke(getenvCall, getenvMemory, getenvResult);
+    require(getenvStatus && getenvResult.x0 != 0 &&
+                std::string_view(reinterpret_cast<const char*>(getenvResult.x0)) == "host-value",
+            "guest getenv inherits the host snapshot at provider creation");
+
+    struct alignas(8) ExecEnvironmentFixture {
+        std::array<uint64_t, 2> argv{};
+        std::array<uint64_t, 2> envp{};
+        std::array<char, 21> path{};
+        std::array<char, 51> environment{};
+    } execFixture;
+    constexpr char kExecPath[] = "/guest/bin/env-probe";
+    constexpr char kGuestEnvironment[] = "MOSAIC_TEST_GUEST_ENV_ISOLATION=guest-value";
+    std::memcpy(execFixture.path.data(), kExecPath, sizeof(kExecPath));
+    std::memcpy(execFixture.environment.data(), kGuestEnvironment, sizeof(kGuestEnvironment));
+    execFixture.argv[0] = reinterpret_cast<uint64_t>(execFixture.path.data());
+    execFixture.envp[0] = reinterpret_cast<uint64_t>(execFixture.environment.data());
+    alignas(16) std::array<uint32_t, 1> execCode{0xD65F03C0U}; // ret
+    execEntryPoint = reinterpret_cast<uint64_t>(execCode.data());
+
+    uint64_t execveTrampoline = 0;
+    handled = false;
+    status = runtime::bindWin32LibSystemProviderSymbol(
+        "_execve", bridge, state, execveTrampoline, handled);
+    require(status && handled && execveTrampoline != 0,
+            "execve binds through the libSystem lifecycle adapter");
+    std::vector<exec::AArch64GuestMemoryRegion> execMemory{
+        bridge.memoryRegion(),
+        {reinterpret_cast<uint64_t>(&execFixture), reinterpret_cast<uint8_t*>(&execFixture),
+         sizeof(execFixture), exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write},
+        {execEntryPoint, reinterpret_cast<uint8_t*>(execCode.data()), sizeof(execCode),
+         exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Execute}};
+    exec::AArch64GuestCall execCall;
+    execCall.entryPoint = execveTrampoline;
+    execCall.arguments[0] = reinterpret_cast<uint64_t>(execFixture.path.data());
+    execCall.arguments[1] = reinterpret_cast<uint64_t>(execFixture.argv.data());
+    execCall.arguments[2] = reinterpret_cast<uint64_t>(execFixture.envp.data());
+    execCall.argumentCount = 3;
+    execCall.serviceDispatcher = &bridge;
+    exec::AArch64GuestCallResult execResult;
+    auto execStatus = lifetimeExecutor->invoke(execCall, execMemory, execResult);
+    require(static_cast<bool>(execStatus),
+            "execve handoff completes with a mapped guest entry point");
+
+    getenvMemory[0] = bridge.memoryRegion();
+    getenvResult = {};
+    getenvStatus = lifetimeExecutor->invoke(getenvCall, getenvMemory, getenvResult);
+    require(getenvStatus && getenvResult.x0 != 0 &&
+                std::string_view(reinterpret_cast<const char*>(getenvResult.x0)) == "guest-value",
+            "guest getenv observes the environment committed by execve");
+    char* hostEnvironment = nullptr;
+    size_t hostEnvironmentLength = 0;
+    require(_dupenv_s(&hostEnvironment, &hostEnvironmentLength, kEnvironmentProbe) == 0 &&
+                hostEnvironment != nullptr && std::string_view(hostEnvironment) == "host-value",
+            "guest execve cannot mutate the Mosaic host environment");
+    std::free(hostEnvironment);
+
     uint64_t pthreadCreate = 0;
-    mosaic::core::Status status = mosaic::core::Status::ok();
     handled = false;
     status = runtime::bindWin32LibSystemProviderSymbol(
         "_pthread_create", bridge, state, pthreadCreate, handled);
@@ -347,6 +442,9 @@ int main() {
     require(status && !handled && guestAddress == 0,
             "unknown libSystem symbols remain fail-closed");
 
+    require(_putenv_s(kEnvironmentProbe,
+                      hadOriginalEnvironment ? savedEnvironment.c_str() : "") == 0,
+            "host environment probe is restored");
     std::cout << "Win32 libSystem provider contracts passed\n";
     return 0;
 }

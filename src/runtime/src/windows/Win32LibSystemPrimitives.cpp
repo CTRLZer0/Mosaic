@@ -15,9 +15,11 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
+#include <mosaic/process/CommandLimits.h>
 
 #include "Win32DarwinMath.h"
 #include "Win32GuestHeap.h"
@@ -531,54 +533,110 @@ core::Status Win32LibSystemPrimitives::bind(
 
 core::Status Win32LibSystemPrimitives::cloneCStringVector(
     const exec::AArch64GuestServiceCallFrame& frame, uint64_t sourceArray,
-    std::string_view fallbackFirst, bool adoptEnvironment,
-    uint64_t& clonedArray, size_t& count) {
+    std::string_view fallbackFirst, uint64_t& clonedArray, size_t& count,
+    std::vector<std::string>* clonedEntries) {
     clonedArray = 0;
     count = 0;
+    if (clonedEntries != nullptr) clonedEntries->clear();
     if (!impl_) return core::Status::error(core::StatusCode::InvalidArgument,
                                            "libSystem primitives are not initialized");
+
     std::vector<std::string> entries;
-    if (sourceArray != 0) {
-        for (size_t index = 0; index < 4096; ++index) {
-            const auto* bytes = readableGuestBytes(frame, sourceArray + index * sizeof(uint64_t), sizeof(uint64_t));
-            if (bytes == nullptr) return invalidMemory("exec string vector");
-            uint64_t pointer = 0;
-            std::memcpy(&pointer, bytes, sizeof(pointer));
-            if (pointer == 0) break;
-            std::string value;
-            auto status = readGuestCString(frame, pointer, value, "exec string vector entry");
-            if (!status) return status;
-            entries.push_back(std::move(value));
+    size_t textBytes = 0;
+    bool terminated = sourceArray == 0;
+    try {
+        if (sourceArray != 0) {
+            entries.reserve(MOSAIC_COMMAND_MAX_VECTOR_ENTRIES);
+            for (size_t index = 0; index < MOSAIC_COMMAND_MAX_VECTOR_ENTRIES; ++index) {
+                uint64_t slotAddress = 0;
+                if (!checkedGuestRelativeAddress(sourceArray, index * sizeof(uint64_t), 0,
+                                                 slotAddress)) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "exec string vector address overflows");
+                }
+                const auto* bytes = readableGuestBytes(frame, slotAddress, sizeof(uint64_t));
+                if (bytes == nullptr) return invalidMemory("exec string vector");
+                uint64_t pointer = 0;
+                std::memcpy(&pointer, bytes, sizeof(pointer));
+                if (pointer == 0) { terminated = true; break; }
+                std::string value;
+                auto status = readGuestCString(frame, pointer, value, "exec string vector entry",
+                                               MOSAIC_COMMAND_MAX_ENTRY_BYTES);
+                if (!status) return status;
+                if (value.size() + 1U > MOSAIC_COMMAND_MAX_TEXT_BYTES - textBytes) {
+                    return core::Status::error(core::StatusCode::ResourceExhausted,
+                                               "exec string vector exceeds the text budget");
+                }
+                textBytes += value.size() + 1U;
+                entries.push_back(std::move(value));
+            }
+            if (!terminated) {
+                return core::Status::error(core::StatusCode::ResourceExhausted,
+                                           "exec string vector exceeds the entry limit");
+            }
         }
-    }
-    if (entries.empty() && !fallbackFirst.empty()) entries.emplace_back(fallbackFirst);
-    if (adoptEnvironment) {
+        if (entries.empty() && !fallbackFirst.empty()) {
+            if (fallbackFirst.size() + 1U > MOSAIC_COMMAND_MAX_TEXT_BYTES) {
+                return core::Status::error(core::StatusCode::ResourceExhausted,
+                                           "exec fallback string exceeds the text budget");
+            }
+            entries.emplace_back(fallbackFirst);
+        }
+
+        std::vector<uint64_t> pointers;
+        std::vector<uint64_t> allocatedStrings;
+        pointers.reserve(entries.size() + 1U);
+        allocatedStrings.reserve(entries.size());
+        const auto rollbackStrings = [&]() noexcept {
+            for (const uint64_t address : allocatedStrings) (void)impl_->heap.release(address);
+        };
         for (const auto& entry : entries) {
-            const auto split = entry.find('=');
-            if (split == std::string::npos || split == 0) continue;
-            const std::string name = entry.substr(0, split);
-            const std::string value = entry.substr(split + 1);
-            (void)_putenv_s(name.c_str(), value.c_str());
+            const uint64_t address = impl_->heap.allocate(entry.size() + 1U, 1U);
+            if (address == 0) {
+                rollbackStrings();
+                return core::Status::error(core::StatusCode::ResourceExhausted,
+                                           "exec string allocation failed");
+            }
+            allocatedStrings.push_back(address);
+            auto* destination = impl_->heap.hostBase() +
+                static_cast<size_t>(address - impl_->heap.guestBase());
+            std::memcpy(destination, entry.c_str(), entry.size() + 1U);
+            pointers.push_back(address);
         }
+        pointers.push_back(0);
+        const uint64_t arrayAddress =
+            impl_->heap.allocate(pointers.size() * sizeof(uint64_t), alignof(uint64_t));
+        if (arrayAddress == 0) {
+            rollbackStrings();
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "exec pointer-vector allocation failed");
+        }
+        auto* array = impl_->heap.hostBase() +
+            static_cast<size_t>(arrayAddress - impl_->heap.guestBase());
+        std::memcpy(array, pointers.data(), pointers.size() * sizeof(uint64_t));
+        try {
+            if (clonedEntries != nullptr) *clonedEntries = entries;
+        } catch (...) {
+            (void)impl_->heap.release(arrayAddress);
+            rollbackStrings();
+            throw;
+        }
+        clonedArray = arrayAddress;
+        count = entries.size();
+        return core::Status::ok();
+    } catch (const std::bad_alloc&) {
+        clonedArray = 0;
+        count = 0;
+        if (clonedEntries != nullptr) clonedEntries->clear();
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "exec string vector exhausted host memory");
+    } catch (const std::length_error&) {
+        clonedArray = 0;
+        count = 0;
+        if (clonedEntries != nullptr) clonedEntries->clear();
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "exec string vector exceeds host container limits");
     }
-    std::vector<uint64_t> pointers;
-    pointers.reserve(entries.size() + 1U);
-    for (const auto& entry : entries) {
-        const uint64_t address = impl_->heap.allocate(entry.size() + 1U, 1U);
-        if (address == 0) return core::Status::error(core::StatusCode::ResourceExhausted,
-                                                     "exec string allocation failed");
-        auto* destination = impl_->heap.hostBase() + static_cast<size_t>(address - impl_->heap.guestBase());
-        std::memcpy(destination, entry.c_str(), entry.size() + 1U);
-        pointers.push_back(address);
-    }
-    pointers.push_back(0);
-    clonedArray = impl_->heap.allocate(pointers.size() * sizeof(uint64_t), alignof(uint64_t));
-    if (clonedArray == 0) return core::Status::error(core::StatusCode::ResourceExhausted,
-                                                     "exec pointer-vector allocation failed");
-    auto* array = impl_->heap.hostBase() + static_cast<size_t>(clonedArray - impl_->heap.guestBase());
-    std::memcpy(array, pointers.data(), pointers.size() * sizeof(uint64_t));
-    count = entries.size();
-    return core::Status::ok();
 }
 
 uint64_t Win32LibSystemPrimitives::heapAddress() const noexcept {
