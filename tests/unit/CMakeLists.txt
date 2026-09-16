@@ -135,6 +135,12 @@ endif()
 
 add_test(NAME unit_smoke COMMAND mosaic_smoke_test)
 
+add_executable(mosaic_nib_archive_test nib_archive_test.cpp)
+target_link_libraries(mosaic_nib_archive_test PRIVATE mosaic::nib)
+target_compile_options(mosaic_nib_archive_test PRIVATE -UNDEBUG)
+add_test(NAME nib_archive_contracts COMMAND mosaic_nib_archive_test)
+set_tests_properties(nib_archive_contracts PROPERTIES LABELS "nib;uikit;unit;host")
+
 add_executable(mosaic_uikit_presenter_test uikit_presenter_test.cpp)
 target_link_libraries(mosaic_uikit_presenter_test PRIVATE mosaic::appkit)
 target_compile_options(mosaic_uikit_presenter_test PRIVATE -UNDEBUG)
