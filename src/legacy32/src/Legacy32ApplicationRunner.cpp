@@ -322,6 +322,18 @@ core::Status Legacy32ApplicationRunner::run(const Legacy32ApplicationRunConfig& 
     if (!status)
         return status;
     state.sp = bootstrap.stackPointer;
+    if (loaded.graph.mainNode >= loaded.graph.nodes.size())
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 dependency graph has no valid main node");
+    const auto& mainImage = loaded.graph.nodes[loaded.graph.mainNode].image;
+    if (mainImage.entryPointStackSize.has_value()) {
+        // LC_MAIN is called by dyld as a C entry point. Unlike LC_UNIXTHREAD,
+        // argc/argv/envp/apple therefore belong in AAPCS32 argument registers.
+        state.r[0] = bootstrap.argc;
+        state.r[1] = bootstrap.argvAddress;
+        state.r[2] = bootstrap.envpAddress;
+        state.r[3] = bootstrap.appleAddress;
+    }
 
     std::vector<uint32_t> moduleInitializers;
     status = collectModuleInitializers(preparationMemory, loaded, moduleInitializers);
@@ -391,6 +403,10 @@ core::Status Legacy32ApplicationRunner::run(const Legacy32ApplicationRunConfig& 
     status = platformRuntime.initializePlatformData();
     if (!status)
         return status;
+    // The process entry is not called by guest code, so the incoming LR has no
+    // valid return target. A dedicated runtime continuation turns a normal
+    // main() return into process termination and is preserved across initializers.
+    platformRuntime.installProcessEntryReturn(state);
     const std::array<uint32_t, 4> initializerArguments{
         bootstrap.argc, bootstrap.argvAddress, bootstrap.envpAddress, bootstrap.appleAddress};
     status = platformRuntime.beginModuleInitializers(state, moduleInitializers, initializerArguments);

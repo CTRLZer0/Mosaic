@@ -340,7 +340,13 @@ core::Status Legacy32PlatformRuntime::scheduleUIApplicationLaunch(Arm32State& st
     if (!method.has_value()) method = objcCatalog_.lookupGuest(uiDelegateClass_, legacyDidFinish, false);
     if (!method.has_value()) {
         uiLifecycleStage_ = kUILifecycleRunning;
-        return uiUsesStoryboard_ ? runUIKitMainLoopSlice(state) : core::Status::ok();
+        const char* noLoop = std::getenv("MOSAIC_LEGACY32_NO_UI_LOOP");
+        if (noLoop != nullptr && noLoop[0] != '\0' && noLoop[0] != '0') {
+            state.r[0] = 0U;
+            state.lr = uiApplicationReturnAddress_;
+            return core::Status::ok();
+        }
+        return runUIKitMainLoopSlice(state);
     }
     if (method->guestIMP == 0U || method->guestSelectorAddress == 0U)
         return core::Status::error(core::StatusCode::IntegrityFailure,

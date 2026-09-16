@@ -60,6 +60,31 @@ std::vector<uint8_t> makeExecutable() {
     return bytes;
 }
 
+std::vector<uint8_t> makeMainArgumentExecutable() {
+    constexpr uint32_t kSegmentCommandSize = 56U;
+    constexpr uint32_t kThreadCommandSize = 16U + 17U * sizeof(uint32_t);
+    constexpr uint32_t kMainCommandSize = 24U;
+    auto bytes = makeExecutable();
+
+    putLE32(bytes, 16U, 3U);
+    putLE32(bytes, 20U, kSegmentCommandSize + kThreadCommandSize + kMainCommandSize);
+    const size_t main = 28U + kSegmentCommandSize + kThreadCommandSize;
+    putLE32(bytes, main + 0U, 0x80000028U);
+    putLE32(bytes, main + 4U, kMainCommandSize);
+    putLE32(bytes, main + 8U, 0x200U);
+    putLE32(bytes, main + 12U, 0U);
+    putLE32(bytes, main + 16U, 0U);
+    putLE32(bytes, main + 20U, 0U);
+
+    // Return argc + argv[1][0].  With one guest argument "Zebra" the result
+    // must be 2 + 'Z' = 92, proving both LC_MAIN AAPCS registers and argv data.
+    putLE32(bytes, 0x200U, 0xE5912004U); // ldr  r2, [r1, #4]
+    putLE32(bytes, 0x204U, 0xE5D22000U); // ldrb r2, [r2]
+    putLE32(bytes, 0x208U, 0xE0800002U); // add  r0, r0, r2
+    putLE32(bytes, 0x20cU, 0xE12FFF1EU); // bx   lr
+    return bytes;
+}
+
 void writeFile(const std::filesystem::path& path,
                const std::vector<uint8_t>& bytes) {
     std::ofstream stream(path, std::ios::binary);
@@ -103,6 +128,22 @@ int main() {
     assert(result.platformImportCount == 0U);
     assert(result.objectiveCMethodCount == 1U);
     assert(result.ticksExecuted > 0U);
+
+    const auto mainBundle = root / "Legacy32Main.app";
+    std::filesystem::create_directories(mainBundle);
+    const auto mainExecutable = mainBundle / "Legacy32Main";
+    writeFile(mainExecutable, makeMainArgumentExecutable());
+    Legacy32ApplicationRunConfig mainConfig = config;
+    mainConfig.sourceBundlePath = mainBundle.string();
+    mainConfig.sourceExecutablePath = mainExecutable.string();
+    mainConfig.guestBundlePath = "/Applications/Legacy32Main.app";
+    mainConfig.guestExecutablePath = "/Applications/Legacy32Main.app/Legacy32Main";
+    mainConfig.arguments = {"Zebra"};
+    Legacy32ApplicationRunResult mainResult;
+    const auto mainStatus = Legacy32ApplicationRunner::run(mainConfig, mainResult);
+    assert(mainStatus);
+    assert(mainResult.exited);
+    assert(mainResult.exitCode == 92);
 
     const auto malformedCatalog = root / "bad-objc-abi.mosaicabi";
     writeText(malformedCatalog, "MOSAIC-OBJC-ABI\t1\nI\tUIView\tbroken\t\n");

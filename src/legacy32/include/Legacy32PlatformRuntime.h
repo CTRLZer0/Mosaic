@@ -50,6 +50,11 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     bool consumeGuestTransfer(AOT32GuestTransfer& transfer) override;
     bool consumeProcessExit(AOT32ProcessExit& processExit) override;
 
+    // A Mach-O process entry is entered by dyld/the kernel rather than called by
+    // a guest function. Give a returning main() a deterministic runtime target
+    // so its r0 value becomes the process exit code instead of branching to LR=0.
+    void installProcessEntryReturn(Arm32State& state) const noexcept;
+
     // Runs materialized Mach-O __mod_init_func entries before the saved process entry state.
     // Targets use architectural bit 0 for Thumb, matching dyld function pointers.
     core::Status beginModuleInitializers(Arm32State& state,

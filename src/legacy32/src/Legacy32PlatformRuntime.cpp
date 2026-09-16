@@ -55,6 +55,7 @@ constexpr uint32_t kUIKitStoryboardContinuation = 0xf0fff02cU;
 constexpr uint32_t kUIKitMainLoopContinuation = 0xf0fff030U;
 constexpr uint32_t kDeferredObjCCallbackContinuation = 0xf0fff034U;
 constexpr uint32_t kUIKitBlockContinuation = 0xf0fff038U;
+constexpr uint32_t kProcessEntryContinuation = 0xf0fff03cU;
 constexpr uint32_t kDispatchMainQueueHandle = 0xf0ffe100U;
 constexpr uint32_t kDispatchGlobalQueueHandle = 0xf0ffe104U;
 constexpr uint8_t kUILifecycleIdle = 0U;
@@ -72,6 +73,11 @@ core::Status unsupported(std::string_view message) {
 uint64_t monotonicMicros() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+bool noUIKitMainLoopRequested() {
+    const char* value = std::getenv("MOSAIC_LEGACY32_NO_UI_LOOP");
+    return value != nullptr && value[0] != '\0' && value[0] != '0';
 }
 
 std::string_view canonicalSymbol(std::string_view symbol) {
@@ -522,7 +528,8 @@ bool Legacy32PlatformRuntime::ownsTarget(uint32_t guestAddress) const {
            guestAddress == kUIKitStoryboardContinuation ||
            guestAddress == kUIKitMainLoopContinuation ||
            guestAddress == kDeferredObjCCallbackContinuation ||
-           guestAddress == kUIKitBlockContinuation;
+           guestAddress == kUIKitBlockContinuation ||
+           guestAddress == kProcessEntryContinuation;
 }
 
 core::Status Legacy32PlatformRuntime::ensurePlatformDataPage(uint32_t guestAddress) {
@@ -1096,6 +1103,10 @@ bool Legacy32PlatformRuntime::consumeProcessExit(AOT32ProcessExit& processExit) 
     return true;
 }
 
+void Legacy32PlatformRuntime::installProcessEntryReturn(Arm32State& state) const noexcept {
+    state.lr = kProcessEntryContinuation;
+}
+
 core::Status Legacy32PlatformRuntime::beginModuleInitializers(
     Arm32State& state, std::span<const uint32_t> encodedTargets,
     const std::array<uint32_t, 4>& arguments) {
@@ -1142,7 +1153,8 @@ core::Status Legacy32PlatformRuntime::invoke(uint32_t guestAddress, Arm32State& 
         guestAddress == kUIKitStoryboardContinuation ||
         guestAddress == kUIKitMainLoopContinuation ||
         guestAddress == kDeferredObjCCallbackContinuation ||
-        guestAddress == kUIKitBlockContinuation) {
+        guestAddress == kUIKitBlockContinuation ||
+        guestAddress == kProcessEntryContinuation) {
         return invokeRuntimeContinuation(guestAddress, state);
     }
     const auto* entry = imports_.find(guestAddress);
@@ -1875,6 +1887,44 @@ core::Status Legacy32PlatformRuntime::invokeObjectiveC(std::string_view symbol, 
         state.r[0] = value;
         return core::Status::ok();
     }
+    if (symbol == "objc_setProperty_nonatomic_copy" ||
+        symbol == "objc_setProperty_atomic_copy" || symbol == "objc_setProperty_atomic") {
+        const uint64_t address = static_cast<uint64_t>(state.r[0]) + state.r[3];
+        if (address > std::numeric_limits<uint32_t>::max())
+            return invalid("Legacy32 Objective-C property offset overflows");
+
+        uint32_t storedValue = state.r[2];
+        const bool copyValue = symbol != "objc_setProperty_atomic";
+        if (copyValue && storedValue != 0U) {
+            uintptr_t hostValue = 0;
+            ObjC32ProxyKind kind = ObjC32ProxyKind::Object;
+            auto status = resolveReceiver(storedValue, hostValue, kind);
+            if (!status)
+                return status;
+            if (kind != ObjC32ProxyKind::Object || hostValue == 0U)
+                return unsupported("Legacy32 copy property value is not a bridgeable object");
+
+            ObjC32HostMethod copyMethod;
+            status = objcRuntime_->describeMethod(hostValue, "copy", false, copyMethod);
+            if (!status)
+                return status;
+            ObjC32HostResult copied;
+            status = objcRuntime_->invoke(hostValue, copyMethod, {}, copied);
+            if (!status)
+                return status;
+            if (copied.type.kind != BridgeValueKind::Object || copied.bytes.empty())
+                return invalid("Legacy32 Objective-C copy property returned an invalid object");
+            const uintptr_t copiedHost = static_cast<uintptr_t>(decodeUnsigned(copied.bytes));
+            status = proxyForHost(copiedHost, ObjC32ProxyKind::Object, storedValue);
+            if (!status)
+                return status;
+        }
+
+        // Guest execution is currently serialized, so atomic and nonatomic
+        // stores share the same memory operation. The ABI distinction remains
+        // explicit here so true guest threading can add synchronization later.
+        return writeGuestPointer(static_cast<uint32_t>(address), storedValue);
+    }
     if (symbol == "objc_setProperty") {
         const uint64_t address = static_cast<uint64_t>(state.r[0]) + state.r[2];
         if (address > std::numeric_limits<uint32_t>::max())
@@ -2152,6 +2202,10 @@ core::Status Legacy32PlatformRuntime::invokeUIKit(std::string_view symbol, Arm32
 
 core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAddress,
                                                                 Arm32State& state) {
+    if (guestAddress == kProcessEntryContinuation) {
+        pendingProcessExit_ = static_cast<int32_t>(state.r[0]);
+        return core::Status::ok();
+    }
     if (guestAddress == kExitCallbackContinuation) {
         if (!exitSequenceCode_.has_value()) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
@@ -2452,14 +2506,17 @@ core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAd
         }
     }
 
-    if (uiUsesStoryboard_)
-        return runUIKitMainLoopSlice(state);
+    if (noUIKitMainLoopRequested()) {
+        state.r[0] = 0U;
+        state.lr = uiApplicationReturnAddress_;
+        return core::Status::ok();
+    }
 
-    // Static applications with no guest worker retain the historical behavior: the
-    // host frontend owns the outer event loop once launch initialization completes.
-    state.r[0] = 0;
-    state.lr = uiApplicationReturnAddress_;
-    return core::Status::ok();
+    // UIApplicationMain owns the process-lifetime event loop for both storyboard
+    // and programmatic applications. Keeping this continuation inside the ARM32
+    // runtime lets host pointer/table/block events safely re-enter guest callbacks
+    // after launch instead of outliving a destroyed runtime instance.
+    return runUIKitMainLoopSlice(state);
 }
 
 core::Status Legacy32PlatformRuntime::invokeMessageSendSuper2(Arm32State& state) {
@@ -2691,10 +2748,6 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
         // Keeping these in the guest runtime is essential for guest-defined
         // classes whose superclass crosses into a platform import.
         if (!structureReturn && selectorName == "self") {
-            state.r[0] = receiverValue;
-            return core::Status::ok();
-        }
-        if (!structureReturn && !classMethod && selectorName == "init") {
             state.r[0] = receiverValue;
             return core::Status::ok();
         }

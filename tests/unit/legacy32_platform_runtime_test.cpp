@@ -31,6 +31,7 @@ class FakeHostRuntime final : public ObjC32HostRuntime {
     static constexpr uintptr_t kClass = 0x11110000U;
     static constexpr uintptr_t kMetaClass = 0x11111000U;
     static constexpr uintptr_t kObject = 0x22220000U;
+    static constexpr uintptr_t kCopiedObject = 0x22220080U;
     static constexpr uintptr_t kDictionaryClass = 0x11112000U;
     static constexpr uintptr_t kDictionaryObject = 0x22221000U;
     static constexpr uintptr_t kErrorObject = 0x22222000U;
@@ -96,7 +97,7 @@ class FakeHostRuntime final : public ObjC32HostRuntime {
     mosaic::core::Status className(uintptr_t receiver, bool classObject,
                                    std::string& out) override {
         if ((classObject && (receiver == kClass || receiver == kMetaClass)) ||
-            (!classObject && receiver == kObject)) {
+            (!classObject && (receiver == kObject || receiver == kCopiedObject))) {
             out = "Widget";
             return mosaic::core::Status::ok();
         }
@@ -125,6 +126,10 @@ class FakeHostRuntime final : public ObjC32HostRuntime {
         }
         if (selector == "sharedWidget" && classMethod) {
             out.returnType = hostType(BridgeValueKind::Object, 8, "@");
+            return mosaic::core::Status::ok();
+        }
+        if (selector == "copy" && !classMethod) {
+            out.returnType = hostType(BridgeValueKind::Object, sizeof(uintptr_t), "@");
             return mosaic::core::Status::ok();
         }
         if (selector == "addNumber:" && !classMethod) {
@@ -214,6 +219,12 @@ class FakeHostRuntime final : public ObjC32HostRuntime {
         if (method.selectorName == "sharedWidget") {
             result.bytes.resize(8);
             std::memcpy(result.bytes.data(), &kObject, 8);
+            return mosaic::core::Status::ok();
+        }
+        if (method.selectorName == "copy") {
+            result.bytes.resize(sizeof(uintptr_t));
+            const uintptr_t object = kCopiedObject;
+            std::memcpy(result.bytes.data(), &object, sizeof(object));
             return mosaic::core::Status::ok();
         }
         if (method.selectorName == "addNumber:") {
@@ -381,6 +392,7 @@ int main() {
     writeCString(sparse, 0x1c40U, "opaqueColor");
     writeCString(sparse, 0x1c60U, "acceptOpaque:");
     writeCString(sparse, 0x1850U, "%c");
+    writeCString(sparse, 0x1e80U, "init");
     const std::array<uint16_t, 5> unicodeText{{'c', 'a', 'f', 'f', 0x00e8U}};
     assert(sparse.write(
         0x1800U, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(unicodeText.data()),
@@ -388,10 +400,20 @@ int main() {
 
     AOT32MemoryArena arena;
     assert(arena.populate(sparse));
+    const uint32_t guestInitClass = 0x1e00U;
+    const uint32_t guestInitObject = 0x1e40U;
+    assert(arena.write(guestInitObject, std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(&guestInitClass), sizeof(guestInitClass))));
 
     Dyld32PlatformImportRegistry imports;
     const uint32_t msgSend = bind(imports, "/usr/lib/libobjc.A.dylib", "_objc_msgSend");
     const uint32_t msgSendStret = bind(imports, "/usr/lib/libobjc.A.dylib", "_objc_msgSend_stret");
+    const uint32_t setPropertyNonatomicCopy =
+        bind(imports, "/usr/lib/libobjc.A.dylib", "_objc_setProperty_nonatomic_copy");
+    const uint32_t setPropertyAtomicCopy =
+        bind(imports, "/usr/lib/libobjc.A.dylib", "_objc_setProperty_atomic_copy");
+    const uint32_t setPropertyAtomic =
+        bind(imports, "/usr/lib/libobjc.A.dylib", "_objc_setProperty_atomic");
     const uint32_t widgetClass =
         bind(imports, "/System/Library/Frameworks/UIKit.framework/UIKit", "_OBJC_CLASS_$_Widget");
     const uint32_t stringFromClass =
@@ -452,11 +474,31 @@ int main() {
                             "I\tWidget\topaqueColor\t^{CGColor=}8@0:4\n"
                             "I\tWidget\tacceptOpaque:\tc12@0:4^{CGColor=}8\n"
                             "I\tWidget\tremoveItemAtPath:error:\tc16@0:4@8^@12\n"));
+    ObjC32MethodABI guestInit;
+    guestInit.className = "GuestInitProbe";
+    guestInit.selector = "init";
+    guestInit.guestEncoding = "@8@0:4";
+    guestInit.classMethod = false;
+    guestInit.guestClassAddress = guestInitClass;
+    guestInit.guestSelectorAddress = 0x1e80U;
+    guestInit.guestIMP = 0x6001U;
+    assert(catalog.add(std::move(guestInit)));
 
     auto fakeHost = std::make_unique<FakeHostRuntime>();
     FakeHostRuntime* fakeHostView = fakeHost.get();
     Legacy32PlatformRuntime runtime(imports, arena, std::move(fakeHost), std::move(catalog));
     assert(runtime.ownsTarget(msgSend));
+
+    Arm32State processReturnState{};
+    runtime.installProcessEntryReturn(processReturnState);
+    assert(processReturnState.lr != 0U && runtime.ownsTarget(processReturnState.lr));
+    const uint32_t processReturnTarget = processReturnState.lr;
+    processReturnState.r[0] = 23U;
+    assert(runtime.invoke(processReturnTarget, processReturnState));
+    AOT32ProcessExit processExit{};
+    assert(runtime.consumeProcessExit(processExit));
+    assert(processExit.exitCode == 23);
+    assert(!runtime.consumeProcessExit(processExit));
 
     // Mach-O module initializers execute before the process entry point and each
     // returns through an owned runtime continuation. Verify ARM/Thumb identity,
@@ -571,11 +613,63 @@ int main() {
     assert(state.r[0] == selectorProxy);
 
     state = {};
+    state.r[0] = 0x1e80U;
+    assert(runtime.invoke(selRegister, state));
+    const uint32_t initSelectorProxy = state.r[0];
+    state = {};
+    state.r[0] = guestInitObject;
+    state.r[1] = initSelectorProxy;
+    assert(runtime.invoke(msgSend, state));
+    AOT32GuestTransfer initTransfer{};
+    assert(runtime.consumeGuestTransfer(initTransfer));
+    assert(initTransfer.targetAddress == 0x6001U);
+
+    state = {};
     state.r[0] = objectProxy;
     state.r[1] = 0x1100U;
     state.r[2] = 41U;
     assert(runtime.invoke(msgSend, state));
     assert(state.r[0] == 42U);
+
+    // Modern Clang emits four-register Objective-C property helpers:
+    // self, _cmd, value, ivar offset. Copy helpers must never leak host pointers
+    // back into ARM32 guest memory.
+    state = {};
+    state.r[0] = 0x1e00U;
+    state.r[2] = objectProxy;
+    state.r[3] = 4U;
+    assert(runtime.invoke(setPropertyNonatomicCopy, state));
+    std::array<uint8_t, 4> propertyBytes{};
+    assert(arena.read(0x1e04U, propertyBytes));
+    const uint32_t copiedProxy = static_cast<uint32_t>(propertyBytes[0]) |
+        (static_cast<uint32_t>(propertyBytes[1]) << 8U) |
+        (static_cast<uint32_t>(propertyBytes[2]) << 16U) |
+        (static_cast<uint32_t>(propertyBytes[3]) << 24U);
+    assert(copiedProxy >= 0xf8000000U && copiedProxy != objectProxy);
+
+    state = {};
+    state.r[0] = 0x1e00U;
+    state.r[2] = objectProxy;
+    state.r[3] = 8U;
+    assert(runtime.invoke(setPropertyAtomicCopy, state));
+    assert(arena.read(0x1e08U, propertyBytes));
+    const uint32_t atomicCopiedProxy = static_cast<uint32_t>(propertyBytes[0]) |
+        (static_cast<uint32_t>(propertyBytes[1]) << 8U) |
+        (static_cast<uint32_t>(propertyBytes[2]) << 16U) |
+        (static_cast<uint32_t>(propertyBytes[3]) << 24U);
+    assert(atomicCopiedProxy == copiedProxy);
+
+    state = {};
+    state.r[0] = 0x1e00U;
+    state.r[2] = objectProxy;
+    state.r[3] = 12U;
+    assert(runtime.invoke(setPropertyAtomic, state));
+    assert(arena.read(0x1e0cU, propertyBytes));
+    const uint32_t atomicStoredProxy = static_cast<uint32_t>(propertyBytes[0]) |
+        (static_cast<uint32_t>(propertyBytes[1]) << 8U) |
+        (static_cast<uint32_t>(propertyBytes[2]) << 16U) |
+        (static_cast<uint32_t>(propertyBytes[3]) << 24U);
+    assert(atomicStoredProxy == objectProxy);
 
     state = {};
     state.r[0] = 0x2000U;

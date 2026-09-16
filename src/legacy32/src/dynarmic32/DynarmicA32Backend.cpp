@@ -385,8 +385,13 @@ core::Status DynarmicA32Backend::run(Arm32State& state,
         const Boundary& boundary = callbacks.boundary();
         if (boundary.kind == Boundary::Kind::Fault ||
             Dynarmic::Has(halt, Dynarmic::HaltReason::UserDefined2)) {
-            result.diagnostic = boundary.diagnostic.empty()
-                ? "ARM32 guest faulted in Dynarmic" : boundary.diagnostic;
+            const char* reason = boundary.diagnostic.empty()
+                ? "ARM32 guest faulted in Dynarmic" : boundary.diagnostic.c_str();
+            char diagnostic[320]{};
+            std::snprintf(diagnostic, sizeof(diagnostic),
+                          "%s [fault=%08x pc=%08x lr=%08x sp=%08x]", reason,
+                          boundary.pc, state.pc, state.lr, state.sp);
+            result.diagnostic = diagnostic;
             return core::Status::error(core::StatusCode::InternalError,
                                        result.diagnostic);
         }
