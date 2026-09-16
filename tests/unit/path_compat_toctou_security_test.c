@@ -11,6 +11,10 @@
 static char g_target[4096], g_hook_target[4096], g_backup[4096], g_victim[4096], g_safe_dir[4096];
 static int g_hooked, g_arm, g_parent_swap;
 
+int mosaicPathCompatTestSplitAbsolutePath(const char* path,
+                                          char* parent, size_t parentCapacity,
+                                          char* leaf, size_t leafCapacity);
+
 const char* mosaicSandboxConfigValue(const char* key) { return getenv(key); }
 int mosaicSandboxEnvironmentFrozen(void) { return 1; }
 int mosaicSandboxFreezeEnvironment(void) { return 1; }
@@ -85,6 +89,12 @@ static gid_t gid_raw(const char* path) {
 
 int main(int argc, char** argv) {
     if (argc != 2) return 64;
+    if (strcmp(argv[1], "split-root-slashes") == 0) {
+        char parent[4096], leaf[4096];
+        const int result = mosaicPathCompatTestSplitAbsolutePath(
+            "////", parent, sizeof(parent), leaf, sizeof(leaf));
+        return result == 0 ? 0 : 1;
+    }
     setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
     char root[] = "/tmp/mosaic-path-race.XXXXXX";
     if (!mkdtemp(root)) return 2;

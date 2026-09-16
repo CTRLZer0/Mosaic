@@ -152,6 +152,8 @@ if(APPLE)
         "${PROJECT_SOURCE_DIR}/src/compatibility/shims/ios/system")
     target_compile_definitions(mosaic_path_compat_toctou_security_test PRIVATE
         MOSAIC_PATH_COMPAT_TESTING=1)
+    add_test(NAME path_compat_split_root_slashes_contract
+        COMMAND mosaic_path_compat_toctou_security_test split-root-slashes)
     add_test(NAME path_compat_toctou_read_contract
         COMMAND mosaic_path_compat_toctou_security_test read)
     add_test(NAME path_compat_toctou_write_contract

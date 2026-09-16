@@ -422,7 +422,10 @@ static int mosaicSplitAbsolutePath(const char* path,
     if (length == 0 || length >= PATH_MAX) { errno = ENAMETOOLONG; return 0; }
     char copy[PATH_MAX];
     memcpy(copy, path, length + 1);
-    while (length > 1 && copy[strlen(copy) - 1] == '/') copy[strlen(copy) - 1] = '\0';
+    size_t copyLength = length;
+    while (copyLength > 1 && copy[copyLength - 1] == '/') {
+        copy[--copyLength] = '\0';
+    }
     char* slash = strrchr(copy, '/');
     if (slash == NULL || slash[1] == '\0') { errno = EINVAL; return 0; }
     const char* leafValue = slash + 1;
@@ -439,6 +442,14 @@ static int mosaicSplitAbsolutePath(const char* path,
     memcpy(parent, copy, parentLength + 1);
     return 1;
 }
+
+#ifdef MOSAIC_PATH_COMPAT_TESTING
+int mosaicPathCompatTestSplitAbsolutePath(const char* path,
+                                          char* parent, size_t parentCapacity,
+                                          char* leaf, size_t leafCapacity) {
+    return mosaicSplitAbsolutePath(path, parent, parentCapacity, leaf, leafCapacity);
+}
+#endif
 
 static int mosaicOpenCanonicalDirectory(const char* canonicalPath) {
     MosaicOpenFn nativeOpen = mosaic_native_open();
