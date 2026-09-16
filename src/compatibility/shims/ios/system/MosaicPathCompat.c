@@ -337,6 +337,7 @@ typedef __typeof__(&pathconf) MosaicPathconfFn;
 typedef __typeof__(&statfs) MosaicStatfsFn;
 typedef __typeof__(&getattrlist) MosaicGetattrlistFn;
 typedef __typeof__(&getattrlistat) MosaicGetattrlistAtFn;
+typedef __typeof__(&fgetattrlist) MosaicFgetattrlistFn;
 typedef __typeof__(&setattrlist) MosaicSetattrlistFn;
 typedef __typeof__(&fsetattrlist) MosaicFsetattrlistFn;
 
@@ -379,6 +380,7 @@ MOSAIC_NATIVE_FN(MosaicPathconfFn, pathconf)
 MOSAIC_NATIVE_FN(MosaicStatfsFn, statfs)
 MOSAIC_NATIVE_FN(MosaicGetattrlistFn, getattrlist)
 MOSAIC_NATIVE_FN(MosaicGetattrlistAtFn, getattrlistat)
+MOSAIC_NATIVE_FN(MosaicFgetattrlistFn, fgetattrlist)
 MOSAIC_NATIVE_FN(MosaicSetattrlistFn, setattrlist)
 MOSAIC_NATIVE_FN(MosaicFsetattrlistFn, fsetattrlist)
 
@@ -1665,14 +1667,37 @@ int statfs(const char* path, struct statfs* status) {
     return native(actual, status);
 }
 
+static int mosaicSecureGetattrlist(const char* policyPath, void* attrList,
+                                   void* attrBuf, size_t attrBufSize,
+                                   unsigned long options) {
+    MosaicFgetattrlistFn nativeFD = mosaic_native_fgetattrlist();
+    if (nativeFD == NULL) { errno = ENOSYS; return -1; }
+    MosaicAnchoredPath anchored;
+    int prepared = 0;
+    if ((options & FSOPT_NOFOLLOW) != 0)
+        prepared = mosaicPrepareAnchoredMutation(policyPath, "metadata", 0, &anchored);
+    else
+        prepared = mosaicPrepareAnchoredFollowingMutation(policyPath, "metadata", &anchored);
+    if (!prepared) return -1;
+    int fd = mosaicOpenAnchoredObject(&anchored);
+    mosaicAnchoredPathClose(&anchored);
+    if (fd < 0) return -1;
+    const int result = nativeFD(fd, attrList, attrBuf, attrBufSize, options);
+    const int savedErrno = result != 0 ? errno : 0;
+    close(fd);
+    if (result != 0) errno = savedErrno;
+    return result;
+}
+
 __attribute__((used, visibility("default")))
 int getattrlist(const char* path, void* attrList, void* attrBuf, size_t attrBufSize, unsigned int options) {
     MosaicGetattrlistFn native = mosaic_native_getattrlist();
     if (native == NULL) { errno = ENOSYS; return -1; }
     char storage[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
-    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("metadata", actual)) return -1;
-    return native(actual, attrList, attrBuf, attrBufSize, options);
+    if (actual == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(actual, attrList, attrBuf, attrBufSize, options);
+    return mosaicSecureGetattrlist(actual, attrList, attrBuf, attrBufSize, options);
 }
 
 __attribute__((used, visibility("default")))
@@ -1682,8 +1707,13 @@ int getattrlistat(int directoryFD, const char* path, void* attrList, void* attrB
     if (native == NULL) { errno = ENOSYS; return -1; }
     char storage[PATH_MAX];
     const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
-    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "metadata")) return -1;
-    return native(directoryFD, actual, attrList, attrBuf, attrBufSize, options);
+    if (actual == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled())
+        return native(directoryFD, actual, attrList, attrBuf, attrBufSize, options);
+    char policyStorage[PATH_MAX];
+    const char* policy = mosaicOpenAtPolicyPath(directoryFD, path, policyStorage, sizeof(policyStorage));
+    if (policy == NULL) { errno = EPERM; return -1; }
+    return mosaicSecureGetattrlist(policy, attrList, attrBuf, attrBufSize, options);
 }
 
 __attribute__((used, visibility("default")))

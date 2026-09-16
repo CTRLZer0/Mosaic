@@ -106,7 +106,8 @@ int main(int argc, char** argv) {
         strcmp(argv[1], "utimes") == 0 || strcmp(argv[1], "lutimes") == 0 ||
         strcmp(argv[1], "setattrlist") == 0 || strcmp(argv[1], "chdir") == 0 ||
         strcmp(argv[1], "stat") == 0 || strcmp(argv[1], "lstat") == 0 ||
-        strcmp(argv[1], "realpath") == 0;
+        strcmp(argv[1], "realpath") == 0 || strcmp(argv[1], "getattrlist") == 0 ||
+        strcmp(argv[1], "getattrlistat-absolute") == 0;
     if (strstr(argv[1], "create") != NULL || mutationParentSwap) {
         g_parent_swap = 1;
         snprintf(g_backup, sizeof(g_backup), "%s/safe.old", root);
@@ -152,6 +153,28 @@ int main(int argc, char** argv) {
     setenv("MOSAIC_SANDBOX_USER_READ_ROOTS", g_safe_dir, 1);
     setenv("MOSAIC_SANDBOX_USER_WRITE_ROOTS", g_safe_dir, 1);
     errno = 0;
+    if (strcmp(argv[1], "getattrlist") == 0 || strcmp(argv[1], "getattrlistat-absolute") == 0) {
+        const time_t safeStamp = 111111111, victimStamp = 222222222;
+        char external[4096]; snprintf(external, sizeof(external), "%s/file", victimDir);
+        const struct timeval safeTimes[2] = {{safeStamp, 0}, {safeStamp, 0}};
+        const struct timeval victimTimes[2] = {{victimStamp, 0}, {victimStamp, 0}};
+        setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
+        if (utimes(g_target, safeTimes) != 0 || utimes(external, victimTimes) != 0) return 42;
+        setenv("MOSAIC_SANDBOX_ENABLED", "1", 1);
+        struct attrlist attributes; memset(&attributes, 0, sizeof(attributes));
+        attributes.bitmapcount = ATTR_BIT_MAP_COUNT; attributes.commonattr = ATTR_CMN_MODTIME;
+        unsigned char attrBuffer[64]; memset(attrBuffer, 0, sizeof(attrBuffer));
+        g_arm = 1;
+        int rc = strcmp(argv[1], "getattrlist") == 0
+            ? getattrlist(g_target, &attributes, attrBuffer, sizeof(attrBuffer), 0)
+            : getattrlistat(AT_FDCWD, g_target, &attributes, attrBuffer, sizeof(attrBuffer), 0);
+        int e = errno; struct timespec observed = {0};
+        if (rc == 0) memcpy(&observed, attrBuffer + sizeof(uint32_t), sizeof(observed));
+        printf("%s rc=%d errno=%d hooked=%d mtime=%lld\n", argv[1], rc, e, g_hooked,
+               (long long)observed.tv_sec);
+        return (g_hooked && (rc < 0 || observed.tv_sec == safeStamp)) ? 0 :
+               (strcmp(argv[1], "getattrlist") == 0 ? 43 : 44);
+    }
     if (strcmp(argv[1], "stat") == 0 || strcmp(argv[1], "lstat") == 0) {
         struct stat status; memset(&status, 0, sizeof(status));
         g_arm = 1;

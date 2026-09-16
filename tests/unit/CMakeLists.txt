@@ -143,6 +143,10 @@ if(APPLE)
         COMMAND mosaic_path_compat_toctou_security_test lstat)
     add_test(NAME path_compat_toctou_realpath_contract
         COMMAND mosaic_path_compat_toctou_security_test realpath)
+    add_test(NAME path_compat_toctou_getattrlist_contract
+        COMMAND mosaic_path_compat_toctou_security_test getattrlist)
+    add_test(NAME path_compat_toctou_getattrlistat_absolute_contract
+        COMMAND mosaic_path_compat_toctou_security_test getattrlistat-absolute)
     set_tests_properties(
         path_compat_toctou_read_contract
         path_compat_toctou_write_contract
@@ -176,6 +180,8 @@ if(APPLE)
         path_compat_toctou_stat_contract
         path_compat_toctou_lstat_contract
         path_compat_toctou_realpath_contract
+        path_compat_toctou_getattrlist_contract
+        path_compat_toctou_getattrlistat_absolute_contract
         PROPERTIES LABELS "security;sandbox;filesystem;unit;host")
 
     add_library(mosaic_dlopen_race_safe MODULE dlopen_race_safe.c)
