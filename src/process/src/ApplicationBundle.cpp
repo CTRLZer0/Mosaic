@@ -124,6 +124,8 @@ core::Status parseInfoPlist(const std::vector<uint8_t>& bytes,
         parsed.minimumSystemVersion = core::propertyListString(
             *dictionary, layout == ApplicationBundleLayout::AppleMobileRoot
                 ? "MinimumOSVersion" : "LSMinimumSystemVersion");
+        if (layout == ApplicationBundleLayout::AppleMobileRoot)
+            parsed.mainStoryboardName = core::propertyListString(*dictionary, "UIMainStoryboardFile");
         parsed.layout = layout;
         return core::Status::ok();
     }
@@ -153,6 +155,8 @@ core::Status parseInfoPlist(const std::vector<uint8_t>& bytes,
     parsed.minimumSystemVersion = layout == ApplicationBundleLayout::AppleMobileRoot
         ? stringValue(dictionary, CFSTR("MinimumOSVersion"))
         : stringValue(dictionary, CFSTR("LSMinimumSystemVersion"));
+    if (layout == ApplicationBundleLayout::AppleMobileRoot)
+        parsed.mainStoryboardName = stringValue(dictionary, CFSTR("UIMainStoryboardFile"));
 #else
     parsed.bundleIdentifier = xmlPlistString(plist, "CFBundleIdentifier");
     parsed.executableName = xmlPlistString(plist, "CFBundleExecutable");
@@ -164,6 +168,8 @@ core::Status parseInfoPlist(const std::vector<uint8_t>& bytes,
     parsed.minimumSystemVersion = xmlPlistString(
         plist, layout == ApplicationBundleLayout::AppleMobileRoot
             ? "MinimumOSVersion" : "LSMinimumSystemVersion");
+    if (layout == ApplicationBundleLayout::AppleMobileRoot)
+        parsed.mainStoryboardName = xmlPlistString(plist, "UIMainStoryboardFile");
 #endif
     parsed.layout = layout;
     (void)plist;

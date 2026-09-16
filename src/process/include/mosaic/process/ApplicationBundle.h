@@ -30,6 +30,7 @@ struct ApplicationInfo {
     std::string executableName;
     std::string executablePath;
     std::string minimumSystemVersion;
+    std::string mainStoryboardName;
     ApplicationBundleLayout layout = ApplicationBundleLayout::MacOSContents;
 
     [[nodiscard]] bool isNativeMobileApplication() const {
