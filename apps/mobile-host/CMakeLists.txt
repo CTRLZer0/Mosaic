@@ -196,6 +196,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::core
     mosaic::graphics
     mosaic::process
+    mosaic::platform
     mosaic::runtime
     mosaic::store
     mosaic::windowserver

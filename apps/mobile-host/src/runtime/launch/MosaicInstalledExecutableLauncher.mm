@@ -10,7 +10,6 @@
 #import "MosaicInstalledExecutableLauncher.h"
 
 #import <Foundation/Foundation.h>
-#import <CommonCrypto/CommonDigest.h>
 #import <mach-o/loader.h>
 
 #import "MosaicLaunch.h"
@@ -31,6 +30,7 @@
 #include <string>
 #include <vector>
 
+#include <mosaic/platform/Crypto.h>
 #include <mosaic/process/ExecutableLauncher.h>
 #include <mosaic/process/CommandBroker.h>
 
@@ -62,11 +62,10 @@ CommandResult Failure(int code, NSString* message) {
 }
 
 NSString* SHA256Hex(NSData* data) {
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH] = {};
-    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
-    NSMutableString* value = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
-    for (unsigned char byte : digest) [value appendFormat:@"%02x", byte];
-    return value;
+    const auto bytes = std::span<const uint8_t>(
+        static_cast<const uint8_t*>(data.bytes), static_cast<size_t>(data.length));
+    const std::string digest = mosaic::platform::sha256Hex(bytes);
+    return [NSString stringWithUTF8String:digest.c_str()];
 }
 
 NSString* GuestPath(const std::filesystem::path& root, const std::filesystem::path& host) {

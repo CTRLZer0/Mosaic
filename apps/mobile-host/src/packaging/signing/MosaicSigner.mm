@@ -5,6 +5,8 @@
 #import <mach-o/loader.h>
 #import <TargetConditionals.h>
 
+#include <mosaic/platform/Crypto.h>
+
 // ---------------------------------------------------------------------------
 // DER helpers (RFC 5652 / X.690)
 // ---------------------------------------------------------------------------
@@ -300,9 +302,10 @@ static NSData* OIDAppleCDHash() {
 }
 
 static NSData* SHA256Data(NSData* data) {
-    NSMutableData* digest = [NSMutableData dataWithLength:CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(data.bytes, (CC_LONG)data.length, (unsigned char*)digest.mutableBytes);
-    return digest;
+    const auto bytes = std::span<const uint8_t>(
+        static_cast<const uint8_t*>(data.bytes), static_cast<size_t>(data.length));
+    const auto digest = mosaic::platform::sha256(bytes);
+    return [NSData dataWithBytes:digest.data() length:digest.size()];
 }
 
 static NSData* SHA1Data(NSData* data) {

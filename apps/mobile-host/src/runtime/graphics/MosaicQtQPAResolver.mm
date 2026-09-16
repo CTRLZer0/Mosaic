@@ -5,12 +5,14 @@
  */
 #import "MosaicQtQPAResolver.h"
 
-#import <CommonCrypto/CommonDigest.h>
 #import <mach-o/fat.h>
 #import <mach-o/loader.h>
 #import <mach/machine.h>
 
+#include <mosaic/platform/Crypto.h>
+
 #include <algorithm>
+#include <string>
 #include <cstdlib>
 #include <cstring>
 #include <strings.h>
@@ -50,12 +52,10 @@ static NSString* ProfileName(NSArray<NSString*>* disabled) {
 }
 
 static NSString* SHA256Hex(NSData* data) {
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
-    NSMutableString* result = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
-    for (NSUInteger index = 0; index < CC_SHA256_DIGEST_LENGTH; ++index)
-        [result appendFormat:@"%02x", digest[index]];
-    return result;
+    const auto bytes = std::span<const uint8_t>(
+        static_cast<const uint8_t*>(data.bytes), static_cast<size_t>(data.length));
+    const std::string digest = mosaic::platform::sha256Hex(bytes);
+    return [NSString stringWithUTF8String:digest.c_str()];
 }
 
 static BOOL IsArm64Dylib(NSData* data) {

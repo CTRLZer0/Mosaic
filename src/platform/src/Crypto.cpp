@@ -95,4 +95,15 @@ SHA256Digest sha256(std::span<const uint8_t> bytes) {
     return digest;
 }
 
+std::string sha256Hex(std::span<const uint8_t> bytes) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    const auto digest = sha256(bytes);
+    std::string result(digest.size() * 2U, '\0');
+    for (size_t index = 0; index < digest.size(); ++index) {
+        result[index * 2U] = kHex[digest[index] >> 4U];
+        result[index * 2U + 1U] = kHex[digest[index] & 0x0fU];
+    }
+    return result;
+}
+
 }  // namespace mosaic::platform
