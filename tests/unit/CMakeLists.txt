@@ -133,6 +133,8 @@ if(APPLE)
         COMMAND mosaic_path_compat_toctou_security_test utimes)
     add_test(NAME path_compat_toctou_lutimes_contract
         COMMAND mosaic_path_compat_toctou_security_test lutimes)
+    add_test(NAME path_compat_toctou_setattrlist_contract
+        COMMAND mosaic_path_compat_toctou_security_test setattrlist)
     set_tests_properties(
         path_compat_toctou_read_contract
         path_compat_toctou_write_contract
@@ -161,6 +163,7 @@ if(APPLE)
         path_compat_toctou_fchownat_absolute_contract
         path_compat_toctou_utimes_contract
         path_compat_toctou_lutimes_contract
+        path_compat_toctou_setattrlist_contract
         PROPERTIES LABELS "security;sandbox;filesystem;unit;host")
 
     add_library(mosaic_dlopen_race_safe MODULE dlopen_race_safe.c)

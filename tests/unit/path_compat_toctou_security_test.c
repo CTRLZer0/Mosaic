@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/attr.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -102,7 +103,8 @@ int main(int argc, char** argv) {
         strcmp(argv[1], "symlinkat-absolute") == 0 || strcmp(argv[1], "chmod") == 0 ||
         strcmp(argv[1], "fchmodat-absolute") == 0 || strcmp(argv[1], "utimensat-absolute") == 0 ||
         strcmp(argv[1], "mkfifoat-absolute") == 0 || strcmp(argv[1], "fchownat-absolute") == 0 ||
-        strcmp(argv[1], "utimes") == 0 || strcmp(argv[1], "lutimes") == 0;
+        strcmp(argv[1], "utimes") == 0 || strcmp(argv[1], "lutimes") == 0 ||
+        strcmp(argv[1], "setattrlist") == 0;
     if (strstr(argv[1], "create") != NULL || mutationParentSwap) {
         g_parent_swap = 1;
         snprintf(g_backup, sizeof(g_backup), "%s/safe.old", root);
@@ -432,6 +434,23 @@ int main(int argc, char** argv) {
         printf("lutimes rc=%d errno=%d hooked=%d outside=%lld anchored=%lld\n",
                rc, e, g_hooked, (long long)outsideTime, (long long)anchoredTime);
         return (g_hooked && outsideTime != stamp && (rc < 0 || anchoredTime == stamp)) ? 0 : 36;
+    }
+    if (strcmp(argv[1], "setattrlist") == 0) {
+        const time_t stamp = 456789012;
+        struct attrlist attributes;
+        memset(&attributes, 0, sizeof(attributes));
+        attributes.bitmapcount = ATTR_BIT_MAP_COUNT;
+        attributes.commonattr = ATTR_CMN_MODTIME;
+        struct timespec value = {stamp, 0};
+        g_arm = 1;
+        int rc = setattrlist(g_target, &attributes, &value, sizeof(value), 0); int e = errno;
+        char external[4096], anchored[4096];
+        snprintf(external, sizeof(external), "%s/file", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/file", g_backup);
+        time_t outsideTime = mtime_raw(external), anchoredTime = mtime_raw(anchored);
+        printf("setattrlist rc=%d errno=%d hooked=%d outside=%lld anchored=%lld\n",
+               rc, e, g_hooked, (long long)outsideTime, (long long)anchoredTime);
+        return (g_hooked && outsideTime != stamp && (rc < 0 || anchoredTime == stamp)) ? 0 : 37;
     }
     if (strcmp(argv[1], "create") == 0) {
         g_arm = 1;

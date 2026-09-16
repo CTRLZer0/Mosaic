@@ -338,6 +338,7 @@ typedef __typeof__(&statfs) MosaicStatfsFn;
 typedef __typeof__(&getattrlist) MosaicGetattrlistFn;
 typedef __typeof__(&getattrlistat) MosaicGetattrlistAtFn;
 typedef __typeof__(&setattrlist) MosaicSetattrlistFn;
+typedef __typeof__(&fsetattrlist) MosaicFsetattrlistFn;
 
 MOSAIC_NATIVE_FN(MosaicOpenFn, open)
 MOSAIC_NATIVE_FN(MosaicOpenAtFn, openat)
@@ -379,6 +380,7 @@ MOSAIC_NATIVE_FN(MosaicStatfsFn, statfs)
 MOSAIC_NATIVE_FN(MosaicGetattrlistFn, getattrlist)
 MOSAIC_NATIVE_FN(MosaicGetattrlistAtFn, getattrlistat)
 MOSAIC_NATIVE_FN(MosaicSetattrlistFn, setattrlist)
+MOSAIC_NATIVE_FN(MosaicFsetattrlistFn, fsetattrlist)
 
 static const char* mosaicOpenAtPolicyPath(int directoryFD, const char* path,
                                           char* storage, size_t capacity) {
@@ -609,6 +611,7 @@ typedef struct {
     int exists;
     dev_t device;
     ino_t inode;
+    mode_t mode;
     char leaf[PATH_MAX];
     char canonical[PATH_MAX];
 } MosaicAnchoredPath;
@@ -655,6 +658,7 @@ static int mosaicAnchorPath(const char* policyPath, int allowMissing,
         anchored->exists = 1;
         anchored->device = status.st_dev;
         anchored->inode = status.st_ino;
+        anchored->mode = status.st_mode;
         return 1;
     }
     const int savedErrno = errno;
@@ -682,6 +686,33 @@ static int mosaicAnchoredPathUnchanged(const MosaicAnchoredPath* anchored) {
     if (!anchored->exists && savedErrno == ENOENT) return 1;
     errno = savedErrno == ENOENT ? ESTALE : savedErrno;
     return 0;
+}
+
+static int mosaicOpenAnchoredObject(const MosaicAnchoredPath* anchored) {
+    MosaicOpenAtFn nativeOpenAt = mosaic_native_openat();
+    if (anchored == NULL || anchored->parentFD < 0 || !anchored->exists || nativeOpenAt == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW;
+#ifdef O_SYMLINK
+    if (S_ISLNK(anchored->mode)) flags |= O_SYMLINK;
+#endif
+    int fd = nativeOpenAt(anchored->parentFD, anchored->leaf, flags);
+    if (fd < 0) return -1;
+    struct stat opened;
+    if (fstat(fd, &opened) != 0) {
+        const int savedErrno = errno;
+        close(fd);
+        errno = savedErrno;
+        return -1;
+    }
+    if (opened.st_dev != anchored->device || opened.st_ino != anchored->inode) {
+        close(fd);
+        errno = ESTALE;
+        return -1;
+    }
+    return fd;
 }
 
 static int mosaicPrepareAnchoredMutation(const char* policyPath,
@@ -1568,9 +1599,26 @@ int getattrlistat(int directoryFD, const char* path, void* attrList, void* attrB
 __attribute__((used, visibility("default")))
 int setattrlist(const char* path, void* attrList, void* attrBuf, size_t attrBufSize, unsigned int options) {
     MosaicSetattrlistFn native = mosaic_native_setattrlist();
-    if (native == NULL) { errno = ENOSYS; return -1; }
+    MosaicFsetattrlistFn nativeFD = mosaic_native_fsetattrlist();
+    if (native == NULL || nativeFD == NULL) { errno = ENOSYS; return -1; }
     char storage[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
-    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("write", actual)) return -1;
-    return native(actual, attrList, attrBuf, attrBufSize, options);
+    if (actual == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(actual, attrList, attrBuf, attrBufSize, options);
+
+    MosaicAnchoredPath anchored;
+    int prepared = 0;
+    if ((options & FSOPT_NOFOLLOW) != 0)
+        prepared = mosaicPrepareAnchoredMutation(actual, "write", 0, &anchored);
+    else
+        prepared = mosaicPrepareAnchoredFollowingMutation(actual, "write", &anchored);
+    if (!prepared) return -1;
+    int fd = mosaicOpenAnchoredObject(&anchored);
+    mosaicAnchoredPathClose(&anchored);
+    if (fd < 0) return -1;
+    const int result = nativeFD(fd, attrList, attrBuf, attrBufSize, options);
+    const int savedErrno = result != 0 ? errno : 0;
+    close(fd);
+    if (result != 0) errno = savedErrno;
+    return result;
 }
