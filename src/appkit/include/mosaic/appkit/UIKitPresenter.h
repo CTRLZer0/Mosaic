@@ -40,6 +40,18 @@ typedef enum MosaicUIKitSubviewPlacement {
     MOSAIC_UIKIT_SUBVIEW_AT_INDEX = 4,
 } MosaicUIKitSubviewPlacement;
 
+typedef enum MosaicUIKitPointerPhase {
+    MOSAIC_UIKIT_POINTER_BEGAN = 0,
+    MOSAIC_UIKIT_POINTER_MOVED = 1,
+    MOSAIC_UIKIT_POINTER_ENDED = 2,
+    MOSAIC_UIKIT_POINTER_CANCELLED = 3,
+} MosaicUIKitPointerPhase;
+
+typedef void (*MosaicUIKitPointerEventCallback)(MosaicUIKitHandle object,
+                                                MosaicUIKitPointerPhase phase,
+                                                double x, double y, double timestamp,
+                                                void* context);
+
 /// Resets all presenter-owned semantic state. Platform objects remain owned by
 /// the platform presenter and are released according to that backend's policy.
 void MosaicUIKitPresenterReset(void);
@@ -61,6 +73,8 @@ size_t MosaicUIKitPresenterSubviewCount(MosaicUIKitHandle parent);
 MosaicUIKitHandle MosaicUIKitPresenterSubviewAtIndex(MosaicUIKitHandle parent, size_t index);
 void MosaicUIKitPresenterSetLabelText(MosaicUIKitHandle label, const char* utf8Text);
 void MosaicUIKitPresenterSetLabelAlignment(MosaicUIKitHandle label, uint64_t alignment);
+void MosaicUIKitPresenterSetLabelTextRGBA(MosaicUIKitHandle label, double red, double green,
+                                           double blue, double alpha);
 void MosaicUIKitPresenterSetViewImageData(MosaicUIKitHandle object, const void* bytes, size_t length);
 void MosaicUIKitPresenterSetViewBitmap(MosaicUIKitHandle object, const void* bytes, size_t length,
                                        uint32_t width, uint32_t height, uint32_t bytesPerRow,
@@ -75,6 +89,11 @@ void MosaicUIKitPresenterHide(MosaicUIKitHandle window);
 /// call this only at cooperative runtime boundaries so host UI stays responsive.
 void MosaicUIKitPresenterPumpEvents(void);
 void MosaicUIKitPresenterRunEventLoop(void);
+void MosaicUIKitPresenterSetPointerEventCallback(MosaicUIKitPointerEventCallback callback,
+                                                  void* context);
+void MosaicUIKitPresenterDispatchPointerEvent(MosaicUIKitHandle object,
+                                               MosaicUIKitPointerPhase phase,
+                                               double x, double y, double timestamp);
 
 MosaicUIKitObjectKind MosaicUIKitPresenterObjectKind(MosaicUIKitHandle object);
 MosaicUIKitHandle MosaicUIKitPresenterSuperview(MosaicUIKitHandle object);

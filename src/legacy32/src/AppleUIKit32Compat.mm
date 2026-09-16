@@ -18,6 +18,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 namespace mosaic::legacy32::detail {
 namespace {
@@ -111,9 +112,23 @@ char gColorGreenKey;
 char gColorBlueKey;
 char gColorAlphaKey;
 char gHostImageKey;
+char gPresentedViewControllerKey;
+char gPresentingViewControllerKey;
+char gAlertMessageKey;
+char gAlertActionsKey;
+char gAlertHandlerKey;
+char gAlertActionKey;
+char gAlertControllerKey;
+char gTouchLocationKey;
+char gEventTouchesKey;
+char gEventTimestampKey;
 
+std::mutex gPresenterObjectMutex;
+std::unordered_map<MosaicUIKitHandle, uintptr_t> gPresenterObjects;
 std::mutex gLifecycleRequestMutex;
 std::deque<AppleUIKit32LifecycleRequest> gLifecycleRequests;
+std::mutex gBlockRequestMutex;
+std::deque<AppleUIKit32BlockRequest> gBlockRequests;
 std::mutex gTableReloadRequestMutex;
 std::deque<AppleUIKit32TableReloadRequest> gTableReloadRequests;
 
@@ -122,21 +137,21 @@ uint32_t guestObjectForHost(id object) {
     return value != nil ? value.unsignedIntValue : 0;
 }
 
-void enqueueGuestLifecycle(id object, std::string_view selector, id argument = nil) {
+void enqueueGuestLifecycle(id object, std::string_view selector, id argument = nil,
+                           id argument2 = nil) {
     const uint32_t guestObject = guestObjectForHost(object);
     if (guestObject == 0 || selector.empty())
         return;
-    uintptr_t hostArgument = 0U;
-    if (argument != nil) {
-        // Foundation may release callback arguments as soon as the native call
-        // stack unwinds. Keep a strong ownership token until Legacy32 finishes
-        // the corresponding ARM32 callback; otherwise deferred delivery can feed
-        // a dangling arm64e pointer into objc_setAssociatedObject.
-        CFTypeRef retained = CFRetain((__bridge CFTypeRef)argument);
-        hostArgument = reinterpret_cast<uintptr_t>(retained);
-    }
+    auto retainArgument = [](id value) -> uintptr_t {
+        if (value == nil) return 0U;
+        CFTypeRef retained = CFRetain((__bridge CFTypeRef)value);
+        return reinterpret_cast<uintptr_t>(retained);
+    };
+    const uintptr_t hostArgument = retainArgument(argument);
+    const uintptr_t hostArgument2 = retainArgument(argument2);
     std::scoped_lock lock(gLifecycleRequestMutex);
-    gLifecycleRequests.push_back({guestObject, std::string(selector), hostArgument});
+    gLifecycleRequests.push_back(
+        {guestObject, std::string(selector), hostArgument, hostArgument2});
 }
 
 void guestCallbackNoArguments(id self, SEL command) {
@@ -145,6 +160,10 @@ void guestCallbackNoArguments(id self, SEL command) {
 
 void guestCallbackObjectArgument(id self, SEL command, id argument) {
     enqueueGuestLifecycle(self, sel_getName(command), argument);
+}
+
+void guestCallbackTwoObjectArguments(id self, SEL command, id argument, id argument2) {
+    enqueueGuestLifecycle(self, sel_getName(command), argument, argument2);
 }
 
 id constantString(NSString* value) {
@@ -164,9 +183,109 @@ MosaicUIKitHandle presenterHandle(id object) {
     return value != nil ? value.unsignedLongLongValue : 0;
 }
 
+void controllerDismiss(id self, SEL, BOOL animated, void* completion);
+
 void setPresenterHandle(id object, MosaicUIKitHandle handle) {
     objc_setAssociatedObject(object, &gPresenterHandleKey, @(handle),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (object != nil && handle != 0) {
+        std::scoped_lock lock(gPresenterObjectMutex);
+        gPresenterObjects[handle] = reinterpret_cast<uintptr_t>((__bridge void*)object);
+    }
+}
+
+
+CGPoint touchLocationInView(id self, SEL, id) {
+    NSValue* value = objc_getAssociatedObject(self, &gTouchLocationKey);
+    return value != nil ? NSPointToCGPoint(value.pointValue) : CGPointZero;
+}
+
+double eventTimestamp(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gEventTimestampKey);
+    return value != nil ? value.doubleValue : 0.0;
+}
+
+id eventTouchesForView(id self, SEL, id) {
+    id touches = objc_getAssociatedObject(self, &gEventTouchesKey);
+    return touches != nil ? touches : [NSSet set];
+}
+
+id eventAllTouches(id self, SEL) {
+    id touches = objc_getAssociatedObject(self, &gEventTouchesKey);
+    return touches != nil ? touches : [NSSet set];
+}
+
+void enqueuePresenterPointerEvent(MosaicUIKitHandle handle, MosaicUIKitPointerPhase phase,
+                                  double x, double y, double timestamp, void*) {
+    uintptr_t rawObject = 0U;
+    {
+        std::scoped_lock lock(gPresenterObjectMutex);
+        const auto found = gPresenterObjects.find(handle);
+        if (found == gPresenterObjects.end()) return;
+        rawObject = found->second;
+    }
+    id target = (__bridge id)reinterpret_cast<void*>(rawObject);
+    if (target == nil) return;
+
+    // Alert actions are host-side semantic hit targets. UIKit dismisses the
+    // presenting alert automatically when an action is activated, then executes
+    // the action's block. Never execute ARM32 from the AppKit event stack: queue
+    // the block request and let Legacy32 re-enter the guest at a safe boundary.
+    id alertAction = objc_getAssociatedObject(target, &gAlertActionKey);
+    if (alertAction != nil) {
+        if (phase == MOSAIC_UIKIT_POINTER_ENDED) {
+            NSNumber* handler = objc_getAssociatedObject(alertAction, &gAlertHandlerKey);
+            const uint32_t guestBlock = handler != nil ? handler.unsignedIntValue : 0U;
+            const uint32_t guestAction = guestObjectForHost(alertAction);
+            if (guestBlock != 0U) {
+                std::scoped_lock lock(gBlockRequestMutex);
+                gBlockRequests.push_back({guestBlock, guestAction});
+            }
+            id alertController = objc_getAssociatedObject(target, &gAlertControllerKey);
+            if (alertController != nil)
+                controllerDismiss(alertController, nullptr, YES, nullptr);
+            if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE");
+                trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+                std::fprintf(stderr,
+                             "[legacy32-uikit-input] alert-action handle=%llu action=%08x block=%08x\n",
+                             static_cast<unsigned long long>(handle), guestAction, guestBlock);
+            }
+        }
+        return;
+    }
+
+    if (guestObjectForHost(target) == 0) return;
+
+    Class touchClass = objc_getClass("UITouch");
+    Class eventClass = objc_getClass("UIEvent");
+    if (touchClass == Nil || eventClass == Nil) return;
+    id touch = [[[touchClass alloc] init] autorelease];
+    objc_setAssociatedObject(touch, &gTouchLocationKey,
+                             [NSValue valueWithPoint:NSMakePoint(x, y)],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSSet* touches = [NSSet setWithObject:touch];
+    id event = [[[eventClass alloc] init] autorelease];
+    objc_setAssociatedObject(event, &gEventTouchesKey, touches,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(event, &gEventTimestampKey, @(timestamp),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    const char* selector = nullptr;
+    switch (phase) {
+        case MOSAIC_UIKIT_POINTER_BEGAN: selector = "touchesBegan:withEvent:"; break;
+        case MOSAIC_UIKIT_POINTER_MOVED: selector = "touchesMoved:withEvent:"; break;
+        case MOSAIC_UIKIT_POINTER_ENDED: selector = "touchesEnded:withEvent:"; break;
+        case MOSAIC_UIKIT_POINTER_CANCELLED: selector = "touchesCancelled:withEvent:"; break;
+    }
+    if (selector == nullptr) return;
+    if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE");
+        trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+        std::fprintf(stderr,
+                     "[legacy32-uikit-input] handle=%llu guest=%08x phase=%u x=%.1f y=%.1f\n",
+                     static_cast<unsigned long long>(handle), guestObjectForHost(target),
+                     static_cast<unsigned>(phase), x, y);
+    }
+    enqueueGuestLifecycle(target, selector, touches, event);
 }
 
 MosaicUIKitHandle ensureViewHandle(id object, CGRect frame) {
@@ -532,6 +651,17 @@ int32_t labelTextAlignment(id self, SEL) {
 }
 void labelSetTextColor(id self, SEL, id value) {
     objc_setAssociatedObject(self, &gTextColorKey, value, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    const MosaicUIKitHandle handle = presenterHandle(self);
+    if (handle == 0 || value == nil)
+        return;
+    NSNumber* red = objc_getAssociatedObject(value, &gColorRedKey);
+    NSNumber* green = objc_getAssociatedObject(value, &gColorGreenKey);
+    NSNumber* blue = objc_getAssociatedObject(value, &gColorBlueKey);
+    NSNumber* alpha = objc_getAssociatedObject(value, &gColorAlphaKey);
+    MosaicUIKitPresenterSetLabelTextRGBA(handle, red != nil ? red.doubleValue : 0.0,
+                                         green != nil ? green.doubleValue : 0.0,
+                                         blue != nil ? blue.doubleValue : 0.0,
+                                         alpha != nil ? alpha.doubleValue : 1.0);
 }
 id labelTextColor(id self, SEL) {
     return objc_getAssociatedObject(self, &gTextColorKey);
@@ -712,6 +842,58 @@ id controllerNavigationItem(id self, SEL) {
 }
 id controllerNavigationController(id self, SEL) {
     return objc_getAssociatedObject(self, &gNavigationControllerKey);
+}
+
+id controllerPresentedViewController(id self, SEL) {
+    return objc_getAssociatedObject(self, &gPresentedViewControllerKey);
+}
+
+id controllerPresentingViewController(id self, SEL) {
+    return objc_getAssociatedObject(self, &gPresentingViewControllerKey);
+}
+
+void controllerPresent(id self, SEL, id controller, BOOL, void* completion) {
+    (void)completion;
+    if (controller == nil || controller == self)
+        return;
+    id previous = objc_getAssociatedObject(self, &gPresentedViewControllerKey);
+    if (previous != nil && previous != controller) {
+        id previousView = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(
+            previous, sel_registerName("view"));
+        if (previousView != nil)
+            viewRemoveFromSuperview(previousView, nullptr);
+        objc_setAssociatedObject(previous, &gPresentingViewControllerKey, nil,
+                                 OBJC_ASSOCIATION_ASSIGN);
+    }
+    objc_setAssociatedObject(self, &gPresentedViewControllerKey, controller,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(controller, &gPresentingViewControllerKey, self,
+                             OBJC_ASSOCIATION_ASSIGN);
+    id parentView = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(self, sel_registerName("view"));
+    id childView = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(controller, sel_registerName("view"));
+    if (parentView != nil && childView != nil && viewSuperview(childView, nullptr) == nil)
+        viewAddSubview(parentView, nullptr, childView);
+}
+
+void controllerDismiss(id self, SEL, BOOL, void* completion) {
+    (void)completion;
+    id presenting = objc_getAssociatedObject(self, &gPresentingViewControllerKey);
+    id dismissed = self;
+    if (presenting == nil) {
+        id presented = objc_getAssociatedObject(self, &gPresentedViewControllerKey);
+        if (presented == nil)
+            return;
+        dismissed = presented;
+        presenting = self;
+    }
+    id dismissedView = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(
+        dismissed, sel_registerName("view"));
+    if (dismissedView != nil)
+        viewRemoveFromSuperview(dismissedView, nullptr);
+    objc_setAssociatedObject(presenting, &gPresentedViewControllerKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(dismissed, &gPresentingViewControllerKey, nil,
+                             OBJC_ASSOCIATION_ASSIGN);
 }
 
 NSArray* navigationControllers(id self) {
@@ -1152,6 +1334,139 @@ id objectFactoryRect(id receiver, SEL, CGRect) {
 id objectFactoryRoundedRect(id receiver, SEL, CGRect, double) {
     return objectFactory(receiver, nullptr);
 }
+
+id alertControllerFactory(id receiver, SEL, id title, id message, int32_t style) {
+    id alert = objectFactory(receiver, nullptr);
+    if (alert == nil)
+        return nil;
+    objc_setAssociatedObject(alert, &gTitleKey, title, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(alert, &gAlertMessageKey, message, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(alert, &gStyleKey, @(style), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(alert, &gAlertActionsKey, [NSMutableArray array],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return alert;
+}
+
+void alertControllerAddAction(id self, SEL, id action) {
+    if (action == nil)
+        return;
+    NSMutableArray* actions = objc_getAssociatedObject(self, &gAlertActionsKey);
+    if (actions == nil) {
+        actions = [NSMutableArray array];
+        objc_setAssociatedObject(self, &gAlertActionsKey, actions,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [actions addObject:action];
+}
+
+id alertControllerActions(id self, SEL) {
+    id actions = objc_getAssociatedObject(self, &gAlertActionsKey);
+    return actions != nil ? actions : @[];
+}
+
+id alertControllerMessage(id self, SEL) {
+    return objc_getAssociatedObject(self, &gAlertMessageKey);
+}
+
+id alertControllerView(id self, SEL) {
+    id existing = objc_getAssociatedObject(self, &gViewControllerViewKey);
+    if (existing != nil)
+        return existing;
+
+    Class viewClass = objc_getClass("UIView");
+    Class labelClass = objc_getClass("UILabel");
+    if (viewClass == Nil || labelClass == Nil)
+        return nil;
+
+    auto newView = [&](CGRect frame) -> id {
+        id object = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(
+            (id)viewClass, sel_registerName("alloc"));
+        return reinterpret_cast<id (*)(id, SEL, CGRect)>(objc_msgSend)(
+            object, sel_registerName("initWithFrame:"), frame);
+    };
+    auto newLabel = [&](CGRect frame, id text, id parent, bool accent) -> id {
+        id label = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(
+            (id)labelClass, sel_registerName("alloc"));
+        label = reinterpret_cast<id (*)(id, SEL, CGRect)>(objc_msgSend)(
+            label, sel_registerName("initWithFrame:"), frame);
+        labelSetText(label, nullptr, text);
+        labelSetTextAlignment(label, nullptr, 1);
+        labelSetNumberOfLines(label, nullptr, 0);
+        const MosaicUIKitHandle handle = presenterHandle(label);
+        if (accent)
+            MosaicUIKitPresenterSetLabelTextRGBA(handle, 0.20, 0.55, 1.0, 1.0);
+        else
+            MosaicUIKitPresenterSetLabelTextRGBA(handle, 0.96, 0.96, 0.98, 1.0);
+        viewAddSubview(parent, nullptr, label);
+        return label;
+    };
+
+    id overlay = newView(CGRectMake(0.0, 0.0, 320.0, 568.0));
+    if (overlay == nil)
+        return nil;
+    objc_setAssociatedObject(self, &gViewControllerViewKey, overlay,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    MosaicUIKitPresenterSetViewBackgroundRGBA(presenterHandle(overlay), 0.0, 0.0, 0.0, 0.45);
+
+    id panel = newView(CGRectMake(20.0, 159.0, 280.0, 250.0));
+    if (panel == nil)
+        return overlay;
+    MosaicUIKitPresenterSetViewBackgroundRGBA(presenterHandle(panel), 0.12, 0.13, 0.15, 0.98);
+    viewAddSubview(overlay, nullptr, panel);
+
+    id title = objc_getAssociatedObject(self, &gTitleKey);
+    id message = objc_getAssociatedObject(self, &gAlertMessageKey);
+    newLabel(CGRectMake(16.0, 16.0, 248.0, 34.0), title, panel, false);
+    newLabel(CGRectMake(16.0, 56.0, 248.0, 116.0), message, panel, false);
+
+    NSArray* actions = objc_getAssociatedObject(self, &gAlertActionsKey);
+    id firstAction = [actions isKindOfClass:NSArray.class] && actions.count != 0 ? actions[0] : nil;
+    id actionTitle = firstAction != nil ? objc_getAssociatedObject(firstAction, &gTitleKey) : @"OK";
+    id actionHitView = newView(CGRectMake(16.0, 190.0, 248.0, 44.0));
+    if (actionHitView != nil) {
+        if (firstAction != nil)
+            objc_setAssociatedObject(actionHitView, &gAlertActionKey, firstAction,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(actionHitView, &gAlertControllerKey, self,
+                                 OBJC_ASSOCIATION_ASSIGN);
+        viewAddSubview(panel, nullptr, actionHitView);
+        newLabel(CGRectMake(0.0, 0.0, 248.0, 44.0), actionTitle, actionHitView, true);
+    }
+
+    const char* titleText = [title isKindOfClass:NSString.class] ? [(NSString*)title UTF8String] : "";
+    const char* messageText = [message isKindOfClass:NSString.class] ? [(NSString*)message UTF8String] : "";
+    if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE");
+        trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+        std::fprintf(stderr, "[legacy32-uikit] alert title=%s message=%s actions=%lu\n",
+                     titleText, messageText, static_cast<unsigned long>(actions.count));
+    }
+    return overlay;
+}
+
+id alertActionFactory(id receiver, SEL, id title, int32_t style, void* guestHandler) {
+    id action = objectFactory(receiver, nullptr);
+    if (action == nil)
+        return nil;
+    objc_setAssociatedObject(action, &gTitleKey, title, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(action, &gStyleKey, @(style), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(action, &gEnabledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (guestHandler != nullptr) {
+        const uintptr_t raw = reinterpret_cast<uintptr_t>(guestHandler);
+        objc_setAssociatedObject(action, &gAlertHandlerKey, @(raw),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return action;
+}
+
+id alertActionTitle(id self, SEL) {
+    return objc_getAssociatedObject(self, &gTitleKey);
+}
+
+int32_t alertActionStyle(id self, SEL) {
+    NSNumber* value = objc_getAssociatedObject(self, &gStyleKey);
+    return value != nil ? value.intValue : 0;
+}
+
 id imageStoreHostImage(id self, NSImage* image) {
     if (self == nil || image == nil)
         return nil;
@@ -1442,6 +1757,23 @@ id responderNextResponder(id, SEL) {
     return nil;
 }
 
+void registerUITouchAndEvent() {
+    Class touch = createClass("UITouch", "NSObject");
+    if (touch != Nil) {
+        addInstanceMethod(touch, "locationInView:",
+                          reinterpret_cast<IMP>(touchLocationInView),
+                          "{CGPoint=dd}@:@");
+    }
+    Class event = createClass("UIEvent", "NSObject");
+    if (event != Nil) {
+        addInstanceMethod(event, "timestamp", reinterpret_cast<IMP>(eventTimestamp), "d@:");
+        addInstanceMethod(event, "touchesForView:",
+                          reinterpret_cast<IMP>(eventTouchesForView), "@@:@");
+        addInstanceMethod(event, "allTouches",
+                          reinterpret_cast<IMP>(eventAllTouches), "@@:");
+    }
+}
+
 void registerUIResponder() {
     Class cls = createClass("UIResponder", "NSObject");
     if (cls == Nil)
@@ -1587,6 +1919,14 @@ void registerUIViewController() {
                       "@@:");
     addInstanceMethod(cls, "navigationController",
                       reinterpret_cast<IMP>(controllerNavigationController), "@@:");
+    addInstanceMethod(cls, "presentViewController:animated:completion:",
+                      reinterpret_cast<IMP>(controllerPresent), "v@:@B^v");
+    addInstanceMethod(cls, "presentedViewController",
+                      reinterpret_cast<IMP>(controllerPresentedViewController), "@@:");
+    addInstanceMethod(cls, "presentingViewController",
+                      reinterpret_cast<IMP>(controllerPresentingViewController), "@@:");
+    addInstanceMethod(cls, "dismissViewControllerAnimated:completion:",
+                      reinterpret_cast<IMP>(controllerDismiss), "v@:B^v");
     addInstanceMethod(cls, "interfaceOrientation",
                       reinterpret_cast<IMP>(controllerInterfaceOrientation), "i@:");
     addInstanceMethod(cls, "shouldAutorotate", reinterpret_cast<IMP>(controllerShouldAutorotate),
@@ -1606,6 +1946,31 @@ void registerUIViewController() {
                       reinterpret_cast<IMP>(controllerRotationDurationNoop), "v@:id");
     addInstanceMethod(cls, "setNeedsUpdateOfSupportedInterfaceOrientations",
                       reinterpret_cast<IMP>(controllerSetNeedsOrientationUpdate), "v@:");
+}
+
+void registerUIAlertCompatibility() {
+    Class action = createClass("UIAlertAction", "NSObject");
+    if (action != Nil) {
+        addClassMethod(action, "actionWithTitle:style:handler:",
+                       reinterpret_cast<IMP>(alertActionFactory), "@@:@i^v");
+        addInstanceMethod(action, "title", reinterpret_cast<IMP>(alertActionTitle), "@@:");
+        addInstanceMethod(action, "style", reinterpret_cast<IMP>(alertActionStyle), "i@:");
+        addInstanceMethod(action, "setEnabled:", reinterpret_cast<IMP>(barButtonSetEnabled), "v@:B");
+        addInstanceMethod(action, "isEnabled", reinterpret_cast<IMP>(barButtonEnabled), "B@:");
+    }
+
+    Class controller = createClass("UIAlertController", "UIViewController");
+    if (controller != Nil) {
+        addClassMethod(controller, "alertControllerWithTitle:message:preferredStyle:",
+                       reinterpret_cast<IMP>(alertControllerFactory), "@@:@@i");
+        addInstanceMethod(controller, "addAction:",
+                          reinterpret_cast<IMP>(alertControllerAddAction), "v@:@");
+        addInstanceMethod(controller, "actions", reinterpret_cast<IMP>(alertControllerActions),
+                          "@@:");
+        addInstanceMethod(controller, "message", reinterpret_cast<IMP>(alertControllerMessage),
+                          "@@:");
+        addInstanceMethod(controller, "view", reinterpret_cast<IMP>(alertControllerView), "@@:");
+    }
 }
 
 void registerUINavigationController() {
@@ -1985,10 +2350,12 @@ void registerUIScreen() {
 }
 
 void initializeUIKitCompat() {
+    registerUITouchAndEvent();
     registerUIResponder();
     registerUIView();
     registerUILabel();
     registerUIViewController();
+    registerUIAlertCompatibility();
     registerUINavigationController();
     registerUINavigationBar();
     registerUINavigationItem();
@@ -2008,6 +2375,7 @@ void initializeUIKitCompat() {
     registerUIDevice();
     registerUIScreen();
     registerAppleUIKit32StructuralCompat();
+    MosaicUIKitPresenterSetPointerEventCallback(enqueuePresenterPointerEvent, nullptr);
 }
 
 void ensureUIKitCompat() {
@@ -2058,7 +2426,7 @@ void bindAppleUIKit32CompatGuestObject(uintptr_t hostObject, uint32_t guestObjec
 bool installAppleUIKit32CompatGuestCallback(uintptr_t hostObject, std::string_view selector,
                                              size_t objectArgumentCount) {
 #if TARGET_OS_OSX
-    if (hostObject == 0 || selector.empty() || objectArgumentCount > 1U)
+    if (hostObject == 0 || selector.empty() || objectArgumentCount > 2U)
         return false;
     id object = (__bridge id) reinterpret_cast<void*>(hostObject);
     Class cls = object_getClass(object);
@@ -2066,14 +2434,17 @@ bool installAppleUIKit32CompatGuestCallback(uintptr_t hostObject, std::string_vi
         return false;
     const std::string selectorStorage(selector);
     SEL command = sel_registerName(selectorStorage.c_str());
-    const char* encoding = objectArgumentCount == 0U ? "v@:" : "v@:@";
+    const char* encoding = objectArgumentCount == 0U ? "v@:"
+                           : objectArgumentCount == 1U ? "v@:@" : "v@:@@";
     if (Method existing = class_getInstanceMethod(cls, command); existing != nullptr) {
         const char* existingEncoding = method_getTypeEncoding(existing);
         return existingEncoding != nullptr && std::strcmp(existingEncoding, encoding) == 0;
     }
     IMP implementation = objectArgumentCount == 0U
                              ? reinterpret_cast<IMP>(guestCallbackNoArguments)
-                             : reinterpret_cast<IMP>(guestCallbackObjectArgument);
+                         : objectArgumentCount == 1U
+                             ? reinterpret_cast<IMP>(guestCallbackObjectArgument)
+                             : reinterpret_cast<IMP>(guestCallbackTwoObjectArguments);
     return class_addMethod(cls, command, implementation, encoding);
 #else
     (void)hostObject;
@@ -2130,6 +2501,20 @@ bool consumeAppleUIKit32CompatLifecycleRequest(AppleUIKit32LifecycleRequest& req
         return false;
     request = std::move(gLifecycleRequests.front());
     gLifecycleRequests.pop_front();
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool consumeAppleUIKit32CompatBlockRequest(AppleUIKit32BlockRequest& request) {
+    request = {};
+#if TARGET_OS_OSX
+    std::scoped_lock lock(gBlockRequestMutex);
+    if (gBlockRequests.empty())
+        return false;
+    request = gBlockRequests.front();
+    gBlockRequests.pop_front();
     return true;
 #else
     return false;

@@ -31,6 +31,7 @@ public:
     virtual void* createView(const WindowRect& frame) = 0;
     virtual void* createLabel(void* text) = 0;
     virtual void* createButton(void* title, void* guestButton) = 0;
+    virtual void bindSemanticHandle(void*, uint64_t) {}
     virtual void setViewFrame(void* view, const WindowRect& frame) = 0;
     virtual void setWindowFrame(void* window, const WindowRect& frame) {
         setViewFrame(window, frame);
@@ -47,6 +48,7 @@ public:
     virtual void setLabelText(void* label, void* text) = 0;
     virtual void setLabelTextUTF8(void*, std::string_view) {}
     virtual void setLabelAlignment(void* label, uint64_t alignment) = 0;
+    virtual void setLabelTextRGBA(void*, double, double, double, double) {}
     virtual void setViewImageData(void*, const void*, size_t) {}
     virtual void setViewBitmap(void*, const void*, size_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
     virtual void setViewAlpha(void*, double) {}

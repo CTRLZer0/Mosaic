@@ -48,11 +48,17 @@ struct ObjC32HostLifecycleRequest {
     uint32_t guestObject = 0;
     std::string selector;
     uintptr_t hostArgument = 0;
+    uintptr_t hostArgument2 = 0;
 };
 
 struct ObjC32HostTableReloadRequest {
     uint32_t tableGuestObject = 0;
     uint32_t dataSourceGuestObject = 0;
+};
+
+struct ObjC32HostBlockRequest {
+    uint32_t guestBlock = 0;
+    uint32_t guestArgument = 0;
 };
 
 enum class ObjC32HostPixelFormat : uint32_t {
@@ -116,6 +122,10 @@ public:
     // has returned, preventing deferred UIKit/Foundation callbacks from exposing
     // stale host objects to the guest.
     virtual void releaseLifecycleArgument(uintptr_t) {}
+    virtual bool consumeBlockRequest(ObjC32HostBlockRequest& request) {
+        request = {};
+        return false;
+    }
     virtual core::Status installGuestCallback(uintptr_t, std::string_view, size_t) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "host Objective-C guest callbacks are unavailable");

@@ -430,6 +430,8 @@ core::Status Legacy32PlatformRuntime::runUIKitMainLoopSlice(Arm32State& state) {
     if (!status || scheduled) return status;
     status = schedulePendingUIKitTableReload(state, true, scheduled);
     if (!status || scheduled) return status;
+    status = schedulePendingUIKitBlock(state, true, scheduled);
+    if (!status || scheduled) return status;
     status = scheduleDueDeferredObjCCallback(state, scheduled);
     if (!status || scheduled) return status;
     std::this_thread::sleep_for(std::chrono::milliseconds(2));

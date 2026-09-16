@@ -15,11 +15,17 @@ struct AppleUIKit32LifecycleRequest {
     uint32_t guestObject = 0;
     std::string selector;
     uintptr_t hostArgument = 0;
+    uintptr_t hostArgument2 = 0;
 };
 
 struct AppleUIKit32TableReloadRequest {
     uint32_t tableGuestObject = 0;
     uint32_t dataSourceGuestObject = 0;
+};
+
+struct AppleUIKit32BlockRequest {
+    uint32_t guestBlock = 0;
+    uint32_t guestArgument = 0;
 };
 
 Class resolveAppleUIKit32CompatClass(std::string_view className);
@@ -28,6 +34,7 @@ void bindAppleUIKit32CompatGuestObject(uintptr_t hostObject, uint32_t guestObjec
 bool installAppleUIKit32CompatGuestCallback(uintptr_t hostObject, std::string_view selector,
                                              size_t objectArgumentCount);
 bool consumeAppleUIKit32CompatLifecycleRequest(AppleUIKit32LifecycleRequest& request);
+bool consumeAppleUIKit32CompatBlockRequest(AppleUIKit32BlockRequest& request);
 void releaseAppleUIKit32CompatLifecycleArgument(uintptr_t hostArgument);
 void applyAppleUIKit32CompatImageToView(uintptr_t hostView, uintptr_t hostImage);
 bool presentAppleUIKit32CompatBitmap(uintptr_t hostView, std::span<const uint8_t> bytes,

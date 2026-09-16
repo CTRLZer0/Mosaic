@@ -101,6 +101,8 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     core::Status presentGuestLayerContents(uint32_t guestLayer, uint32_t guestImage);
     core::Status schedulePendingUIKitLifecycle(Arm32State& state, bool createContext,
                                                bool& scheduled);
+    core::Status schedulePendingUIKitBlock(Arm32State& state, bool createContext,
+                                           bool& scheduled);
     core::Status schedulePendingUIKitTableReload(Arm32State& state, bool createContext,
                                                  bool& scheduled);
     core::Status scheduleUIKitTableCallback(Arm32State& state);
@@ -242,8 +244,17 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
         uint32_t resultR2 = 0;
         uint32_t resultR3 = 0;
         uintptr_t retainedHostArgument = 0;
+        uintptr_t retainedHostArgument2 = 0;
     };
     std::vector<UIKitLifecycleCallbackContext> uikitLifecycleCallbackStack_;
+    struct UIKitBlockCallbackContext {
+        uint32_t returnAddress = 0;
+        uint32_t resultR0 = 0;
+        uint32_t resultR1 = 0;
+        uint32_t resultR2 = 0;
+        uint32_t resultR3 = 0;
+    };
+    std::vector<UIKitBlockCallbackContext> uikitBlockCallbackStack_;
     struct UIKitTableReloadContext {
         enum class Stage : uint8_t { Sections, Rows, Cell };
         uint32_t returnAddress = 0;

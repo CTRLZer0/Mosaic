@@ -245,11 +245,23 @@ public:
         request.guestObject = appleRequest.guestObject;
         request.selector = std::move(appleRequest.selector);
         request.hostArgument = appleRequest.hostArgument;
+        request.hostArgument2 = appleRequest.hostArgument2;
         return true;
     }
 
     void releaseLifecycleArgument(uintptr_t hostArgument) override {
         detail::releaseAppleUIKit32CompatLifecycleArgument(hostArgument);
+    }
+
+    bool consumeBlockRequest(ObjC32HostBlockRequest& request) override {
+        detail::AppleUIKit32BlockRequest appleRequest;
+        if (!detail::consumeAppleUIKit32CompatBlockRequest(appleRequest)) {
+            request = {};
+            return false;
+        }
+        request.guestBlock = appleRequest.guestBlock;
+        request.guestArgument = appleRequest.guestArgument;
+        return true;
     }
 
     core::Status installGuestCallback(uintptr_t hostObject, std::string_view selector,

@@ -56,6 +56,7 @@ public:
         std::scoped_lock lock(mutex_);
         void* host = platformWindowPresenter().createView(toPlatformRect(rect));
         const MosaicUIKitHandle handle = insert(MOSAIC_UIKIT_OBJECT_VIEW, rect, host);
+        platformWindowPresenter().bindSemanticHandle(host, handle);
         if (presenterTraceEnabled())
             std::fprintf(stderr, "[uikit-presenter] create-view handle=%llu host=%p frame=%.0f,%.0f %.0fx%.0f\n",
                          static_cast<unsigned long long>(handle), host, rect.x, rect.y,
@@ -67,6 +68,7 @@ public:
         std::scoped_lock lock(mutex_);
         void* host = platformWindowPresenter().createLabel(nullptr);
         const MosaicUIKitHandle handle = insert(MOSAIC_UIKIT_OBJECT_LABEL, rect, host);
+        platformWindowPresenter().bindSemanticHandle(host, handle);
         platformWindowPresenter().setViewFrame(host, toPlatformRect(rect));
         platformWindowPresenter().setLabelTextUTF8(host, safeText(text));
         return handle;
@@ -209,6 +211,14 @@ public:
         platformWindowPresenter().setLabelAlignment(state->hostObject, alignment);
     }
 
+    void setLabelTextRGBA(MosaicUIKitHandle label, double red, double green, double blue,
+                          double alpha) {
+        std::scoped_lock lock(mutex_);
+        auto* state = find(label);
+        if (state == nullptr || state->kind != MOSAIC_UIKIT_OBJECT_LABEL) return;
+        platformWindowPresenter().setLabelTextRGBA(state->hostObject, red, green, blue, alpha);
+    }
+
     void setViewImageData(MosaicUIKitHandle object, const void* bytes, size_t length) {
         std::scoped_lock lock(mutex_);
         auto* state = find(object);
@@ -308,6 +318,26 @@ public:
         return state != nullptr ? state->hostObject : nullptr;
     }
 
+    void setPointerEventCallback(MosaicUIKitPointerEventCallback callback, void* context) {
+        std::scoped_lock lock(mutex_);
+        pointerEventCallback_ = callback;
+        pointerEventContext_ = context;
+    }
+
+    void dispatchPointerEvent(MosaicUIKitHandle object, MosaicUIKitPointerPhase phase,
+                              double x, double y, double timestamp) {
+        MosaicUIKitPointerEventCallback callback = nullptr;
+        void* context = nullptr;
+        {
+            std::scoped_lock lock(mutex_);
+            if (find(object) == nullptr) return;
+            callback = pointerEventCallback_;
+            context = pointerEventContext_;
+        }
+        if (callback != nullptr)
+            callback(object, phase, x, y, timestamp, context);
+    }
+
 private:
     struct StoredState : UIKitObjectState {
         MosaicUIKitHandle contentView = 0;
@@ -362,6 +392,8 @@ private:
     std::unordered_map<MosaicUIKitHandle, StoredState> objects_;
     MosaicUIKitHandle nextHandle_ = 1;
     size_t presentedWindowCount_ = 0;
+    MosaicUIKitPointerEventCallback pointerEventCallback_ = nullptr;
+    void* pointerEventContext_ = nullptr;
 };
 
 }  // namespace
@@ -428,6 +460,11 @@ void MosaicUIKitPresenterSetLabelAlignment(MosaicUIKitHandle label, uint64_t ali
     mosaic::appkit::detail::UIKitPresenter::shared().setLabelAlignment(label, alignment);
 }
 
+void MosaicUIKitPresenterSetLabelTextRGBA(MosaicUIKitHandle label, double red, double green,
+                                           double blue, double alpha) {
+    mosaic::appkit::detail::UIKitPresenter::shared().setLabelTextRGBA(label, red, green, blue, alpha);
+}
+
 void MosaicUIKitPresenterSetViewImageData(MosaicUIKitHandle object, const void* bytes, size_t length) {
     mosaic::appkit::detail::UIKitPresenter::shared().setViewImageData(object, bytes, length);
 }
@@ -467,6 +504,18 @@ void MosaicUIKitPresenterPumpEvents(void) {
 
 void MosaicUIKitPresenterRunEventLoop(void) {
     mosaic::appkit::detail::platformWindowPresenter().runEventLoop();
+}
+
+void MosaicUIKitPresenterSetPointerEventCallback(MosaicUIKitPointerEventCallback callback,
+                                                  void* context) {
+    mosaic::appkit::detail::UIKitPresenter::shared().setPointerEventCallback(callback, context);
+}
+
+void MosaicUIKitPresenterDispatchPointerEvent(MosaicUIKitHandle object,
+                                               MosaicUIKitPointerPhase phase,
+                                               double x, double y, double timestamp) {
+    mosaic::appkit::detail::UIKitPresenter::shared().dispatchPointerEvent(
+        object, phase, x, y, timestamp);
 }
 
 MosaicUIKitObjectKind MosaicUIKitPresenterObjectKind(MosaicUIKitHandle object) {

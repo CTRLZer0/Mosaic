@@ -14,9 +14,28 @@
 #include <mosaic/appkit/UIKitPresenter.h>
 
 @interface MosaicFlippedView : NSView
+@property(nonatomic) MosaicUIKitHandle mosaicUIKitHandle;
 @end
 @implementation MosaicFlippedView
 - (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { (void)event; return YES; }
+- (void)dispatchPointer:(NSEvent*)event phase:(MosaicUIKitPointerPhase)phase {
+    if (self.mosaicUIKitHandle == 0) return;
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    MosaicUIKitPresenterDispatchPointerEvent(self.mosaicUIKitHandle, phase, point.x, point.y,
+                                              event.timestamp);
+}
+- (void)mouseDown:(NSEvent*)event { [self dispatchPointer:event phase:MOSAIC_UIKIT_POINTER_BEGAN]; }
+- (void)mouseDragged:(NSEvent*)event { [self dispatchPointer:event phase:MOSAIC_UIKIT_POINTER_MOVED]; }
+- (void)mouseUp:(NSEvent*)event { [self dispatchPointer:event phase:MOSAIC_UIKIT_POINTER_ENDED]; }
+@end
+
+// UIKit UILabel is non-interactive by default. AppKit NSTextField otherwise wins
+// hit-testing and swallows clicks before they can reach the semantic UIView below.
+@interface MosaicPassiveLabel : NSTextField
+@end
+@implementation MosaicPassiveLabel
+- (NSView*)hitTest:(NSPoint)point { (void)point; return nil; }
 @end
 
 @interface MosaicCocoaButtonProxy : NSObject
@@ -95,10 +114,15 @@ public:
 
     void* createLabel(void* text) override {
         NSString* value = text == nullptr ? @"" : (__bridge NSString*)text;
-        NSTextField* label = [NSTextField labelWithString:value];
+        MosaicPassiveLabel* label = [MosaicPassiveLabel labelWithString:value];
         label.lineBreakMode = NSLineBreakByWordWrapping;
         label.maximumNumberOfLines = 0;
         return retainObject(label);
+    }
+
+    void bindSemanticHandle(void* object, uint64_t handle) override {
+        if (object == nullptr || ![(__bridge id)object isKindOfClass:MosaicFlippedView.class]) return;
+        ((__bridge MosaicFlippedView*)object).mosaicUIKitHandle = handle;
     }
 
     void* createButton(void* title, void* guestButton) override {
@@ -185,6 +209,16 @@ public:
         if (label != nullptr && [(__bridge id)label isKindOfClass:NSTextField.class]) {
             ((__bridge NSTextField*)label).alignment = static_cast<NSTextAlignment>(alignment);
         }
+    }
+
+    void setLabelTextRGBA(void* label, double red, double green, double blue,
+                          double alpha) override {
+        if (label == nullptr || ![(__bridge id)label isKindOfClass:NSTextField.class]) return;
+        ((__bridge NSTextField*)label).textColor =
+            [NSColor colorWithSRGBRed:std::clamp(red, 0.0, 1.0)
+                                green:std::clamp(green, 0.0, 1.0)
+                                 blue:std::clamp(blue, 0.0, 1.0)
+                                alpha:std::clamp(alpha, 0.0, 1.0)];
     }
 
     NSView* presentationView(void* object) {
