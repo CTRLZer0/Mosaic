@@ -4,6 +4,7 @@
 
 #if defined(_WIN32)
 #include <array>
+#include <mutex>
 #include <string_view>
 
 #include <mosaic/exec/AArch64GuestExecutor.h>
@@ -21,8 +22,9 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kConstant
 }};
 
 struct State {
-    bool initialized = false;
+    std::once_flag once;
     std::array<uint64_t, kConstants.size()> constantSlots{};
+    bool ready = false;
 };
 
 State& state() {
@@ -36,17 +38,17 @@ std::string_view bareSymbol(std::string_view symbol) {
 
 core::Status ensureState() {
     auto& value = state();
-    if (value.initialized) return core::Status::ok();
-    for (size_t index = 0; index < kConstants.size(); ++index) {
-        value.constantSlots[index] = win32CoreFoundationCreateString(
-            kConstants[index].second, true);
-        if (value.constantSlots[index] == 0) {
-            return core::Status::error(core::StatusCode::ResourceExhausted,
-                                       "ImageIO constant allocation failed");
+    std::call_once(value.once, [&] {
+        value.ready = true;
+        for (size_t index = 0; index < kConstants.size(); ++index) {
+            value.constantSlots[index] = win32CoreFoundationCreateString(
+                kConstants[index].second, true);
+            value.ready = value.ready && value.constantSlots[index] != 0;
         }
-    }
-    value.initialized = true;
-    return core::Status::ok();
+    });
+    return value.ready ? core::Status::ok() :
+        core::Status::error(core::StatusCode::ResourceExhausted,
+                            "ImageIO constant allocation failed");
 }
 
 core::Status unsupportedCodecCall(std::string_view symbol) {
