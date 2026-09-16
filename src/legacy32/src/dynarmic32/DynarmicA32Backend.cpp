@@ -99,6 +99,16 @@ public:
         return std::nullopt;
     }
 
+    void loadThreadState(const Arm32State& state) {
+        tpidrurw_ = state.tpidrurw;
+        tpidruro_ = state.tpidruro;
+    }
+
+    void saveThreadState(Arm32State& state) const {
+        state.tpidrurw = tpidrurw_;
+        state.tpidruro = tpidruro_;
+    }
+
 private:
     static Callback barrier() {
         return Callback{
@@ -279,7 +289,7 @@ private:
     Boundary boundary_;
 };
 
-void loadState(const Arm32State& state, Dynarmic::A32::Jit& cpu) {
+void loadState(const Arm32State& state, Dynarmic::A32::Jit& cpu, UserCP15& cp15) {
     auto& registers = cpu.Regs();
     for (size_t i = 0; i < state.r.size(); ++i) registers[i] = state.r[i];
     registers[13] = state.sp;
@@ -288,9 +298,10 @@ void loadState(const Arm32State& state, Dynarmic::A32::Jit& cpu) {
     cpu.SetCpsr(state.cpsr);
     cpu.ExtRegs() = state.ext;
     cpu.SetFpscr(state.fpscr);
+    cp15.loadThreadState(state);
 }
 
-void saveState(const Dynarmic::A32::Jit& cpu, Arm32State& state) {
+void saveState(const Dynarmic::A32::Jit& cpu, UserCP15& cp15, Arm32State& state) {
     const auto& registers = cpu.Regs();
     for (size_t i = 0; i < state.r.size(); ++i) state.r[i] = registers[i];
     state.sp = registers[13];
@@ -299,6 +310,7 @@ void saveState(const Dynarmic::A32::Jit& cpu, Arm32State& state) {
     state.cpsr = cpu.Cpsr();
     state.ext = cpu.ExtRegs();
     state.fpscr = cpu.Fpscr();
+    cp15.saveThreadState(state);
 }
 
 uint32_t platformTargetForBoundary(const Arm32State& state,
@@ -353,11 +365,12 @@ core::Status DynarmicA32Backend::run(Arm32State& state,
     userConfig.always_little_endian = true;
     userConfig.define_unpredictable_behaviour = false;
     userConfig.enable_cycle_counting = true;
-    userConfig.coprocessors[15] = std::make_shared<UserCP15>();
+    auto cp15 = std::make_shared<UserCP15>();
+    userConfig.coprocessors[15] = cp15;
 
     Dynarmic::A32::Jit cpu(userConfig);
     callbacks.attach(cpu);
-    loadState(state, cpu);
+    loadState(state, cpu, *cp15);
 
     for (;;) {
         callbacks.clearBoundary();
@@ -365,7 +378,7 @@ core::Status DynarmicA32Backend::run(Arm32State& state,
         cpu.ClearHalt(Dynarmic::HaltReason::UserDefined2);
         cpu.ClearHalt(Dynarmic::HaltReason::UserDefined3);
         const Dynarmic::HaltReason halt = cpu.Run();
-        saveState(cpu, state);
+        saveState(cpu, *cp15, state);
         result.finalPC = state.pc;
         result.ticksExecuted = callbacks.ticks();
 
@@ -424,7 +437,7 @@ core::Status DynarmicA32Backend::run(Arm32State& state,
             // forward progress. Renew the watchdog slice while preserving the
             // cumulative tick count for diagnostics and profiling.
             callbacks.resetSliceBudget();
-            loadState(state, cpu);
+            loadState(state, cpu, *cp15);
             continue;
         }
 

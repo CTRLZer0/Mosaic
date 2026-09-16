@@ -50,6 +50,16 @@ public:
     uint32_t invocationCount = 0;
 };
 
+class TLSOverrideRuntime final : public AOT32ExternalRuntime {
+public:
+    static constexpr uint32_t kToken = 0xf1002000U;
+    bool ownsTarget(uint32_t address) const override { return address == kToken; }
+    mosaic::core::Status invoke(uint32_t, Arm32State& state) override {
+        state.tpidrurw = 0x22U;
+        return mosaic::core::Status::ok();
+    }
+};
+
 bool runExitSmoke() {
     GuestAddressSpace sparse;
     const auto rwx = MemoryAccess::Read | MemoryAccess::Write | MemoryAccess::Execute;
@@ -121,6 +131,32 @@ bool runBoundaryWatchdogRefresh() {
            require(result.ticksExecuted > config.tickBudget, "cumulative ticks must exceed one watchdog slice");
 }
 
+bool runTLSBoundaryRestore() {
+    GuestAddressSpace sparse;
+    const auto rwx = MemoryAccess::Read | MemoryAccess::Write | MemoryAccess::Execute;
+    if (!requireStatus(sparse.map(0x5000U, GuestAddressSpace::kPageSize, rwx), "map TLS code")) return false;
+    // mov r0,#0x11 ; mcr TPIDRURW,r0 ; ldr r4,token ; blx r4 ;
+    // mrc r0,TPIDRURW ; mov r12,#1 ; svc #0x80 ; .word token
+    constexpr std::array<uint32_t, 8> words = {
+        0xE3A00011U, 0xEE0D0F50U, 0xE59F400CU, 0xE12FFF34U,
+        0xEE1D0F50U, 0xE3A0C001U, 0xEF000080U, TLSOverrideRuntime::kToken,
+    };
+    const auto bytes = std::as_bytes(std::span(words));
+    if (!requireStatus(sparse.write(0x5000U, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())), "write TLS code")) return false;
+    if (!requireStatus(sparse.protect(0x5000U, GuestAddressSpace::kPageSize, MemoryAccess::Read | MemoryAccess::Execute), "protect TLS code")) return false;
+    AOT32MemoryArena arena;
+    if (!requireStatus(arena.populate(sparse), "populate TLS arena")) return false;
+    mosaic::vfs::VirtualFileSystem vfs;
+    Darwin32SyscallDispatcher syscalls(arena, vfs);
+    TLSOverrideRuntime runtime;
+    Arm32State state; state.pc = 0x5000U;
+    DynarmicA32RunConfig config; config.tickBudget = 1000U; config.externalRuntime = &runtime;
+    DynarmicA32RunResult result;
+    if (!requireStatus(DynarmicA32Backend::run(state, arena, syscalls, config, result), "run TLS guest")) return false;
+    return require(result.exited && result.exitCode == 0x22, "TPIDRURW must follow restored guest thread state") &&
+           require(state.tpidrurw == 0x22U, "saved ARM32 state must preserve TPIDRURW");
+}
+
 bool runNoBoundaryWatchdog() {
     GuestAddressSpace sparse;
     const auto rwx = MemoryAccess::Read | MemoryAccess::Write | MemoryAccess::Execute;
@@ -148,6 +184,7 @@ int main() {
     if (!runExitSmoke()) return 1;
     if (!runConsecutiveTokenBoundary()) return 1;
     if (!runBoundaryWatchdogRefresh()) return 1;
+    if (!runTLSBoundaryRestore()) return 1;
     if (!runNoBoundaryWatchdog()) return 1;
     return 0;
 }

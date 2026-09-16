@@ -24,6 +24,11 @@ struct Arm32State {
     // Apple's ARMv7 VFP calling convention (CGFloat/math arguments and returns).
     std::array<uint32_t, 64> ext{};
     uint32_t fpscr = 0;
+    // ARMv7 user TLS registers are architectural thread state. Darwin libpthread
+    // uses TPIDRURW/TPIDRURO for per-thread runtime data, so cooperative guest
+    // context switches must preserve them just like GPR/VFP state.
+    uint32_t tpidrurw = 0;
+    uint32_t tpidruro = 0;
 
     uint32_t& registerValue(size_t index) {
         if (index < r.size()) return r[index];
@@ -50,6 +55,6 @@ struct Arm32State {
     uint32_t argument(size_t index) const { return index < 4 ? r[index] : 0; }
 };
 
-static_assert(sizeof(Arm32State) == 82 * sizeof(uint32_t));
+static_assert(sizeof(Arm32State) == 84 * sizeof(uint32_t));
 
 }  // namespace mosaic::legacy32
