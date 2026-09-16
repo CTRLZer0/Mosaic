@@ -57,9 +57,10 @@ std::vector<std::uint8_t> makeArchive() {
 
     std::vector<std::uint8_t> classes;
     for (std::string_view name : {"NSObject", "NSString", "NSArray"}) {
-        appendVar(classes, static_cast<std::uint32_t>(name.size()));
+        appendVar(classes, static_cast<std::uint32_t>(name.size() + 1U));
         appendVar(classes, 0);
         classes.insert(classes.end(), name.begin(), name.end());
+        classes.push_back(0);
     }
 
     constexpr std::size_t headerSize = 50;

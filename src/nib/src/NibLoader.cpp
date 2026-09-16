@@ -212,6 +212,10 @@ core::Status parseArchive(std::span<const std::uint8_t> bytes, NibArchive& out) 
         std::span<const std::uint8_t> name;
         if (!classes.readBytes(length, name)) return invalid("NIB class name is truncated");
         record.name.assign(reinterpret_cast<const char*>(name.data()), name.size());
+        while (!record.name.empty() && record.name.back() == '\0')
+            record.name.pop_back();
+        if (record.name.empty() || record.name.find('\0') != std::string::npos)
+            return invalid("NIB class name is empty or contains an embedded NUL");
         out.classes.push_back(std::move(record));
     }
 
