@@ -1,0 +1,8 @@
+---
+archs: [ armv7 ]
+platform: ios
+install-name: /usr/lib/libSystem.B.dylib
+exports:
+  - archs: [ armv7 ]
+    symbols: [ '__NSConcreteGlobalBlock', '__NSConcreteStackBlock', '__Unwind_SjLj_Register', '__Unwind_SjLj_Resume', '__Unwind_SjLj_Unregister', '___stack_chk_fail', '___stack_chk_guard', '_close', '_connect', '_dispatch_once', '_freeaddrinfo', '_getaddrinfo', '_memcpy', '_memset', '_recv', '_send', '_socket', '_strstr', 'dyld_stub_binder' ]
+...
