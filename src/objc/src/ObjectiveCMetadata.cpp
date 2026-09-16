@@ -15,6 +15,20 @@
 
 namespace mosaic::objc::detail {
 
+#if defined(_WIN32) && defined(MOSAIC_USE_LIBOBJC2)
+namespace {
+std::mutex& selectorRegistryMutex() {
+    static auto* value = new std::mutex;
+    return *value;
+}
+
+std::unordered_set<SEL>& selectorRegistry() {
+    static auto* value = new std::unordered_set<SEL>;
+    return *value;
+}
+} // namespace
+#endif
+
 SEL registerSelectorName(std::string_view value) {
 #if defined(__APPLE__)
     const std::string name(value);
@@ -22,7 +36,12 @@ SEL registerSelectorName(std::string_view value) {
 #elif defined(_WIN32) && defined(MOSAIC_USE_LIBOBJC2)
     libobjc2::ensureRuntimeInitialized();
     const std::string name(value);
-    return reinterpret_cast<SEL>(libobjc2::sel_registerName(name.c_str()));
+    SEL selector = reinterpret_cast<SEL>(libobjc2::sel_registerName(name.c_str()));
+    if (selector != nullptr) {
+        std::lock_guard lock(selectorRegistryMutex());
+        selectorRegistry().insert(selector);
+    }
+    return selector;
 #else
     static std::mutex mutex;
     static auto* selectors = new std::unordered_set<std::string>;
@@ -30,6 +49,16 @@ SEL registerSelectorName(std::string_view value) {
     const auto [entry, inserted] = selectors->emplace(value);
     (void)inserted;
     return reinterpret_cast<SEL>(const_cast<char*>(entry->c_str()));
+#endif
+}
+
+bool isRegisteredSelector(SEL selector) {
+    if (selector == nullptr) return false;
+#if defined(_WIN32) && defined(MOSAIC_USE_LIBOBJC2)
+    std::lock_guard lock(selectorRegistryMutex());
+    return selectorRegistry().contains(selector);
+#else
+    return true;
 #endif
 }
 

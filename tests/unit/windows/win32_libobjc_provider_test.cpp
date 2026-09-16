@@ -102,6 +102,10 @@ int main() {
             "dynamic class preserves its Objective-C superclass");
 
     const uint64_t selector = objc::internSelector("answer");
+    require(objc::selectorName(selector) == "answer",
+            "interned selector resolves through the tracked registry");
+    require(objc::selectorName(0x4141414141414141ULL).empty(),
+            "untracked selector is rejected before libobjc2 name lookup");
     status = runtime::bindWin32LibObjCProviderCall(
         "_class_addMethod", bridge, appKit, guestAddress, handled);
     require(status && handled, "class_addMethod binds through libobjc provider");
@@ -112,6 +116,14 @@ int main() {
     status = bridge.dispatch(exec::AArch64HostCallBridge::kFirstService + 1, frame);
     require(status && frame.generalPurpose[0] == 1,
             "class_addMethod installs the guest method in libobjc2");
+
+    frame.generalPurpose[0] = dynamicClass;
+    frame.generalPurpose[1] = 0x4141414141414141ULL;
+    frame.generalPurpose[2] = kGuestImp;
+    frame.generalPurpose[3] = kGuestBase + 64;
+    status = bridge.dispatch(exec::AArch64HostCallBridge::kFirstService + 1, frame);
+    require(!status && status.code == mosaic::core::StatusCode::InvalidArgument,
+            "class_addMethod rejects a non-interned selector before libobjc2");
     status = runtime::bindWin32LibObjCProviderCall(
         "_objc_registerClassPair", bridge, appKit, guestAddress, handled);
     require(status && handled,

@@ -57,6 +57,7 @@ struct CategoryDescriptor {
 };
 
 SEL registerSelectorName(std::string_view name);
+bool isRegisteredSelector(SEL selector);
 const char* selectorName(SEL selector);
 
 struct ProtocolDescriptor {

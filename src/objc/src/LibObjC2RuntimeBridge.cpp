@@ -70,6 +70,10 @@ core::Status installMethods(BridgeState& state, runtime::Class cls,
     }
     for (const auto& method : methods) {
         if (method.selector == nullptr || method.implementation == 0) continue;
+        if (!detail::isRegisteredSelector(method.selector)) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "Objective-C method selector is not interned");
+        }
         const auto selector = reinterpret_cast<runtime::Selector>(method.selector);
         const auto sentinel = &guestMethodSentinel;
         if (replaceExisting) {
@@ -221,14 +225,14 @@ core::Status registerClass(BridgeState& state,
 }  // namespace
 
 uint64_t internSelector(std::string_view name) {
-    runtime::ensureRuntimeInitialized();
-    const std::string terminated(name);
-    return reinterpret_cast<uint64_t>(runtime::sel_registerName(terminated.c_str()));
+    return reinterpret_cast<uint64_t>(detail::registerSelectorName(name));
 }
 
 std::string_view selectorName(uint64_t selector) {
     runtime::ensureRuntimeInitialized();
     if (selector == 0) return {};
+    const auto registered = reinterpret_cast<SEL>(selector);
+    if (!detail::isRegisteredSelector(registered)) return {};
     const char* name = runtime::sel_getName(reinterpret_cast<runtime::Selector>(selector));
     return name != nullptr ? std::string_view(name) : std::string_view{};
 }
@@ -259,6 +263,7 @@ std::optional<ObjectiveCMethodResolution> resolveMethod(
     uint64_t classValue, uint64_t selector, bool classMethod) {
     if (classValue == 0 || selector == 0) return std::nullopt;
     runtime::ensureRuntimeInitialized();
+    if (!detail::isRegisteredSelector(reinterpret_cast<SEL>(selector))) return std::nullopt;
 
     auto& state = bridgeState();
     std::lock_guard lock(state.mutex);
@@ -432,6 +437,10 @@ core::Status addWindowsGuestMethod(void* hostClass, uint64_t selector,
         }
     }
     auto sel = reinterpret_cast<runtime::Selector>(selector);
+    if (!detail::isRegisteredSelector(reinterpret_cast<SEL>(selector))) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "libobjc2 class_addMethod selector is not interned");
+    }
     const std::string types(typeEncoding);
     added = runtime::class_addMethod(cls, sel, &guestMethodSentinel,
                                      types.c_str()) != 0;
@@ -523,6 +532,7 @@ std::optional<ObjectiveCMethodResolution> resolveWindowsHostMethod(
     uint64_t receiver, uint64_t selector) {
     if (receiver == 0 || selector == 0) return std::nullopt;
     runtime::ensureRuntimeInitialized();
+    if (!detail::isRegisteredSelector(reinterpret_cast<SEL>(selector))) return std::nullopt;
     auto& state = bridgeState();
     std::lock_guard lock(state.mutex);
     const auto sel = reinterpret_cast<runtime::Selector>(selector);
@@ -551,6 +561,7 @@ bool getWindowsHostProperty(uint64_t object, uint64_t selector,
     if (object == 0) { result = 0; return true; }
     if (offset < 0) return false;
     runtime::ensureRuntimeInitialized();
+    if (!detail::isRegisteredSelector(reinterpret_cast<SEL>(selector))) return false;
     const auto value = reinterpret_cast<runtime::Object>(object);
     {
         auto& state = bridgeState();
@@ -570,6 +581,7 @@ bool setWindowsHostPropertyAtomicCopy(uint64_t object, uint64_t selector,
                                       uint64_t propertyValue, ptrdiff_t offset) {
     if (object == 0 || offset < 0) return object == 0;
     runtime::ensureRuntimeInitialized();
+    if (!detail::isRegisteredSelector(reinterpret_cast<SEL>(selector))) return false;
     const auto value = reinterpret_cast<runtime::Object>(object);
     const auto property = reinterpret_cast<runtime::Object>(propertyValue);
     {
