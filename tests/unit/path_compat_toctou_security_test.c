@@ -104,7 +104,7 @@ int main(int argc, char** argv) {
         strcmp(argv[1], "fchmodat-absolute") == 0 || strcmp(argv[1], "utimensat-absolute") == 0 ||
         strcmp(argv[1], "mkfifoat-absolute") == 0 || strcmp(argv[1], "fchownat-absolute") == 0 ||
         strcmp(argv[1], "utimes") == 0 || strcmp(argv[1], "lutimes") == 0 ||
-        strcmp(argv[1], "setattrlist") == 0;
+        strcmp(argv[1], "setattrlist") == 0 || strcmp(argv[1], "chdir") == 0;
     if (strstr(argv[1], "create") != NULL || mutationParentSwap) {
         g_parent_swap = 1;
         snprintf(g_backup, sizeof(g_backup), "%s/safe.old", root);
@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
             snprintf(g_target, sizeof(g_target), "%s/new-link", g_safe_dir);
         } else if (strcmp(argv[1], "mkfifoat-absolute") == 0) {
             snprintf(g_target, sizeof(g_target), "%s/new-fifo", g_safe_dir);
-        } else if (strcmp(argv[1], "rmdir") == 0) {
+        } else if (strcmp(argv[1], "rmdir") == 0 || strcmp(argv[1], "chdir") == 0) {
             snprintf(g_target, sizeof(g_target), "%s/subdir", g_safe_dir);
             char external[4096];
             snprintf(external, sizeof(external), "%s/subdir", victimDir);
@@ -150,6 +150,20 @@ int main(int argc, char** argv) {
     setenv("MOSAIC_SANDBOX_USER_READ_ROOTS", g_safe_dir, 1);
     setenv("MOSAIC_SANDBOX_USER_WRITE_ROOTS", g_safe_dir, 1);
     errno = 0;
+    if (strcmp(argv[1], "chdir") == 0) {
+        g_arm = 1;
+        int rc = chdir(g_target); int e = errno;
+        setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
+        char cwd[4096] = {0};
+        if (getcwd(cwd, sizeof(cwd)) == NULL) strcpy(cwd, "<error>");
+        char escaped[4096], anchored[4096];
+        snprintf(escaped, sizeof(escaped), "%s/subdir", victimDir);
+        snprintf(anchored, sizeof(anchored), "%s/subdir", g_backup);
+        printf("chdir rc=%d errno=%d hooked=%d cwd=%s escaped=%s anchored=%s\n",
+               rc, e, g_hooked, cwd, escaped, anchored);
+        return (g_hooked && strcmp(logical_alias(cwd), logical_alias(escaped)) != 0 &&
+                (rc < 0 || strcmp(logical_alias(cwd), logical_alias(anchored)) == 0)) ? 0 : 38;
+    }
     if (strcmp(argv[1], "read") == 0) {
         g_arm = 1;
         int fd = open(g_target, O_RDONLY);

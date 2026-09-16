@@ -997,11 +997,34 @@ DIR* opendir(const char* path) {
         char translated[PATH_MAX]; \
         const char* actual = mosaicTranslatePath(path, translated, sizeof(translated)); \
         if (actual == NULL || !mosaicSandboxAuthorizeFilesystem(permissionOperation, actual)) return -1; \
+        MOSAIC_PATH_COMPAT_AFTER_AUTHORIZATION(actual); \
         return native callargs; \
     }
 
 MOSAIC_ONE_PATH_WRAPPER(access, MosaicAccessFn, (const char* path, int mode), (actual, mode), "metadata")
-MOSAIC_ONE_PATH_WRAPPER(chdir, MosaicChdirFn, (const char* path), (actual), "metadata")
+__attribute__((used, visibility("default")))
+int chdir(const char* path) {
+    MosaicChdirFn native = mosaic_native_chdir();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char translated[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, translated, sizeof(translated));
+    if (actual == NULL) return -1;
+    if (mosaicSandboxFastPathDisabled()) return native(actual);
+    char policyStorage[PATH_MAX];
+    const char* policy = path != NULL && path[0] == '/' ? actual
+        : mosaicOpenAtPolicyPath(AT_FDCWD, path, policyStorage, sizeof(policyStorage));
+    MosaicAnchoredPath anchored;
+    if (policy == NULL || !mosaicPrepareAnchoredFollowingMutation(policy, "metadata", &anchored))
+        return -1;
+    int fd = mosaicOpenAnchoredObject(&anchored);
+    mosaicAnchoredPathClose(&anchored);
+    if (fd < 0) return -1;
+    const int result = fchdir(fd);
+    const int savedErrno = result != 0 ? errno : 0;
+    close(fd);
+    if (result != 0) errno = savedErrno;
+    return result;
+}
 MOSAIC_ONE_PATH_WRAPPER(stat, MosaicStatFn, (const char* path, struct stat* status), (actual, status), "metadata")
 MOSAIC_ONE_PATH_WRAPPER(lstat, MosaicLstatFn, (const char* path, struct stat* status), (actual, status), "metadata")
 __attribute__((used, visibility("default")))
