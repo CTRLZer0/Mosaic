@@ -1,4 +1,4 @@
-#include "runtime/graphics/MosaicQtMachOInspection.h"
+#include <packaging/macho/MosaicMachOInspection.h>
 
 #include <cassert>
 #include <cstdint>
@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-namespace qt_macho = mosaic::mobile::qt_macho;
+namespace macho = mosaic::mobile::macho_inspection;
 
 static size_t align8(size_t value) {
     return (value + 7u) & ~size_t{7u};
@@ -62,21 +62,23 @@ int main() {
     const auto qtCore = dylibImage("@rpath/QtCore.framework/Versions/A/QtCore", kQtVersion);
     const auto qcocoa = dylibImage("@rpath/platforms/libqcocoa.dylib", 0);
 
-    const auto qtRange = qt_macho::arm64Slice(qtCore);
+    const auto qtRange = macho::arm64Slice(qtCore);
     assert(qtRange.has_value() && qtRange->offset == 0 && qtRange->size == qtCore.size());
-    const auto detectedVersion = qt_macho::qtCoreCurrentVersion(qtCore);
+    const auto detectedVersion = macho::qtCoreCurrentVersion(qtCore);
     assert(detectedVersion.has_value() && *detectedVersion == kQtVersion);
-    assert(qt_macho::isQCocoa(qcocoa));
+    assert(macho::isQCocoa(qcocoa));
+    assert(macho::hasValidDylibIdentifier(qcocoa));
 
     std::vector<uint8_t> misalignedStorage(qtCore.size() + 1u, 0);
     std::memcpy(misalignedStorage.data() + 1u, qtCore.data(), qtCore.size());
     const std::span<const uint8_t> misaligned(misalignedStorage.data() + 1u, qtCore.size());
-    assert(qt_macho::arm64Slice(misaligned).has_value());
-    assert(qt_macho::qtCoreCurrentVersion(misaligned) == kQtVersion);
+    assert(macho::arm64Slice(misaligned).has_value());
+    assert(macho::qtCoreCurrentVersion(misaligned) == kQtVersion);
 
     const auto malformed = malformedMisalignedCommands();
-    assert(!qt_macho::qtCoreCurrentVersion(malformed).has_value());
-    assert(!qt_macho::isQCocoa(malformed));
-    std::cout << "Qt QPA Mach-O inspection security contracts passed\n";
+    assert(!macho::qtCoreCurrentVersion(malformed).has_value());
+    assert(!macho::isQCocoa(malformed));
+    assert(!macho::hasValidDylibIdentifier(malformed));
+    std::cout << "mobile Mach-O inspection security contracts passed\n";
     return 0;
 }

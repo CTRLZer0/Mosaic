@@ -16,6 +16,7 @@
 
 #import "MosaicCertificate.h"
 #import "MosaicMachO.h"
+#include "MosaicMachOInspection.h"
 #import "MosaicQtQPAStaging.h"
 #import "MosaicSigner.h"
 #import "MosaicLocalization.h"
@@ -129,81 +130,32 @@ static NSDictionary* GuestInfoDictionary(NSString* bundlePath) {
     return InspectGuestBundle(bundlePath, layout, nil) ? layout.info : @{};
 }
 
+static std::span<const uint8_t> GuestDataBytes(NSData* data) {
+    return std::span<const uint8_t>(static_cast<const uint8_t*>(data.bytes),
+                                    static_cast<size_t>(data.length));
+}
+
+static NSData* ARM64MachOSlice(NSData* file) {
+    if (file == nil) return nil;
+    const auto slice = mosaic::mobile::macho_inspection::arm64Slice(GuestDataBytes(file));
+    if (!slice.has_value()) return nil;
+    if (slice->offset == 0 && slice->size == static_cast<size_t>(file.length)) return file;
+    return [file subdataWithRange:NSMakeRange(static_cast<NSUInteger>(slice->offset),
+                                               static_cast<NSUInteger>(slice->size))];
+}
+
 static NSData* GuestExecutableSlice(NSString* bundlePath, NSError** error) {
     NSString* executablePath = GuestExecutablePath(bundlePath);
     NSData* file = executablePath != nil
         ? [NSData dataWithContentsOfFile:executablePath options:NSDataReadingMappedIfSafe error:error]
         : nil;
-    if (file.length < sizeof(uint32_t)) {
-        if (error != nullptr && *error == nil) {
-            *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:3 userInfo:@{
-                NSLocalizedDescriptionKey : MOSAICL(@"runtime.preparation.guest_executable_is_missing_or_truncated")
-            }];
-        }
-        return nil;
-    }
-
-    const uint8_t* bytes = static_cast<const uint8_t*>(file.bytes);
-    const uint32_t magic = *reinterpret_cast<const uint32_t*>(bytes);
-    if (magic == MH_MAGIC_64) {
-        const auto* thin = reinterpret_cast<const mach_header_64*>(bytes);
-        if (thin->cputype == CPU_TYPE_ARM64) return file;
-        if (error != nullptr) {
-            *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:4 userInfo:@{
-                NSLocalizedDescriptionKey : @"L'eseguibile guest non è ARM64."
-            }];
-        }
-        return nil;
-    }
-    if (magic != FAT_MAGIC && magic != FAT_CIGAM &&
-        magic != FAT_MAGIC_64 && magic != FAT_CIGAM_64) {
-        if (error != nullptr) {
-            *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:4 userInfo:@{
-                NSLocalizedDescriptionKey : MOSAICL(@"runtime.preparation.the_guest_executable_is_not_an_arm64_mach_o")
-            }];
-        }
-        return nil;
-    }
-
-    const BOOL swapped = magic == FAT_CIGAM || magic == FAT_CIGAM_64;
-    const BOOL wide = magic == FAT_MAGIC_64 || magic == FAT_CIGAM_64;
-    const auto* header = reinterpret_cast<const fat_header*>(bytes);
-    const uint32_t count = swapped ? CFSwapInt32BigToHost(header->nfat_arch) : header->nfat_arch;
-    const uint64_t tableSize = sizeof(fat_header) +
-        static_cast<uint64_t>(count) * (wide ? sizeof(fat_arch_64) : sizeof(fat_arch));
-    if (count == 0 || count > 64 || tableSize > file.length) {
-        if (error != nullptr) {
-            *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:5 userInfo:@{
-                NSLocalizedDescriptionKey : MOSAICL(@"runtime.preparation.invalid_universal_mach_o_table")
-            }];
-        }
-        return nil;
-    }
-
-    for (uint32_t index = 0; index < count; ++index) {
-        uint32_t cpuType = 0;
-        uint64_t offset = 0;
-        uint64_t size = 0;
-        if (wide) {
-            const auto* arch = reinterpret_cast<const fat_arch_64*>(bytes + sizeof(fat_header)) + index;
-            cpuType = swapped ? CFSwapInt32BigToHost(arch->cputype) : arch->cputype;
-            offset = swapped ? CFSwapInt64BigToHost(arch->offset) : arch->offset;
-            size = swapped ? CFSwapInt64BigToHost(arch->size) : arch->size;
-        } else {
-            const auto* arch = reinterpret_cast<const fat_arch*>(bytes + sizeof(fat_header)) + index;
-            cpuType = swapped ? CFSwapInt32BigToHost(arch->cputype) : arch->cputype;
-            offset = swapped ? CFSwapInt32BigToHost(arch->offset) : arch->offset;
-            size = swapped ? CFSwapInt32BigToHost(arch->size) : arch->size;
-        }
-        if (cpuType != CPU_TYPE_ARM64) continue;
-        if (offset > file.length || size > file.length - offset) break;
-        return [file subdataWithRange:NSMakeRange(static_cast<NSUInteger>(offset),
-                                                   static_cast<NSUInteger>(size))];
-    }
-
-    if (error != nullptr) {
+    NSData* slice = ARM64MachOSlice(file);
+    if (slice != nil) return slice;
+    if (error != nullptr && *error == nil) {
         *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:6 userInfo:@{
-            NSLocalizedDescriptionKey : MOSAICL(@"runtime.preparation.the_bundle_does_not_contain_an_arm64_slice")
+            NSLocalizedDescriptionKey : file.length < sizeof(uint32_t)
+                ? MOSAICL(@"runtime.preparation.guest_executable_is_missing_or_truncated")
+                : MOSAICL(@"runtime.preparation.the_bundle_does_not_contain_an_arm64_slice")
         }];
     }
     return nil;
@@ -216,31 +168,12 @@ static BOOL CachedDylibUsable(NSString* dylibPath,
                                                         encoding:NSUTF8StringEncoding error:nil];
     if (![cachedVersion isEqualToString:expectedVersion]) return NO;
     NSData* data = [NSData dataWithContentsOfFile:dylibPath options:NSDataReadingMappedIfSafe error:nil];
-    if (data.length < sizeof(mach_header_64)) return NO;
-    const auto* header = static_cast<const mach_header_64*>(data.bytes);
-    if (header->magic != MH_MAGIC_64 || header->filetype != MH_DYLIB) return NO;
-    if ((header->flags & kMHNoDynamicAccess) != 0 ||
-        header->sizeofcmds > data.length - sizeof(*header)) return NO;
-
-    const uint8_t* cursor = static_cast<const uint8_t*>(data.bytes) + sizeof(*header);
-    const uint8_t* commandsEnd = cursor + header->sizeofcmds;
-    BOOL hasValidInstallName = NO;
-    for (uint32_t index = 0; index < header->ncmds; ++index) {
-        if (static_cast<size_t>(commandsEnd - cursor) < sizeof(load_command)) return NO;
-        const auto* command = reinterpret_cast<const load_command*>(cursor);
-        if (command->cmdsize < sizeof(load_command) ||
-            command->cmdsize > static_cast<uint32_t>(commandsEnd - cursor)) return NO;
-        if (command->cmd == LC_ID_DYLIB) {
-            if (command->cmdsize < sizeof(dylib_command)) return NO;
-            const auto* dylib = reinterpret_cast<const dylib_command*>(cursor);
-            const uint32_t nameOffset = dylib->dylib.name.offset;
-            if (nameOffset >= command->cmdsize ||
-                std::memchr(cursor + nameOffset, '\0', command->cmdsize - nameOffset) == nullptr) return NO;
-            hasValidInstallName = YES;
-        }
-        cursor += command->cmdsize;
-    }
-    return cursor == commandsEnd && hasValidInstallName;
+    if (data == nil) return NO;
+    const auto bytes = GuestDataBytes(data);
+    const auto table = mosaic::mobile::macho_inspection::commandTable(bytes);
+    if (!table.has_value() || table->header.filetype != MH_DYLIB ||
+        (table->header.flags & kMHNoDynamicAccess) != 0) return NO;
+    return mosaic::mobile::macho_inspection::hasValidDylibIdentifier(bytes);
 }
 
 static NSString* SignedDylibPath(NSString* bundlePath, NSString* cacheTag) {
@@ -263,44 +196,7 @@ static NSString* SignedDylibPath(NSString* bundlePath, NSString* cacheTag) {
 #if TARGET_OS_IOS
 static NSData* OptionalARM64MachOSlice(NSString* path) {
     NSData* file = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
-    if (file.length < sizeof(mach_header_64)) return nil;
-    const uint8_t* bytes = static_cast<const uint8_t*>(file.bytes);
-    const uint32_t magic = *reinterpret_cast<const uint32_t*>(bytes);
-    if (magic == MH_MAGIC_64) {
-        const auto* header = reinterpret_cast<const mach_header_64*>(bytes);
-        return header->cputype == CPU_TYPE_ARM64 ? file : nil;
-    }
-    if (magic != FAT_MAGIC && magic != FAT_CIGAM && magic != FAT_MAGIC_64 && magic != FAT_CIGAM_64)
-        return nil;
-
-    const BOOL swapped = magic == FAT_CIGAM || magic == FAT_CIGAM_64;
-    const BOOL wide = magic == FAT_MAGIC_64 || magic == FAT_CIGAM_64;
-    const auto* header = reinterpret_cast<const fat_header*>(bytes);
-    const uint32_t count = swapped ? CFSwapInt32BigToHost(header->nfat_arch) : header->nfat_arch;
-    const uint64_t tableSize = sizeof(fat_header) +
-        static_cast<uint64_t>(count) * (wide ? sizeof(fat_arch_64) : sizeof(fat_arch));
-    if (count == 0 || count > 64 || tableSize > file.length) return nil;
-
-    for (uint32_t index = 0; index < count; ++index) {
-        uint32_t cpuType = 0;
-        uint64_t offset = 0;
-        uint64_t size = 0;
-        if (wide) {
-            const auto* arch = reinterpret_cast<const fat_arch_64*>(bytes + sizeof(fat_header)) + index;
-            cpuType = swapped ? CFSwapInt32BigToHost(arch->cputype) : arch->cputype;
-            offset = swapped ? CFSwapInt64BigToHost(arch->offset) : arch->offset;
-            size = swapped ? CFSwapInt64BigToHost(arch->size) : arch->size;
-        } else {
-            const auto* arch = reinterpret_cast<const fat_arch*>(bytes + sizeof(fat_header)) + index;
-            cpuType = swapped ? CFSwapInt32BigToHost(arch->cputype) : arch->cputype;
-            offset = swapped ? CFSwapInt32BigToHost(arch->offset) : arch->offset;
-            size = swapped ? CFSwapInt32BigToHost(arch->size) : arch->size;
-        }
-        if (cpuType == CPU_TYPE_ARM64 && offset <= file.length && size <= file.length - offset)
-            return [file subdataWithRange:NSMakeRange(static_cast<NSUInteger>(offset),
-                                                       static_cast<NSUInteger>(size))];
-    }
-    return nil;
+    return ARM64MachOSlice(file);
 }
 
 static BOOL NativeUIKitSecondaryBundleRelativePath(NSString* relative) {
@@ -652,7 +548,6 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
                     image, relative, temporaryBundle, &qpaDiagnostic);
                 if (qpaReplacement != nil) {
                     image = qpaReplacement;
-                    info = MOSAICParseMachO(image, nil);
                     ++qtQPAReplacementCount;
                     if (outputHandler != nil) {
                         outputHandler([NSString stringWithFormat:@"[MosaicQtQPA] %@",
@@ -680,7 +575,6 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
                 NSData* msysReplacement = OptionalARM64MachOSlice(runnerMSys);
                 if (msysReplacement != nil) {
                     image = msysReplacement;
-                    info = MOSAICParseMachO(image, nil);
                     ++msysRefreshCount;
                     if (outputHandler != nil) {
                         outputHandler(

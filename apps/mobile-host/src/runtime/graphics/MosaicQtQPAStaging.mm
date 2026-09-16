@@ -7,7 +7,7 @@
  */
 #import "MosaicQtQPAStaging.h"
 #import "MosaicQtQPAResolver.h"
-#import "MosaicQtMachOInspection.h"
+#include "MosaicMachOInspection.h"
 #import "MosaicLocalization.h"
 
 #include <mosaic/platform/Crypto.h>
@@ -53,7 +53,7 @@ static std::span<const uint8_t> DataBytes(NSData* data) {
 
 static NSData* ARM64Slice(NSData* file) {
     if (file == nil) return nil;
-    const auto slice = mosaic::mobile::qt_macho::arm64Slice(DataBytes(file));
+    const auto slice = mosaic::mobile::macho_inspection::arm64Slice(DataBytes(file));
     if (!slice.has_value()) return nil;
     if (slice->offset == 0 && slice->size == static_cast<size_t>(file.length)) return file;
     return [file subdataWithRange:NSMakeRange(static_cast<NSUInteger>(slice->offset),
@@ -62,14 +62,14 @@ static NSData* ARM64Slice(NSData* file) {
 
 static std::optional<QtVersion> QtCoreVersionFromMachO(NSData* image) {
     if (image == nil) return std::nullopt;
-    const auto currentVersion = mosaic::mobile::qt_macho::qtCoreCurrentVersion(DataBytes(image));
+    const auto currentVersion = mosaic::mobile::macho_inspection::qtCoreCurrentVersion(DataBytes(image));
     if (!currentVersion.has_value()) return std::nullopt;
     const QtVersion version = mosaic::compatibility::decodeMachODylibVersion(*currentVersion);
     return version.major == 6 ? std::optional<QtVersion>(version) : std::nullopt;
 }
 
 static bool IsQCocoaMachO(NSData* image) {
-    return image != nil && mosaic::mobile::qt_macho::isQCocoa(DataBytes(image));
+    return image != nil && mosaic::mobile::macho_inspection::isQCocoa(DataBytes(image));
 }
 
 static BOOL FailStagingClosed(void (^outputHandler)(NSString*), NSError** error,

@@ -11,7 +11,7 @@
 #include <span>
 #include <string_view>
 
-namespace mosaic::mobile::qt_macho {
+namespace mosaic::mobile::macho_inspection {
 
 struct SliceRange {
     size_t offset = 0;
@@ -139,6 +139,24 @@ inline bool readDylibIdentity(const CommandTable& table, size_t offset, const lo
     return true;
 }
 
+inline bool hasValidDylibIdentifier(std::span<const uint8_t> bytes) {
+    const auto parsed = commandTable(bytes);
+    if (!parsed.has_value()) return false;
+    size_t cursor = parsed->begin;
+    bool found = false;
+    for (uint32_t index = 0; index < parsed->header.ncmds; ++index) {
+        load_command command{};
+        if (!readLoadCommand(*parsed, cursor, command)) return false;
+        if (command.cmd == LC_ID_DYLIB) {
+            std::string_view identity;
+            if (!readDylibIdentity(*parsed, cursor, command, identity)) return false;
+            found = true;
+        }
+        cursor += command.cmdsize;
+    }
+    return cursor == parsed->end && found;
+}
+
 inline std::optional<uint32_t> qtCoreCurrentVersion(std::span<const uint8_t> bytes) {
     const auto parsed = commandTable(bytes);
     if (!parsed.has_value())
@@ -192,4 +210,4 @@ inline bool isQCocoa(std::span<const uint8_t> bytes) {
     return cursor == parsed->end && qcocoa;
 }
 
-} // namespace mosaic::mobile::qt_macho
+} // namespace mosaic::mobile::macho_inspection
