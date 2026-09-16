@@ -35,6 +35,14 @@ static void AppendCPIOEntry(NSMutableData* archive, NSString* name,
     AppendPadding4(archive);
 }
 
+static NSData* MakeCPIOWithDirectoryPayload(void) {
+    NSMutableData* archive = [NSMutableData data];
+    AppendCPIOEntry(archive, @"dir", 10, 0040755, 1,
+                    [@"unexpected-directory-data" dataUsingEncoding:NSUTF8StringEncoding]);
+    AppendCPIOEntry(archive, @"TRAILER!!!", 11, 0, 1, [NSData data]);
+    return archive;
+}
+
 static NSData* MakeCPIO(void) {
     NSMutableData* archive = [NSMutableData data];
     NSData* payload = [@"PWN!" dataUsingEncoding:NSUTF8StringEncoding];
@@ -106,6 +114,9 @@ int main(void) {
         NSURL* cpioURL = [NSURL fileURLWithPath:@"/tmp/mosaic-security.cpio"];
         NSURL* xarURL = [NSURL fileURLWithPath:@"/tmp/mosaic-security.xar"];
         Require([MakeCPIO() writeToURL:cpioURL atomically:YES], @"cannot write CPIO fixture");
+        NSURL* malformedDirectoryCPIO = [NSURL fileURLWithPath:@"/tmp/mosaic-directory-payload.cpio"];
+        Require([MakeCPIOWithDirectoryPayload() writeToURL:malformedDirectoryCPIO atomically:YES],
+                @"cannot write malformed directory CPIO fixture");
         Require([MakeXAR() writeToURL:xarURL atomically:YES], @"cannot write XAR fixture");
 
         NSURL* destination = nil;
@@ -117,6 +128,13 @@ int main(void) {
         BOOL cpioEscaped = [fm fileExistsAtPath:[[victim URLByAppendingPathComponent:@"owned.txt"] path]];
         Require(!cpioEscaped, @"CPIO extraction escaped through a destination symlink");
         Require(!cpioOK, @"CPIO symlink attack should fail closed");
+
+        NSURL* malformedDestination = [NSURL fileURLWithPath:@"/tmp/mosaic-cpio-directory-payload" isDirectory:YES];
+        [fm removeItemAtURL:malformedDestination error:nil];
+        error = nil;
+        Require(![MOSAICPayload extractCPIOAtURL:malformedDirectoryCPIO
+                                      toDirectory:malformedDestination error:&error],
+                @"CPIO directory entries with payload bytes must fail closed");
 
         PrepareEscapeTree([NSURL fileURLWithPath:@"/tmp/mosaic-xar-security" isDirectory:YES],
                           &destination, &victim);

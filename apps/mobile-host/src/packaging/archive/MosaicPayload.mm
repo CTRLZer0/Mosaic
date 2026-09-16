@@ -354,11 +354,15 @@ static BOOL MOSAICSkipPadding(NSFileHandle* input, uint64_t logicalOffset, NSErr
             }
             const uint32_t type = mode & 0170000u;
             if (type == 0040000u) {
+                if (fileSize != 0) {
+                    ok = NO;
+                    if (error) *error = MOSAICPayloadError(35, @"Directory CPIO con payload dati non valido.");
+                    break;
+                }
                 if (!MOSAICSecureEnsureExtractionDirectory(destinationDirectory, safePath)) {
                     ok = NO; if (error) *error = MOSAICPayloadError(34, @"Directory CPIO non sicura."); break;
                 }
                 [directoryModes addObject:@{ @"path" : safePath, @"mode" : @(mode & 07777u) }];
-                if (fileSize > 0 && MOSAICReadExact(input, (NSUInteger)fileSize) == nil) { ok = NO; break; }
             } else if (type == 0100000u) {
                 const BOOL hardlinkOnly = nlink > 1 && fileSize == 0;
                 if (hardlinkOnly) {
