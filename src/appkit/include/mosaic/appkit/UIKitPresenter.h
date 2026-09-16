@@ -29,6 +29,7 @@ typedef enum MosaicUIKitObjectKind {
 typedef enum MosaicUIKitPixelFormat {
     MOSAIC_UIKIT_PIXEL_FORMAT_INVALID = 0,
     MOSAIC_UIKIT_PIXEL_FORMAT_XRGB1555_LE = 1,
+    MOSAIC_UIKIT_PIXEL_FORMAT_RGBA8888 = 2,
 } MosaicUIKitPixelFormat;
 
 typedef enum MosaicUIKitSubviewPlacement {

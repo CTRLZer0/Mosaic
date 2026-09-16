@@ -2110,6 +2110,8 @@ bool presentAppleUIKit32CompatBitmap(uintptr_t hostView, std::span<const uint8_t
     MosaicUIKitPixelFormat format = MOSAIC_UIKIT_PIXEL_FORMAT_INVALID;
     if (pixelFormat == static_cast<uint32_t>(ObjC32HostPixelFormat::XRGB1555LE))
         format = MOSAIC_UIKIT_PIXEL_FORMAT_XRGB1555_LE;
+    else if (pixelFormat == static_cast<uint32_t>(ObjC32HostPixelFormat::RGBA8888))
+        format = MOSAIC_UIKIT_PIXEL_FORMAT_RGBA8888;
     if (format == MOSAIC_UIKIT_PIXEL_FORMAT_INVALID) return false;
     MosaicUIKitPresenterSetViewBitmap(handle, bytes.data(), bytes.size(), width, height, bytesPerRow,
                                       format);

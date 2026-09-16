@@ -126,6 +126,10 @@ add_executable(mosaic_legacy32_platform_runtime_test legacy32_platform_runtime_t
 target_link_libraries(mosaic_legacy32_platform_runtime_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_platform_runtime_contracts COMMAND mosaic_legacy32_platform_runtime_test)
 
+add_executable(mosaic_legacy32_coregraphics_runtime_test legacy32_coregraphics_runtime_test.cpp)
+target_link_libraries(mosaic_legacy32_coregraphics_runtime_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_coregraphics_runtime_contracts COMMAND mosaic_legacy32_coregraphics_runtime_test)
+
 add_executable(mosaic_legacy32_socket_table_test legacy32_socket_table_test.cpp)
 target_link_libraries(mosaic_legacy32_socket_table_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_socket_table_contracts COMMAND mosaic_legacy32_socket_table_test)
@@ -182,6 +186,7 @@ set(_mosaic_legacy32_contract_targets
     mosaic_legacy32_compiler_forms_test
     mosaic_legacy32_c_abi_catalog_test
     mosaic_legacy32_platform_runtime_test
+    mosaic_legacy32_coregraphics_runtime_test
     mosaic_legacy32_socket_table_test
     mosaic_legacy32_foundation_file_bridge_test)
 if(MOSAIC_ENABLE_LEGACY32_DBT)

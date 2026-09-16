@@ -491,7 +491,7 @@ Legacy32PlatformRuntime::Legacy32PlatformRuntime(
     : imports_(imports), memory_(memory), objcRuntime_(std::move(objcRuntime)),
       objcCatalog_(std::move(objcCatalog)), cAbiCatalog_(std::move(cAbiCatalog)), heap_(memory),
       audioQueue_(memory, heap_), cxxAbi_(memory, imports), stdlib_(memory),
-      cAbiRecipes_(memory, heap_, files), files_(files),
+      cAbiRecipes_(memory, heap_, files), coreGraphics_(memory), files_(files),
       guestBundlePath_(std::move(guestBundlePath)),
       mainStoryboardName_(std::move(mainStoryboardName)) {
     if (files_ != nullptr)
@@ -763,55 +763,34 @@ core::Status Legacy32PlatformRuntime::presentGuestLayerContents(uint32_t guestLa
     const auto viewIt = guestLayerViews_.find(guestLayer);
     if (viewIt == guestLayerViews_.end())
         return unsupported("Legacy32 CALayer contents has no owning guest view");
-    const auto imageIt = guestBitmapImages_.find(guestImage);
-    if (imageIt == guestBitmapImages_.end())
-        return unsupported("Legacy32 CALayer contents is not a guest bitmap image");
-    const auto contextIt = guestBitmapContexts_.find(imageIt->second);
-    if (contextIt == guestBitmapContexts_.end())
-        return core::Status::error(core::StatusCode::IntegrityFailure,
-                                   "Legacy32 guest bitmap image lost its context");
-    const auto& bitmap = contextIt->second;
-    if (bitmap.bitsPerComponent != 5U || bitmap.width == 0U || bitmap.height == 0U ||
-        bitmap.bytesPerRow < bitmap.width * 2U) {
-        return unsupported("Legacy32 bitmap format is not supported by the presenter");
-    }
-    const uint64_t byteCount64 = static_cast<uint64_t>(bitmap.bytesPerRow) * bitmap.height;
-    if (byteCount64 == 0U || byteCount64 > kMaximumHostBufferMirror ||
-        byteCount64 > std::numeric_limits<size_t>::max()) {
-        return core::Status::error(core::StatusCode::ResourceExhausted,
-                                   "Legacy32 bitmap exceeds presentation safety limit");
-    }
-    const size_t byteCount = static_cast<size_t>(byteCount64);
-    auto status = memory_.validate(bitmap.data, byteCount, MemoryAccess::Read);
-    if (!status)
-        return status;
-    std::vector<uint8_t> bytes(byteCount);
-    status = memory_.read(bitmap.data, bytes);
-    if (!status)
-        return status;
+
+    Legacy32CoreGraphicsSurface surface;
+    auto status = coreGraphics_.snapshotImage(guestImage, surface);
+    if (!status) return status;
+    if (surface.bytes.empty() || surface.width == 0U || surface.height == 0U)
+        return invalid("Legacy32 CoreGraphics produced an empty layer surface");
+
     if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE");
         trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
         uint32_t checksum = 2166136261u;
-        uint16_t first = 0, middle = 0, last = 0;
-        for (const uint8_t byte : bytes) checksum = (checksum ^ byte) * 16777619u;
-        if (bytes.size() >= 2) std::memcpy(&first, bytes.data(), 2);
-        if (bytes.size() >= 4) std::memcpy(&middle, bytes.data() + (bytes.size()/2 & ~size_t{1}), 2);
-        if (bytes.size() >= 2) std::memcpy(&last, bytes.data() + bytes.size() - 2, 2);
+        for (const uint8_t byte : surface.bytes) checksum = (checksum ^ byte) * 16777619u;
         std::fprintf(stderr,
-                     "[legacy32-uikit-layer] bitmap data=%08x size=%ux%u row=%u bytes=%zu crc=%08x samples=%04x,%04x,%04x\n",
-                     bitmap.data, bitmap.width, bitmap.height, bitmap.bytesPerRow, bytes.size(),
-                     checksum, first, middle, last);
+                     "[legacy32-uikit-layer] surface size=%ux%u row=%u bytes=%zu format=%u crc=%08x\n",
+                     surface.width, surface.height, surface.bytesPerRow, surface.bytes.size(),
+                     static_cast<unsigned>(surface.format), checksum);
     }
 
     uintptr_t hostView = 0U;
     ObjC32ProxyKind kind = ObjC32ProxyKind::Object;
     status = resolveReceiver(viewIt->second, hostView, kind);
-    if (!status)
-        return status;
+    if (!status) return status;
     if (kind != ObjC32ProxyKind::Object || hostView == 0U || !objcRuntime_)
         return unsupported("Legacy32 bitmap owner has no host UIKit shadow");
-    return objcRuntime_->presentBitmap(hostView, bytes, bitmap.width, bitmap.height,
-                                       bitmap.bytesPerRow, ObjC32HostPixelFormat::XRGB1555LE);
+    const auto format = surface.format == Legacy32CoreGraphicsPixelFormat::XRGB1555LE
+                            ? ObjC32HostPixelFormat::XRGB1555LE
+                            : ObjC32HostPixelFormat::RGBA8888;
+    return objcRuntime_->presentBitmap(hostView, surface.bytes, surface.width, surface.height,
+                                       surface.bytesPerRow, format);
 }
 
 core::Status Legacy32PlatformRuntime::schedulePendingUIKitLifecycle(Arm32State& state,
@@ -2611,7 +2590,7 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
                     return status;
             }
             if (!structureReturn && selectorName == "setContents:" &&
-                guestLayerViews_.contains(receiverValue) && guestBitmapImages_.contains(state.r[2])) {
+                guestLayerViews_.contains(receiverValue) && coreGraphics_.ownsHandle(state.r[2])) {
                 status = presentGuestLayerContents(receiverValue, state.r[2]);
                 if (!status)
                     return status;
@@ -3912,87 +3891,8 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
         if (recipeStatus || recipeStatus.code != core::StatusCode::Unsupported)
             return recipeStatus;
     }
-    auto allocateCoreGraphicsHandle = [this](uint32_t& handle) -> core::Status {
-        if (!freeCoreGraphicsHandles_.empty()) {
-            handle = freeCoreGraphicsHandles_.back();
-            freeCoreGraphicsHandles_.pop_back();
-            return core::Status::ok();
-        }
-        if (nextCoreGraphicsHandle_ < 0xf0ff0004U) {
-            return core::Status::error(core::StatusCode::ResourceExhausted,
-                                       "Legacy32 CoreGraphics handle range exhausted");
-        }
-        handle = nextCoreGraphicsHandle_;
-        nextCoreGraphicsHandle_ -= 4U;
-        return core::Status::ok();
-    };
-    constexpr uint32_t kDeviceRGBColorSpace = 0xf0ff0ffcU;
-    if (symbol == "CGColorSpaceCreateDeviceRGB") {
-        state.r[0] = kDeviceRGBColorSpace;
-        return core::Status::ok();
-    }
-    if (symbol == "CGColorSpaceRelease")
-        return core::Status::ok();
-    if (symbol == "CGBitmapContextCreate") {
-        uint32_t bytesPerRow = 0U, colorSpace = 0U, bitmapInfo = 0U;
-        auto status = readGuestU32(memory_, state.sp, bytesPerRow);
-        if (!status) return status;
-        status = readGuestU32(memory_, state.sp + 4U, colorSpace);
-        if (!status) return status;
-        status = readGuestU32(memory_, state.sp + 8U, bitmapInfo);
-        if (!status) return status;
-        const uint32_t data = state.r[0];
-        const uint32_t width = state.r[1];
-        const uint32_t height = state.r[2];
-        const uint32_t bitsPerComponent = state.r[3];
-        if (data == 0U || width == 0U || height == 0U || bytesPerRow == 0U ||
-            width > 16384U || height > 16384U || bitsPerComponent == 0U ||
-            bitsPerComponent > 16U) {
-            state.r[0] = 0U;
-            return core::Status::ok();
-        }
-        const uint64_t byteCount = static_cast<uint64_t>(bytesPerRow) * height;
-        if (byteCount > kMaximumHostBufferMirror || byteCount > std::numeric_limits<size_t>::max()) {
-            return core::Status::error(core::StatusCode::ResourceExhausted,
-                                       "Legacy32 CGBitmapContext exceeds safety limit");
-        }
-        status = memory_.validate(data, static_cast<size_t>(byteCount), MemoryAccess::Read);
-        if (!status)
-            return status;
-        if (colorSpace != 0U && colorSpace != kDeviceRGBColorSpace) {
-            return unsupported("Legacy32 CGBitmapContext uses an unknown color space");
-        }
-        uint32_t handle = 0U;
-        status = allocateCoreGraphicsHandle(handle);
-        if (!status)
-            return status;
-        guestBitmapContexts_[handle] =
-            {data, width, height, bitsPerComponent, bytesPerRow, bitmapInfo};
-        state.r[0] = handle;
-        return core::Status::ok();
-    }
-    if (symbol == "CGBitmapContextCreateImage") {
-        if (state.r[0] == 0U) {
-            state.r[0] = 0U;
-            return core::Status::ok();
-        }
-        if (!guestBitmapContexts_.contains(state.r[0]))
-            return invalid("CGBitmapContextCreateImage received an unknown guest context");
-        uint32_t image = 0U;
-        auto status = allocateCoreGraphicsHandle(image);
-        if (!status)
-            return status;
-        guestBitmapImages_[image] = state.r[0];
-        state.r[0] = image;
-        return core::Status::ok();
-    }
-    if (symbol == "CGImageRetain")
-        return core::Status::ok();
-    if (symbol == "CGImageRelease") {
-        if (guestBitmapImages_.erase(state.r[0]) != 0U)
-            freeCoreGraphicsHandles_.push_back(state.r[0]);
-        return core::Status::ok();
-    }
+    if (coreGraphics_.handles(symbol))
+        return coreGraphics_.invoke(symbol, state);
     if (symbol == "CFNetworkCopySystemProxySettings") {
         if (!objcRuntime_)
             return unsupported("Legacy32 CFNetwork bridge requires Objective-C runtime");
@@ -4015,14 +3915,8 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
         return proxyForHost(dictionary, ObjC32ProxyKind::Object, state.r[0]);
     }
     if (symbol == "CFRelease") {
-        if (guestBitmapImages_.erase(state.r[0]) != 0U) {
-            freeCoreGraphicsHandles_.push_back(state.r[0]);
+        if (coreGraphics_.release(state.r[0]))
             return core::Status::ok();
-        }
-        if (guestBitmapContexts_.erase(state.r[0]) != 0U) {
-            freeCoreGraphicsHandles_.push_back(state.r[0]);
-            return core::Status::ok();
-        }
         // Host Objective-C proxies are generation-owned by Mosaic. CFRelease must
         // not expose host retain-counting details to the 32-bit guest.
         return core::Status::ok();

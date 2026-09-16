@@ -57,6 +57,7 @@ struct ObjC32HostTableReloadRequest {
 
 enum class ObjC32HostPixelFormat : uint32_t {
     XRGB1555LE = 1,
+    RGBA8888 = 2,
 };
 
 class ObjC32HostRuntime {

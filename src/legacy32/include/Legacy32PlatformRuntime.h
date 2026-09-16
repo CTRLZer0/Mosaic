@@ -19,6 +19,7 @@
 #include <Legacy32GuestHeap.h>
 #include <Legacy32AudioQueueRuntime.h>
 #include <Legacy32CxxAbiRuntime.h>
+#include <Legacy32CoreGraphicsRuntime.h>
 #include <Legacy32GuestStdio.h>
 #include <Legacy32StdlibRuntime.h>
 #include <ObjC32ABICatalog.h>
@@ -121,6 +122,7 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     Legacy32CxxAbiRuntime cxxAbi_;
     Legacy32StdlibRuntime stdlib_;
     CAbi32RecipeRuntime cAbiRecipes_;
+    Legacy32CoreGraphicsRuntime coreGraphics_;
     std::unique_ptr<Legacy32GuestStdio> stdio_;
     Darwin32SyscallDispatcher* files_ = nullptr;
     std::string guestBundlePath_;
@@ -233,18 +235,6 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     std::vector<UIKitLayerContext> uikitLayerStack_;
     std::unordered_map<uint32_t, uint32_t> guestViewLayers_;
     std::unordered_map<uint32_t, uint32_t> guestLayerViews_;
-    struct GuestBitmapContext {
-        uint32_t data = 0U;
-        uint32_t width = 0U;
-        uint32_t height = 0U;
-        uint32_t bitsPerComponent = 0U;
-        uint32_t bytesPerRow = 0U;
-        uint32_t bitmapInfo = 0U;
-    };
-    std::unordered_map<uint32_t, GuestBitmapContext> guestBitmapContexts_;
-    std::unordered_map<uint32_t, uint32_t> guestBitmapImages_;
-    std::vector<uint32_t> freeCoreGraphicsHandles_;
-    uint32_t nextCoreGraphicsHandle_ = 0xf0ff0efcU;
     struct UIKitLifecycleCallbackContext {
         uint32_t returnAddress = 0;
         uint32_t resultR0 = 0;

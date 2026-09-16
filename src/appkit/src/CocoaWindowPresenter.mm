@@ -220,7 +220,10 @@ public:
             return;
         const uint64_t required = static_cast<uint64_t>(bytesPerRow) * height;
         if (required > length || required > SIZE_MAX ||
-            format != MOSAIC_UIKIT_PIXEL_FORMAT_XRGB1555_LE)
+            (format != MOSAIC_UIKIT_PIXEL_FORMAT_XRGB1555_LE &&
+             format != MOSAIC_UIKIT_PIXEL_FORMAT_RGBA8888))
+            return;
+        if (format == MOSAIC_UIKIT_PIXEL_FORMAT_RGBA8888 && bytesPerRow < width * 4U)
             return;
         CFDataRef data = CFDataCreate(kCFAllocatorDefault, static_cast<const UInt8*>(bytes),
                                       static_cast<CFIndex>(required));
@@ -229,10 +232,13 @@ public:
         CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
         CGImageRef image = nullptr;
         if (provider != nullptr && colorSpace != nullptr) {
-            const CGBitmapInfo info = static_cast<CGBitmapInfo>(
-                kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder16Little);
-            image = CGImageCreate(width, height, 5, 16, bytesPerRow, colorSpace, info, provider,
-                                  nullptr, false, kCGRenderingIntentDefault);
+            const bool rgba = format == MOSAIC_UIKIT_PIXEL_FORMAT_RGBA8888;
+            const CGBitmapInfo info = rgba
+                ? static_cast<CGBitmapInfo>(kCGImageAlphaLast | kCGBitmapByteOrder32Big)
+                : static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder16Little);
+            image = CGImageCreate(width, height, rgba ? 8U : 5U, rgba ? 32U : 16U,
+                                  bytesPerRow, colorSpace, info, provider, nullptr, false,
+                                  kCGRenderingIntentDefault);
         }
         if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE");
             trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
