@@ -14,6 +14,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <utility>
 
 #include <mosaic/core/Status.h>
 #include <Arm32State.h>
@@ -26,8 +27,14 @@
 
 namespace mosaic::legacy32 {
 
+struct Dyld32AdditionalRoot {
+    std::string sourcePath;
+    std::string guestPath;
+};
+
 struct Dyld32ImageSetConfig {
     Dyld32DependencyGraphConfig graph;
+    std::vector<Dyld32AdditionalRoot> additionalRoots;
 
     // Dependencies are deterministically slid into this guest-only region.
     // The main executable remains at its preferred address (slide 0).

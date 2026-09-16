@@ -235,8 +235,10 @@ int main() {
     std::filesystem::create_directories(root);
     const auto mainFile = root / "Legacy";
     const auto dylibFile = root / "A";
+    const auto pluginFile = root / "Plugin";
     writeFile(mainFile, makeMain());
     writeFile(dylibFile, makeDylib());
+    writeFile(pluginFile, makeDylib());
 
     const std::unordered_map<std::string, std::string> files = {
         {"/Applications/Legacy.app/Frameworks/A.framework/A", dylibFile.string()},
@@ -261,16 +263,18 @@ int main() {
     config.dylibRegionEndExclusive = 0x50000000U;
     config.imageAlignment = 0x10000U;
     config.imageGuardGap = 0x10000U;
+    config.additionalRoots.push_back({pluginFile.string(),
+                                      "/Applications/Legacy.app/PlugIns/Plugin.bundle/Plugin"});
 
     Dyld32LoadedImageSet loaded;
     assert(Dyld32ImageSetLoader::load(
         mainFile.string(), "/Applications/Legacy.app/Legacy",
         locator, memory, config, loaded));
 
-    assert(loaded.graph.nodes.size() == 2U);
-    assert(loaded.images.size() == 2U);
-    assert(loaded.layouts.size() == 2U);
-    assert(loaded.binds.size() == 2U);
+    assert(loaded.graph.nodes.size() == 3U);
+    assert(loaded.images.size() == 3U);
+    assert(loaded.layouts.size() == 3U);
+    assert(loaded.binds.size() == 3U);
     assert(loaded.entryAddress == 0x1200U);
     assert(loaded.initialThreadState.has_value());
     assert(loaded.initialThreadState->pc == 0x1200U);
@@ -281,6 +285,11 @@ int main() {
     assert(loaded.images[1].preferredBaseAddress == 0x1000U);
     assert(loaded.images[1].runtimeBaseAddress == 0x40000000U);
     assert(loaded.layouts[1].slide == 0x3ffff000LL);
+
+    // An explicitly supplied MH_DYLIB root joins the same image generation and
+    // receives the next deterministic slot without disturbing the process root.
+    assert(loaded.images[2].runtimeBaseAddress == 0x40020000U);
+    assert(loaded.layouts[2].slide == 0x4001f000LL);
 
     // Main regular bind resolves dylib::_foo. The export encodes Thumb in bit 0.
     assert(loaded.binds[0].regular.bindOperations == 1U);
@@ -299,6 +308,8 @@ int main() {
     assert(!memory.validate(0x40000000U, 4U, MemoryAccess::Write));
     assert(memory.validate(0x40001000U, 4U,
                            MemoryAccess::Read | MemoryAccess::Write));
+    assert(memory.validate(0x40020000U, 4U,
+                           MemoryAccess::Read | MemoryAccess::Execute));
 
     std::error_code ignored;
     std::filesystem::remove_all(root, ignored);

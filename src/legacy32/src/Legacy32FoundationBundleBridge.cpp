@@ -89,4 +89,38 @@ core::Status Legacy32FoundationBundleBridge::rewriteReturnedPath(std::string_vie
     return objcRuntime_->createString(*guestPath, object);
 }
 
+core::Status Legacy32FoundationBundleBridge::principalClassName(
+    uintptr_t bundleObject, std::string& className) const {
+    className.clear();
+    if (bundleObject == 0U || objcRuntime_ == nullptr) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "Legacy32 NSBundle principal-class lookup is invalid");
+    }
+
+    uintptr_t keyObject = 0U;
+    auto status = objcRuntime_->createString("NSPrincipalClass", keyObject);
+    if (!status) return status;
+
+    ObjC32HostMethod method;
+    status = objcRuntime_->describeMethod(bundleObject, "objectForInfoDictionaryKey:", false, method);
+    if (!status) return status;
+    if (method.arguments.size() != 3U || method.arguments[2].kind != BridgeValueKind::Object ||
+        method.returnType.kind != BridgeValueKind::Object) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Legacy32 NSBundle info-dictionary ABI is unexpected");
+    }
+
+    const std::array<ObjC32HostArgument, 1> arguments = {
+        objectArgument(method.arguments[2], keyObject)};
+    ObjC32HostResult result;
+    status = objcRuntime_->invoke(bundleObject, method, arguments, result);
+    if (!status) return status;
+    uintptr_t value = 0U;
+    std::memcpy(&value, result.bytes.data(),
+                std::min(result.bytes.size(), sizeof(value)));
+    if (value == 0U)
+        return core::Status::ok();
+    return objcRuntime_->stringValue(value, className);
+}
+
 } // namespace mosaic::legacy32

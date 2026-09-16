@@ -68,7 +68,8 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
                                        int bundleIndex, bool execute, bool initializationProbe,
                                        std::string_view aotImagePath,
                                        std::string_view objectiveCAbiCatalogPath,
-                                       std::string_view cAbiCatalogPath) {
+                                       std::string_view cAbiCatalogPath,
+                                       const std::vector<std::string>& preloadGuestImages) {
     if (!execute || initializationProbe || !aotImagePath.empty()) return std::nullopt;
 
     mosaic::process::ApplicationInfo application;
@@ -92,6 +93,15 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
     config.objectiveCAbiCatalogPath = std::string(objectiveCAbiCatalogPath);
     config.cAbiCatalogPath = std::string(cAbiCatalogPath);
     config.mainStoryboardName = application.mainStoryboardName;
+    for (const std::string& spec : preloadGuestImages) {
+        const size_t separator = spec.find('=');
+        if (separator == std::string::npos || separator == 0U || separator + 1U >= spec.size()) {
+            std::cerr << "mosaic-run: --preload-guest-image expects SOURCE=GUEST\n";
+            return 64;
+        }
+        config.preloadedGuestImages.push_back(
+            {spec.substr(0U, separator), spec.substr(separator + 1U)});
+    }
     for (int index = bundleIndex + 1; index < argc; ++index) {
         config.arguments.emplace_back(argv[index]);
     }
@@ -132,7 +142,8 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
 void printUsage(std::ostream& stream) {
     stream << "Usage: mosaic-run [--host-appkit] [--imported-guest] [--initialization-trace] "
               "[--darwin-runtime-root DIR] [--prepare|--execute|--initialization-probe] "
-              "[--aot FILE] [--objc-abi-catalog FILE] [--c-abi-catalog FILE] <application.app> "
+              "[--aot FILE] [--objc-abi-catalog FILE] [--c-abi-catalog FILE] "
+              "[--preload-guest-image SOURCE=GUEST] <application.app> "
               "[arguments...]\n"
               "\n"
               "Validate a macOS application bundle and print Mosaic's launch preflight.\n"
@@ -142,6 +153,8 @@ void printUsage(std::ostream& stream) {
               "With --aot FILE, execute the matching file-backed AOT v2 image.\n"
               "With --objc-abi-catalog FILE, merge exact ARM32 Objective-C ABI metadata.\n"
               "With --c-abi-catalog FILE, apply exact ARM32 C/data import contracts.\n"
+              "With --preload-guest-image SOURCE=GUEST, add an ARM32 bundle/framework root to the "
+              "prepared guest image set. The option may be repeated.\n"
               "With --host-appkit, forward AppKit to macOS instead of the headless shim.\n"
               "With --initialization-trace, emit compatibility-centric first-use events for model "
               "learning.\n"
@@ -162,6 +175,7 @@ int main(int argc, char** argv) {
     std::string darwinRuntimeRoot;
     std::string objectiveCAbiCatalogPath;
     std::string cAbiCatalogPath;
+    std::vector<std::string> preloadGuestImages;
     int bundleIndex = 1;
     for (; bundleIndex < argc; ++bundleIndex) {
         const std::string_view option(argv[bundleIndex]);
@@ -212,6 +226,10 @@ int main(int argc, char** argv) {
             cAbiCatalogPath = argv[++bundleIndex];
             continue;
         }
+        if (option == "--preload-guest-image" && bundleIndex + 1 < argc) {
+            preloadGuestImages.emplace_back(argv[++bundleIndex]);
+            continue;
+        }
         break;
     }
     if (bundleIndex >= argc || ((!execute && !initializationProbe) && bundleIndex + 1 != argc) ||
@@ -240,7 +258,8 @@ int main(int argc, char** argv) {
 #if defined(MOSAIC_RUN_LEGACY32)
     if (auto legacyResult =
             runLegacy32IfNeeded(bundlePath, argc, argv, bundleIndex, execute, initializationProbe,
-                                aotImagePath, objectiveCAbiCatalogPath, cAbiCatalogPath);
+                                aotImagePath, objectiveCAbiCatalogPath, cAbiCatalogPath,
+                                preloadGuestImages);
         legacyResult.has_value()) {
         return *legacyResult;
     }

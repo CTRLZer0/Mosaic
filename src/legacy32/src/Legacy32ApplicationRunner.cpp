@@ -255,6 +255,12 @@ core::Status Legacy32ApplicationRunner::run(const Legacy32ApplicationRunConfig& 
             record.symbol, record.kind == CAbi32SymbolKind::Data ? Dyld32PlatformImportKind::Data
                                                                  : Dyld32PlatformImportKind::Token);
     }
+    imageSetConfig.additionalRoots.reserve(config.preloadedGuestImages.size());
+    for (const auto& image : config.preloadedGuestImages) {
+        if (image.sourcePath.empty() || image.guestPath.empty())
+            return invalid("Legacy32 preloaded guest image is incomplete");
+        imageSetConfig.additionalRoots.push_back({image.sourcePath, image.guestPath});
+    }
     status = Dyld32ImageSetLoader::load(config.sourceExecutablePath, config.guestExecutablePath,
                                         locator, preparationMemory, imageSetConfig, loaded);
     if (!status)

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace mosaic::legacy32 {
@@ -146,6 +147,47 @@ void rollbackAll(GuestAddressSpace& memory,
     images.clear();
 }
 
+
+core::Status mergeAdditionalGraph(Dyld32DependencyGraph& destination,
+                                  Dyld32DependencyGraph extra) {
+    if (extra.nodes.empty() || extra.mainNode >= extra.nodes.size())
+        return invalid("ARM32 additional dependency graph is invalid");
+
+    std::unordered_map<std::string, size_t> existingByPath;
+    existingByPath.reserve(destination.nodes.size() + extra.nodes.size());
+    for (size_t index = 0; index < destination.nodes.size(); ++index)
+        existingByPath.emplace(destination.nodes[index].guestPath, index);
+
+    constexpr size_t missing = std::numeric_limits<size_t>::max();
+    std::vector<size_t> remap(extra.nodes.size(), missing);
+    std::vector<bool> appended(extra.nodes.size(), false);
+    for (size_t index = 0; index < extra.nodes.size(); ++index) {
+        const auto found = existingByPath.find(extra.nodes[index].guestPath);
+        if (found != existingByPath.end()) {
+            remap[index] = found->second;
+            continue;
+        }
+        remap[index] = destination.nodes.size();
+        existingByPath.emplace(extra.nodes[index].guestPath, remap[index]);
+        destination.nodes.push_back(std::move(extra.nodes[index]));
+        appended[index] = true;
+    }
+
+    for (size_t sourceIndex = 0; sourceIndex < remap.size(); ++sourceIndex) {
+        if (!appended[sourceIndex])
+            continue;
+        auto& node = destination.nodes[remap[sourceIndex]];
+        for (auto& edge : node.dependencies) {
+            if (edge.platform || edge.missingWeak || edge.targetNode == missing)
+                continue;
+            if (edge.targetNode >= remap.size() || remap[edge.targetNode] == missing)
+                return invalid("ARM32 additional dependency edge cannot be remapped");
+            edge.targetNode = remap[edge.targetNode];
+        }
+    }
+    return core::Status::ok();
+}
+
 core::Status applyAllBindStreams(const Dyld32DependencyGraph& graph,
                                  std::span<const Dyld32ImageRuntimeLayout> layouts,
                                  size_t nodeIndex,
@@ -210,6 +252,19 @@ core::Status Dyld32ImageSetLoader::load(const std::string& mainSourcePath,
     if (!status) return status;
     if (prepared.graph.nodes.empty() || prepared.graph.mainNode != 0U) {
         return invalid("ARM32 dependency graph has an invalid main-image identity");
+    }
+
+    for (const auto& additional : config.additionalRoots) {
+        if (additional.sourcePath.empty() || additional.guestPath.empty())
+            return invalid("ARM32 additional image root is incomplete");
+        Dyld32DependencyGraphConfig extraConfig = config.graph;
+        extraConfig.allowDynamicLibraryRoot = true;
+        Dyld32DependencyGraph extraGraph;
+        status = Dyld32DependencyGraphBuilder::build(
+            additional.sourcePath, additional.guestPath, locator, extraConfig, extraGraph);
+        if (!status) return status;
+        status = mergeAdditionalGraph(prepared.graph, std::move(extraGraph));
+        if (!status) return status;
     }
 
     prepared.layouts.resize(prepared.graph.nodes.size());

@@ -21,6 +21,13 @@ core::Status invalid(const char* message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
 }
 
+bool imageLocalRuntimeClass(std::string_view className) {
+    // clang's legacy ARC support emits a private __ARCLite__ class into each
+    // Mach-O image. It is intentionally image-local despite sharing a name, so
+    // dispatch must key it by guest class address instead of global class name.
+    return className == "__ARCLite__";
+}
+
 }  // namespace
 
 std::string ObjC32ABICatalog::key(std::string_view className,
@@ -61,18 +68,27 @@ core::Status ObjC32ABICatalog::add(ObjC32MethodABI descriptor) {
     if (!status) return status;
 
     if (descriptor.guestClassAddress != 0) {
-        const auto classByName = guestClassesByName_.find(descriptor.className);
-        if (classByName != guestClassesByName_.end() &&
-            classByName->second != descriptor.guestClassAddress) {
-            return core::Status::error(core::StatusCode::IntegrityFailure,
-                                       "Objective-C ABI catalog maps one class name to multiple guest classes");
+        const bool imageLocal = imageLocalRuntimeClass(descriptor.className);
+        if (!imageLocal) {
+            const auto classByName = guestClassesByName_.find(descriptor.className);
+            if (classByName != guestClassesByName_.end() &&
+                classByName->second != descriptor.guestClassAddress) {
+                return core::Status::error(
+                    core::StatusCode::IntegrityFailure,
+                    "Objective-C ABI catalog maps class '" + descriptor.className +
+                        "' to multiple guest classes (existing=" +
+                        std::to_string(classByName->second) + ", new=" +
+                        std::to_string(descriptor.guestClassAddress) + ")");
+            }
+            guestClassesByName_[descriptor.className] = descriptor.guestClassAddress;
         }
-        guestClassesByName_[descriptor.className] = descriptor.guestClassAddress;
         guestClassNamesByAddress_[descriptor.guestClassAddress] = descriptor.className;
         if (descriptor.guestIMP != 0) {
             guestEntries_[guestKey(descriptor.guestClassAddress, descriptor.selector,
                                    descriptor.classMethod)] = descriptor;
         }
+        if (imageLocal)
+            return core::Status::ok();
     }
 
     const auto mapKey = key(descriptor.className, descriptor.selector, descriptor.classMethod);

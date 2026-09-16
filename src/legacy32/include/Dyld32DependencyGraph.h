@@ -68,6 +68,11 @@ struct Dyld32DependencyGraphConfig {
     // platform install names are bridged by default. Callers that audit a fully
     // self-contained image set can explicitly disable this policy.
     bool allowPlatformDependencies = true;
+
+    // Auxiliary bundle/framework roots are MH_DYLIB images rather than the
+    // process MH_EXECUTE. Keep the default strict for application roots while
+    // allowing image-set preparation to opt in for explicitly supplied roots.
+    bool allowDynamicLibraryRoot = false;
 };
 
 class Dyld32DependencyGraphBuilder {

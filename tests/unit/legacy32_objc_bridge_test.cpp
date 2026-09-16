@@ -122,6 +122,23 @@ int main() {
         assert(catalog.size() == beforeConflict);
         assert(!catalog.lookup("UILabel", "text", false).has_value());
 
+        ObjC32MethodABI arcLiteA;
+        arcLiteA.className = "__ARCLite__";
+        arcLiteA.selector = "load";
+        arcLiteA.guestEncoding = "v8@0:4";
+        arcLiteA.classMethod = true;
+        arcLiteA.guestClassAddress = 0x10000U;
+        arcLiteA.guestSelectorAddress = 0x10100U;
+        arcLiteA.guestIMP = 0x10201U;
+        assert(catalog.add(arcLiteA));
+        ObjC32MethodABI arcLiteB = arcLiteA;
+        arcLiteB.guestClassAddress = 0x20000U;
+        arcLiteB.guestIMP = 0x20201U;
+        assert(catalog.add(arcLiteB));
+        assert(catalog.lookupGuest(0x10000U, "load", true)->guestIMP == 0x10201U);
+        assert(catalog.lookupGuest(0x20000U, "load", true)->guestIMP == 0x20201U);
+        assert(!catalog.guestClassAddress("__ARCLite__").has_value());
+
         ObjC32MethodABI conflict;
         conflict.className = "UIView";
         conflict.selector = "setFrame:";

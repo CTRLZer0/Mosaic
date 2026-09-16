@@ -23,6 +23,7 @@ class Legacy32FoundationBundleBridge final {
     core::Status createMainBundle(uintptr_t bundleClass, uintptr_t& bundleObject) const;
     core::Status rewriteReturnedPath(std::string_view className, std::string_view selectorName,
                                      uintptr_t& object) const;
+    core::Status principalClassName(uintptr_t bundleObject, std::string& className) const;
 
   private:
     Darwin32SyscallDispatcher* files_ = nullptr;

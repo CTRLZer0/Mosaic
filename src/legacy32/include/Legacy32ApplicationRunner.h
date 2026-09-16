@@ -14,6 +14,11 @@
 
 namespace mosaic::legacy32 {
 
+struct Legacy32PreloadedGuestImage {
+    std::string sourcePath;
+    std::string guestPath;
+};
+
 struct Legacy32ApplicationRunConfig {
     std::string applicationIdentifier;
     std::string sourceBundlePath;
@@ -23,6 +28,7 @@ struct Legacy32ApplicationRunConfig {
     std::string objectiveCAbiCatalogPath;
     std::string cAbiCatalogPath;
     std::string mainStoryboardName;
+    std::vector<Legacy32PreloadedGuestImage> preloadedGuestImages;
     std::vector<std::string> arguments;
     std::vector<std::string> environment;
     // Maximum Dynarmic work allowed between observable runtime boundaries.

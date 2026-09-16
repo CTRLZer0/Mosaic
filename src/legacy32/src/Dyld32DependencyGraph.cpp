@@ -50,6 +50,7 @@ core::Status validateDependencyIndexLists(const loader::ImageInfo& image) {
 
 core::Status inspectNode(const std::string& sourcePath,
                          bool mainImage,
+                         bool allowDynamicLibraryRoot,
                          loader::ImageInfo& image) {
     auto status = loader::MachO32Inspector().inspectImage(sourcePath, image);
     if (!status) return status;
@@ -57,8 +58,10 @@ core::Status inspectNode(const std::string& sourcePath,
         return unsupported("Legacy32 dependency graph encountered a non-ARM32 image");
     }
     if (mainImage) {
-        if (image.type != loader::ImageType::Executable) {
-            return invalid("Legacy32 dependency graph root is not MH_EXECUTE");
+        const bool validRoot = image.type == loader::ImageType::Executable ||
+            (allowDynamicLibraryRoot && image.type == loader::ImageType::DynamicLibrary);
+        if (!validRoot) {
+            return invalid("Legacy32 dependency graph root has an unsupported Mach-O type");
         }
     } else if (image.type != loader::ImageType::DynamicLibrary) {
         return invalid("Legacy32 LC_LOAD_* dependency is not MH_DYLIB");
@@ -110,7 +113,7 @@ core::Status Dyld32DependencyGraphBuilder::build(
     if (!status) return status;
 
     loader::ImageInfo mainImage;
-    status = inspectNode(mainSourcePath, true, mainImage);
+    status = inspectNode(mainSourcePath, true, config.allowDynamicLibraryRoot, mainImage);
     if (!status) return status;
 
     Dyld32DependencyNode root;
@@ -251,7 +254,7 @@ core::Status Dyld32DependencyGraphBuilder::build(
             }
 
             loader::ImageInfo childImage;
-            status = inspectNode(selectedSourcePath, false, childImage);
+            status = inspectNode(selectedSourcePath, false, false, childImage);
             if (!status) return status;
 
             Dyld32DependencyNode child;
