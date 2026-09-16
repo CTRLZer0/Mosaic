@@ -13,6 +13,7 @@
 #pragma once
 
 #include <mosaic/runtime/RuntimeProviderABI.h>
+#include <mosaic/process/CommandLimits.h>
 
 #include <algorithm>
 #include <atomic>
@@ -241,11 +242,11 @@ inline int runCatchingProcessExit(int (*fn)(void*), void* context) {
     return fn(context);
 }
 
-constexpr int kMaximumProviderArguments = 4096;
-constexpr size_t kMaximumProviderEnvironmentEntries = 4096;
-constexpr size_t kMaximumProviderEntryBytes = 1024 * 1024;
-constexpr size_t kMaximumProviderRequestTextBytes = 16 * 1024 * 1024;
-constexpr size_t kMaximumProviderCwdBytes = 4095;
+constexpr int kMaximumProviderArguments = static_cast<int>(MOSAIC_COMMAND_MAX_VECTOR_ENTRIES);
+constexpr size_t kMaximumProviderEnvironmentEntries = MOSAIC_COMMAND_MAX_VECTOR_ENTRIES;
+constexpr size_t kMaximumProviderEntryBytes = MOSAIC_COMMAND_MAX_ENTRY_BYTES;
+constexpr size_t kMaximumProviderRequestTextBytes = MOSAIC_COMMAND_MAX_TEXT_BYTES;
+constexpr size_t kMaximumProviderCwdBytes = MOSAIC_COMMAND_MAX_CWD_BYTES;
 
 struct ValidatedRequest {
     std::vector<std::string> arguments;

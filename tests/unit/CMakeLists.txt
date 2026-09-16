@@ -23,6 +23,15 @@ if(MOSAIC_BUILD_DBT)
 endif()
 
 if(APPLE)
+    add_executable(mosaic_spawn_compat_limits_test spawn_compat_limits_test.c)
+    target_include_directories(mosaic_spawn_compat_limits_test PRIVATE
+        "${PROJECT_SOURCE_DIR}"
+        "${PROJECT_SOURCE_DIR}/src/process/include")
+    target_compile_options(mosaic_spawn_compat_limits_test PRIVATE -UNDEBUG)
+    add_test(NAME spawn_compat_input_limit_contracts COMMAND mosaic_spawn_compat_limits_test)
+    set_tests_properties(spawn_compat_input_limit_contracts PROPERTIES
+        LABELS "security;process;spawn;unit;host")
+
     add_executable(mosaic_qt_qpa_macho_inspection_test qt_qpa_macho_inspection_test.cpp)
     target_include_directories(mosaic_qt_qpa_macho_inspection_test PRIVATE
         "${PROJECT_SOURCE_DIR}/apps/mobile-host/include")

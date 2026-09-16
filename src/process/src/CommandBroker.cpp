@@ -7,6 +7,7 @@
  * Changelog: 2026-08-29 — initial implementation.
  */
 #include <mosaic/process/CommandBroker.h>
+#include <mosaic/process/CommandLimits.h>
 
 #include <algorithm>
 #include <cstring>
@@ -17,12 +18,12 @@
 namespace mosaic::process {
 namespace {
 
-constexpr size_t kMaximumArguments = 4096;
-constexpr size_t kMaximumEnvironmentEntries = 4096;
-constexpr size_t kMaximumEntryBytes = 1024 * 1024;
-constexpr size_t kMaximumRequestTextBytes = 16 * 1024 * 1024;
-constexpr size_t kMaximumStandardInputBytes = 16 * 1024 * 1024;
-constexpr size_t kMaximumCwdBytes = 4095;
+constexpr size_t kMaximumArguments = MOSAIC_COMMAND_MAX_VECTOR_ENTRIES;
+constexpr size_t kMaximumEnvironmentEntries = MOSAIC_COMMAND_MAX_VECTOR_ENTRIES;
+constexpr size_t kMaximumEntryBytes = MOSAIC_COMMAND_MAX_ENTRY_BYTES;
+constexpr size_t kMaximumRequestTextBytes = MOSAIC_COMMAND_MAX_TEXT_BYTES;
+constexpr size_t kMaximumStandardInputBytes = MOSAIC_COMMAND_MAX_STDIN_BYTES;
+constexpr size_t kMaximumCwdBytes = MOSAIC_COMMAND_MAX_CWD_BYTES;
 
 bool copyBoundedString(const char* value, size_t maximumBytes,
                        size_t& remainingBudget, std::string& out) {

@@ -11,6 +11,7 @@
  */
 
 #include <mosaic/process/CommandBroker.h>
+#include <mosaic/process/CommandLimits.h>
 #include <mosaic/process/CommandRuntimeC.h>
 
 #include <dlfcn.h>
@@ -32,9 +33,6 @@ extern char** environ;
 
 #define MOSAIC_SPAWN_ACTION_MAGIC 0x4d535041u /* MSPA */
 #define MOSAIC_SPAWN_MAX_ACTIONS 128u
-#define MOSAIC_SPAWN_MAX_ARGS 4096u
-#define MOSAIC_SPAWN_MAX_ENV 4096u
-#define MOSAIC_SPAWN_MAX_STDIN (16u * 1024u * 1024u)
 
 typedef enum MosaicSpawnActionKind {
     MOSAIC_SPAWN_ACTION_CLOSE = 1,
@@ -82,8 +80,7 @@ static pthread_cond_t mosaicSpawnCondition = PTHREAD_COND_INITIALIZER;
 static MosaicVirtualChild* mosaicChildren = NULL;
 static _Atomic int mosaicNextVirtualPID = 0x40000000;
 
-typedef int (*NativeSpawnFunction)(pid_t*, const char*,
-                                   const posix_spawn_file_actions_t*,
+typedef int (*NativeSpawnFunction)(pid_t*, const char*, const posix_spawn_file_actions_t*,
                                    const posix_spawnattr_t*, char* const[], char* const[]);
 
 typedef int (*NativeActionsInit)(posix_spawn_file_actions_t*);
@@ -98,22 +95,51 @@ static void* mosaicNativeSymbol(const char* name) {
 
 static void mosaicSpawnTrace(const char* phase, const char* subject, int status) {
     fprintf(stderr, "[MosaicSpawn] phase=%s subject=%s status=%d broker=%s\n",
-            phase != NULL ? phase : "?",
-            subject != NULL ? subject : "-",
-            status,
+            phase != NULL ? phase : "?", subject != NULL ? subject : "-", status,
             mosaic_command_broker_current() != NULL ? "active" : "none");
 }
 
+static char* mosaicDuplicateBoundedString(const char* value, size_t maximumBytes,
+                                          size_t* remainingBudget) {
+    if (value == NULL) {
+        errno = EINVAL;
+        return NULL;
+    }
+    size_t limit = maximumBytes;
+    if (remainingBudget != NULL && *remainingBudget < limit)
+        limit = *remainingBudget;
+    if (limit == 0) {
+        errno = E2BIG;
+        return NULL;
+    }
+    const size_t length = strnlen(value, limit + 1u);
+    if (length > limit) {
+        errno = E2BIG;
+        return NULL;
+    }
+    char* copy = malloc(length + 1u);
+    if (copy == NULL) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    memcpy(copy, value, length);
+    copy[length] = '\0';
+    if (remainingBudget != NULL)
+        *remainingBudget -= length;
+    return copy;
+}
+
 static MosaicSpawnActions* mosaicActions(const posix_spawn_file_actions_t* actions) {
-    if (actions == NULL || *actions == NULL) return NULL;
+    if (actions == NULL || *actions == NULL)
+        return NULL;
     MosaicSpawnActions* state = (MosaicSpawnActions*)(*actions);
     return state->magic == MOSAIC_SPAWN_ACTION_MAGIC ? state : NULL;
 }
 
-static int mosaicAddAction(posix_spawn_file_actions_t* actions,
-                           MosaicSpawnAction action) {
+static int mosaicAddAction(posix_spawn_file_actions_t* actions, MosaicSpawnAction action) {
     MosaicSpawnActions* state = mosaicActions(actions);
-    if (state == NULL) return EINVAL;
+    if (state == NULL)
+        return EINVAL;
     if (state->count >= MOSAIC_SPAWN_MAX_ACTIONS) return ENOMEM;
     state->actions[state->count++] = action;
     return 0;
@@ -162,185 +188,220 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t* actions, int f
     return mosaicAddAction(actions, action);
 }
 
-__attribute__((used, visibility("default")))
-int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t* actions, int fd, int newfd) {
+__attribute__((used, visibility("default"))) int
+posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t* actions, int fd, int newfd) {
     MosaicSpawnActions* state = mosaicActions(actions);
     if (state == NULL) {
-        NativeActionsAddDup2 native = (NativeActionsAddDup2)mosaicNativeSymbol("posix_spawn_file_actions_adddup2");
+        NativeActionsAddDup2 native =
+            (NativeActionsAddDup2)mosaicNativeSymbol("posix_spawn_file_actions_adddup2");
         return native != NULL ? native(actions, fd, newfd) : EINVAL;
     }
     MosaicSpawnAction action = {MOSAIC_SPAWN_ACTION_DUP2, fd, newfd, 0, 0, NULL};
     return mosaicAddAction(actions, action);
 }
 
-__attribute__((used, visibility("default")))
-int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t* actions, int fd,
-                                     const char* path, int oflag, mode_t mode) {
+__attribute__((used, visibility("default"))) int
+posix_spawn_file_actions_addopen(posix_spawn_file_actions_t* actions, int fd, const char* path,
+                                 int oflag, mode_t mode) {
     MosaicSpawnActions* state = mosaicActions(actions);
     if (state == NULL) {
-        NativeActionsAddOpen native = (NativeActionsAddOpen)mosaicNativeSymbol("posix_spawn_file_actions_addopen");
+        NativeActionsAddOpen native =
+            (NativeActionsAddOpen)mosaicNativeSymbol("posix_spawn_file_actions_addopen");
         return native != NULL ? native(actions, fd, path, oflag, mode) : EINVAL;
     }
-    if (path == NULL) return EINVAL;
-    char* copy = strdup(path);
-    if (copy == NULL) return ENOMEM;
+    if (path == NULL)
+        return EINVAL;
+    char* copy = mosaicDuplicateBoundedString(path, MOSAIC_COMMAND_MAX_CWD_BYTES, NULL);
+    if (copy == NULL)
+        return errno == E2BIG ? E2BIG : ENOMEM;
     MosaicSpawnAction action = {MOSAIC_SPAWN_ACTION_OPEN, fd, -1, oflag, mode, copy};
     const int result = mosaicAddAction(actions, action);
-    if (result != 0) free(copy);
+    if (result != 0)
+        free(copy);
     return result;
 }
 
-static int mosaicSpawnAddChdir(posix_spawn_file_actions_t* actions,
-                               const char* path) {
+static int mosaicSpawnAddChdir(posix_spawn_file_actions_t* actions, const char* path) {
     MosaicSpawnActions* state = mosaicActions(actions);
     if (state == NULL || path == NULL) {
         mosaicSpawnTrace("addchdir-rejected", path, ENOTSUP);
         return ENOTSUP;
     }
-    char* copy = strdup(path);
-    if (copy == NULL) return ENOMEM;
+    char* copy = mosaicDuplicateBoundedString(path, MOSAIC_COMMAND_MAX_CWD_BYTES, NULL);
+    if (copy == NULL)
+        return errno == E2BIG ? E2BIG : ENOMEM;
     MosaicSpawnAction action = {MOSAIC_SPAWN_ACTION_CHDIR, -1, -1, 0, 0, copy};
     const int result = mosaicAddAction(actions, action);
-    if (result != 0) free(copy);
+    if (result != 0)
+        free(copy);
     mosaicSpawnTrace("addchdir", path, result);
     return result;
 }
 
-__attribute__((used, visibility("default")))
-int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t* actions,
-                                         const char* path) {
+__attribute__((used, visibility("default"))) int
+posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t* actions, const char* path) {
     return mosaicSpawnAddChdir(actions, path);
 }
 
-__attribute__((used, visibility("default")))
-int mosaic_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t* actions,
-                                           const char* path) {
+__attribute__((used, visibility("default"))) int
+mosaic_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t* actions, const char* path) {
     return mosaicSpawnAddChdir(actions, path);
 }
 
 static int mosaicSpawnAddFchdir(posix_spawn_file_actions_t* actions, int fd) {
-    if (mosaicActions(actions) == NULL) return ENOTSUP;
+    if (mosaicActions(actions) == NULL)
+        return ENOTSUP;
     MosaicSpawnAction action = {MOSAIC_SPAWN_ACTION_FCHDIR, fd, -1, 0, 0, NULL};
     return mosaicAddAction(actions, action);
 }
 
-__attribute__((used, visibility("default")))
-int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t* actions, int fd) {
+__attribute__((used, visibility("default"))) int
+posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t* actions, int fd) {
     return mosaicSpawnAddFchdir(actions, fd);
 }
 
-__attribute__((used, visibility("default")))
-int mosaic_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t* actions, int fd) {
+__attribute__((used, visibility("default"))) int
+mosaic_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t* actions, int fd) {
     return mosaicSpawnAddFchdir(actions, fd);
 }
 
 static int mosaicSpawnAddInherit(posix_spawn_file_actions_t* actions, int fd) {
-    if (mosaicActions(actions) == NULL) return ENOTSUP;
+    if (mosaicActions(actions) == NULL)
+        return ENOTSUP;
     MosaicSpawnAction action = {MOSAIC_SPAWN_ACTION_INHERIT, fd, -1, 0, 0, NULL};
     return mosaicAddAction(actions, action);
 }
 
-__attribute__((used, visibility("default")))
-int posix_spawn_file_actions_addinherit_np(posix_spawn_file_actions_t* actions, int fd) {
+__attribute__((used, visibility("default"))) int
+posix_spawn_file_actions_addinherit_np(posix_spawn_file_actions_t* actions, int fd) {
     return mosaicSpawnAddInherit(actions, fd);
 }
 
-__attribute__((used, visibility("default")))
-int mosaic_spawn_file_actions_addinherit_np(posix_spawn_file_actions_t* actions, int fd) {
+__attribute__((used, visibility("default"))) int
+mosaic_spawn_file_actions_addinherit_np(posix_spawn_file_actions_t* actions, int fd) {
     return mosaicSpawnAddInherit(actions, fd);
 }
 
 static void mosaicFreeVector(char** values) {
-    if (values == NULL) return;
-    for (size_t index = 0; values[index] != NULL; ++index) free(values[index]);
+    if (values == NULL)
+        return;
+    for (size_t index = 0; values[index] != NULL; ++index)
+        free(values[index]);
     free(values);
 }
 
-static char** mosaicCopyVector(char* const source[], size_t maximum, int* countOut) {
-    if (countOut != NULL) *countOut = 0;
-    if (source == NULL) return NULL;
+static char** mosaicCopyVector(char* const source[], size_t* textBudget, int* countOut) {
+    if (countOut != NULL)
+        *countOut = 0;
+    if (source == NULL || textBudget == NULL) {
+        errno = EINVAL;
+        return NULL;
+    }
     size_t count = 0;
-    while (count < maximum && source[count] != NULL) ++count;
-    // Reaching the budget is ambiguous without dereferencing source[maximum].
-    // Fail closed instead of probing one pointer beyond the bounded vector.
-    if (count == maximum) return NULL;
-    char** copy = calloc(count + 1, sizeof(char*));
-    if (copy == NULL) return NULL;
+    while (count < MOSAIC_COMMAND_MAX_VECTOR_ENTRIES && source[count] != NULL)
+        ++count;
+    // Do not dereference source[MOSAIC_COMMAND_MAX_VECTOR_ENTRIES]. Saturation is rejected.
+    if (count == MOSAIC_COMMAND_MAX_VECTOR_ENTRIES) {
+        errno = E2BIG;
+        return NULL;
+    }
+    char** copy = calloc(count + 1u, sizeof(char*));
+    if (copy == NULL) {
+        errno = ENOMEM;
+        return NULL;
+    }
     for (size_t index = 0; index < count; ++index) {
-        copy[index] = strdup(source[index]);
+        copy[index] =
+            mosaicDuplicateBoundedString(source[index], MOSAIC_COMMAND_MAX_ENTRY_BYTES, textBudget);
         if (copy[index] == NULL) {
             mosaicFreeVector(copy);
             return NULL;
         }
     }
-    if (countOut != NULL) *countOut = (int)count;
+    if (countOut != NULL)
+        *countOut = (int)count;
     return copy;
 }
 
 static int mosaicReplaceFD(int* slot, int source) {
-    if (slot == NULL) return EINVAL;
+    if (slot == NULL)
+        return EINVAL;
     if (source < 0) {
-        if (*slot >= 0) close(*slot);
+        if (*slot >= 0)
+            close(*slot);
         *slot = -1;
         return 0;
     }
     // dup2(fd, fd) is a no-op. Closing first would turn the source into EBADF.
-    if (*slot == source) return 0;
+    if (*slot == source)
+        return 0;
     const int replacement = dup(source);
-    if (replacement < 0) return errno;
-    if (*slot >= 0) close(*slot);
+    if (replacement < 0)
+        return errno;
+    if (*slot >= 0)
+        close(*slot);
     *slot = replacement;
     return 0;
 }
 
 static int mosaicSourceFD(int source, const int mapped[3]) {
-    if (source >= 0 && source <= 2) return mapped[source];
+    if (source >= 0 && source <= 2)
+        return mapped[source];
     return source;
 }
 
-static int mosaicApplyActions(const MosaicSpawnActions* actions,
-                              int mapped[3], char** cwdOut) {
-    if (actions == NULL) return 0;
+static int mosaicApplyActions(const MosaicSpawnActions* actions, int mapped[3], char** cwdOut) {
+    if (actions == NULL)
+        return 0;
     for (size_t index = 0; index < actions->count; ++index) {
         const MosaicSpawnAction* action = &actions->actions[index];
         if (action->kind == MOSAIC_SPAWN_ACTION_CLOSE) {
             if (action->fd >= 0 && action->fd <= 2) {
-                if (mapped[action->fd] >= 0) close(mapped[action->fd]);
+                if (mapped[action->fd] >= 0)
+                    close(mapped[action->fd]);
                 mapped[action->fd] = -1;
             }
         } else if (action->kind == MOSAIC_SPAWN_ACTION_DUP2) {
             if (action->target >= 0 && action->target <= 2) {
-                const int result = mosaicReplaceFD(&mapped[action->target],
-                                                   mosaicSourceFD(action->fd, mapped));
-                if (result != 0) return result;
+                const int result =
+                    mosaicReplaceFD(&mapped[action->target], mosaicSourceFD(action->fd, mapped));
+                if (result != 0)
+                    return result;
             }
         } else if (action->kind == MOSAIC_SPAWN_ACTION_OPEN) {
             if (action->fd >= 0 && action->fd <= 2) {
                 const int opened = open(action->path, action->flags, action->mode);
-                if (opened < 0) return errno;
+                if (opened < 0)
+                    return errno;
                 const int result = mosaicReplaceFD(&mapped[action->fd], opened);
                 close(opened);
-                if (result != 0) return result;
+                if (result != 0)
+                    return result;
             }
         } else if (action->kind == MOSAIC_SPAWN_ACTION_CHDIR) {
             free(*cwdOut);
-            *cwdOut = strdup(action->path);
-            if (*cwdOut == NULL) return ENOMEM;
+            *cwdOut =
+                mosaicDuplicateBoundedString(action->path, MOSAIC_COMMAND_MAX_CWD_BYTES, NULL);
+            if (*cwdOut == NULL)
+                return errno == E2BIG ? E2BIG : ENOMEM;
         } else if (action->kind == MOSAIC_SPAWN_ACTION_FCHDIR) {
             char path[4096];
-            if (fcntl(action->fd, F_GETPATH, path) != 0) return errno;
+            if (fcntl(action->fd, F_GETPATH, path) != 0)
+                return errno;
             free(*cwdOut);
-            *cwdOut = strdup(path);
-            if (*cwdOut == NULL) return ENOMEM;
+            *cwdOut = mosaicDuplicateBoundedString(path, MOSAIC_COMMAND_MAX_CWD_BYTES, NULL);
+            if (*cwdOut == NULL)
+                return errno == E2BIG ? E2BIG : ENOMEM;
         }
     }
     return 0;
 }
 
-static int mosaicWriteChildOutput(void* opaque, MosaicBrokerStream stream,
-                                  const void* bytes, size_t length) {
+static int mosaicWriteChildOutput(void* opaque, MosaicBrokerStream stream, const void* bytes,
+                                  size_t length) {
     MosaicVirtualChild* child = (MosaicVirtualChild*)opaque;
-    if (child == NULL || (length != 0 && bytes == NULL)) return -1;
+    if (child == NULL || (length != 0 && bytes == NULL))
+        return -1;
     const int fd = stream == MOSAIC_BROKER_STDERR ? child->stderrFD : child->stdoutFD;
     if (fd < 0) return 0;
     const unsigned char* cursor = (const unsigned char*)bytes;
@@ -361,10 +422,10 @@ static void* mosaicVirtualChildMain(void* opaque) {
     if (child->stdinFD >= 0) {
         size_t capacity = 16 * 1024;
         input = malloc(capacity);
-        while (input != NULL && inputLength < MOSAIC_SPAWN_MAX_STDIN) {
+        while (input != NULL && inputLength < MOSAIC_COMMAND_MAX_STDIN_BYTES) {
             if (capacity == inputLength) {
                 size_t next = capacity * 2;
-                if (next > MOSAIC_SPAWN_MAX_STDIN) next = MOSAIC_SPAWN_MAX_STDIN;
+                if (next > MOSAIC_COMMAND_MAX_STDIN_BYTES) next = MOSAIC_COMMAND_MAX_STDIN_BYTES;
                 unsigned char* grown = realloc(input, next);
                 if (grown == NULL) { free(input); input = NULL; break; }
                 input = grown;
@@ -432,9 +493,11 @@ static int mosaicVirtualSpawn(pid_t* pid, const char* path,
         allowed |= POSIX_SPAWN_CLOEXEC_DEFAULT;
 #endif
         if ((flags & ~allowed) != 0) {
-            fprintf(stderr, "[MosaicSpawn] phase=unsupported-flags subject=%s status=%d flags=0x%x allowed=0x%x\n",
-                    path != NULL ? path : "-", ENOTSUP,
-                    (unsigned short)flags, (unsigned short)allowed);
+            fprintf(stderr,
+                    "[MosaicSpawn] phase=unsupported-flags subject=%s status=%d flags=0x%x "
+                    "allowed=0x%x\n",
+                    path != NULL ? path : "-", ENOTSUP, (unsigned short)flags,
+                    (unsigned short)allowed);
             return ENOTSUP;
         }
     }
@@ -449,19 +512,33 @@ static int mosaicVirtualSpawn(pid_t* pid, const char* path,
     }
 
     MosaicVirtualChild* child = calloc(1, sizeof(*child));
-    if (child == NULL) return ENOMEM;
+    if (child == NULL)
+        return ENOMEM;
     child->stdinFD = -1;
     child->stdoutFD = dup(STDOUT_FILENO);
     child->stderrFD = dup(STDERR_FILENO);
     child->broker = broker;
-    child->argv = mosaicCopyVector(argv, MOSAIC_SPAWN_MAX_ARGS, &child->argc);
-    child->envp = mosaicCopyVector(envp != NULL ? envp : environ, MOSAIC_SPAWN_MAX_ENV, NULL);
-    const char* guestPWD = getenv("PWD");
-    child->cwd = strdup(guestPWD != NULL && guestPWD[0] != '\0' ? guestPWD : "/");
-    if (child->stdoutFD < 0 || child->stderrFD < 0 || child->argv == NULL ||
-        child->argc <= 0 || child->envp == NULL || child->cwd == NULL) {
+    size_t textBudget = MOSAIC_COMMAND_MAX_TEXT_BYTES;
+    child->argv = mosaicCopyVector(argv, &textBudget, &child->argc);
+    if (child->argv == NULL || child->argc <= 0) {
+        const int failure = errno == E2BIG ? E2BIG : ENOMEM;
         mosaicFreeChild(child);
-        return ENOMEM;
+        return failure;
+    }
+    child->envp = mosaicCopyVector(envp != NULL ? envp : environ, &textBudget, NULL);
+    if (child->envp == NULL) {
+        const int failure = errno == E2BIG ? E2BIG : ENOMEM;
+        mosaicFreeChild(child);
+        return failure;
+    }
+    const char* guestPWD = getenv("PWD");
+    child->cwd =
+        mosaicDuplicateBoundedString(guestPWD != NULL && guestPWD[0] != '\0' ? guestPWD : "/",
+                                     MOSAIC_COMMAND_MAX_CWD_BYTES, &textBudget);
+    if (child->stdoutFD < 0 || child->stderrFD < 0 || child->cwd == NULL) {
+        const int failure = child->cwd == NULL && errno == E2BIG ? E2BIG : ENOMEM;
+        mosaicFreeChild(child);
+        return failure;
     }
 
     int mapped[3] = {-1, child->stdoutFD, child->stderrFD};
