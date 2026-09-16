@@ -205,6 +205,7 @@ core::Status CodeSignatureVerifier::verify(const std::string& path, const ImageI
     if (!status) {
         return status;
     }
+    const auto sourceDigest = mosaic::platform::sha256(fileBytes);
     if (!rangeFits(image.sliceOffset, image.sliceSize, fileBytes.size())) {
         return invalid("Mach-O slice exceeds signed file bounds");
     }
@@ -273,6 +274,7 @@ core::Status CodeSignatureVerifier::verify(const std::string& path, const ImageI
     parsed.codeSlotsValid = std::all_of(
         parsed.codeDirectories.begin(), parsed.codeDirectories.end(),
         [](const auto& directory) { return directory.codeSlotsValid; });
+    parsed.sourceDigest = sourceDigest;
     out = std::move(parsed);
     return core::Status::ok();
 }

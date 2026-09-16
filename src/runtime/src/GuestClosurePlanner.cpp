@@ -222,9 +222,13 @@ core::Status GuestClosurePlanner::inspectGuestImage(
     } else {
         guest.codeSignatureValid = signature.codeSlotsValid;
         guest.codeSignatureAccepted = signature.codeSlotsValid;
+        guest.image.verifiedSourceDigest = signature.sourceDigest;
     }
     loader::MappedImage mapping;
-    status = loader_.materializeImage(path, 0, mapping, protectedImageMaterializer_);
+    const auto* expectedDigest = guest.image.verifiedSourceDigest.has_value()
+        ? &*guest.image.verifiedSourceDigest : nullptr;
+    status = loader_.materializeImage(
+        path, 0, mapping, protectedImageMaterializer_, expectedDigest);
     if (!status) return status;
     guest.mappedImageSize = mapping.bytes().size();
 

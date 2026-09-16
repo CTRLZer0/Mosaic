@@ -194,8 +194,11 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
 
         PreparedGuestImage guest;
         guest.plan = plan;
+        const auto* expectedDigest = plan.image.verifiedSourceDigest.has_value()
+            ? &*plan.image.verifiedSourceDigest : nullptr;
         status = loader_.materializeImage(
-            plan.path, memory->baseAddress(), guest.image, protectedImageMaterializer_.get());
+            plan.path, memory->baseAddress(), guest.image,
+            protectedImageMaterializer_.get(), expectedDigest);
         if (!status) return status;
         if (allowExecutableRoot && plan.path == rootPath) {
             const auto entry = guest.image.entryPointAddress();

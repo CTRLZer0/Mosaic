@@ -19,6 +19,7 @@
 #include <span>
 
 #include <mosaic/core/Log.h>
+#include <mosaic/platform/Crypto.h>
 
 namespace mosaic::loader {
 
@@ -617,12 +618,19 @@ core::Status MachOLoader::inspectImage(const std::string& path, ImageInfo& out,
 
 core::Status MachOLoader::materializeImage(
     const std::string& path, uint64_t loadAddress, MappedImage& out,
-    const ProtectedImageMaterializer* protectedMaterializer) const {
+    const ProtectedImageMaterializer* protectedMaterializer,
+    const ImageDigest* expectedSourceDigest) const {
     // Read exactly once. Parsing, FAT slice selection, export inspection and
     // segment materialization all consume this same immutable buffer.
     std::vector<uint8_t> fileBytes;
     auto status = readImageBytes(path, fileBytes);
     if (!status) return status;
+    if (expectedSourceDigest != nullptr &&
+        mosaic::platform::sha256(fileBytes) != *expectedSourceDigest) {
+        return core::Status::error(
+            core::StatusCode::IntegrityFailure,
+            "Mach-O image changed after signature verification");
+    }
 
     ImageInfo info;
     status = inspectImageBytes(path, fileBytes, info);

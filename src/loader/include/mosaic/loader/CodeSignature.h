@@ -30,6 +30,7 @@ struct CodeSignatureInfo {
     bool codeSlotsValid = false;
     std::string entitlementsXml;
     std::vector<CodeDirectoryInfo> codeDirectories;
+    std::optional<ImageDigest> sourceDigest;
 };
 
 class CodeSignatureVerifier {

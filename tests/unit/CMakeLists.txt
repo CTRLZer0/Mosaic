@@ -467,7 +467,9 @@ target_link_libraries(mosaic_guest_closure_planner_test PRIVATE mosaic::runtime)
 target_include_directories(mosaic_guest_closure_planner_test PRIVATE
     "${CMAKE_SOURCE_DIR}/src/runtime/src")
 mosaic_enable_warnings(mosaic_guest_closure_planner_test)
-add_test(NAME guest_closure_planner_contracts COMMAND mosaic_guest_closure_planner_test)
+add_dependencies(mosaic_guest_closure_planner_test mosaic_loader_test)
+add_test(NAME guest_closure_planner_contracts COMMAND mosaic_guest_closure_planner_test
+    $<TARGET_FILE:mosaic_loader_test>)
 set_tests_properties(guest_closure_planner_contracts PROPERTIES LABELS "runtime;loader;unit;host")
 
 if(APPLE)

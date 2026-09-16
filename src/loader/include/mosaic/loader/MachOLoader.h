@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -11,6 +12,8 @@
 #include <mosaic/core/Status.h>
 
 namespace mosaic::loader {
+
+using ImageDigest = std::array<uint8_t, 32>;
 
 class MappedImage;
 
@@ -133,6 +136,9 @@ struct ImageInfo {
     std::vector<SegmentInfo> segments;
     std::vector<ExportedSymbol> exports;
     std::vector<FunctionStartInfo> functionStarts;
+    // SHA-256 of the exact file bytes whose CodeDirectory was accepted.
+    // Materialization uses this to bind verification to the mapped image.
+    std::optional<ImageDigest> verifiedSourceDigest;
 
     [[nodiscard]] bool isEncrypted() const noexcept {
         return encryption.has_value() && encryption->encrypted();
@@ -165,7 +171,8 @@ public:
                               ImageInspectionStats& stats) const;
     core::Status materializeImage(
         const std::string& path, uint64_t loadAddress, MappedImage& out,
-        const ProtectedImageMaterializer* protectedMaterializer = nullptr) const;
+        const ProtectedImageMaterializer* protectedMaterializer = nullptr,
+        const ImageDigest* expectedSourceDigest = nullptr) const;
     core::Status loadImage(const std::string& path);
     const std::vector<ImageInfo>& images() const { return images_; }
 

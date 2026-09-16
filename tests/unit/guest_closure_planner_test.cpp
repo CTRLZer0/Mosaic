@@ -135,16 +135,17 @@ int main(int argc, char** argv) {
     };
 
 #if defined(__APPLE__)
-    bool signatureIntegrityRegression = argc > 0;
+    const char* signedCorpusPath = argc > 1 ? argv[1] : argv[0];
+    bool signatureIntegrityRegression = signedCorpusPath != nullptr;
     if (signatureIntegrityRegression) {
         mosaic::loader::ImageInfo selfImage;
-        auto selfStatus = loader.inspectImage(argv[0], selfImage);
+        auto selfStatus = loader.inspectImage(signedCorpusPath, selfImage);
         signatureIntegrityRegression &= require(static_cast<bool>(selfStatus),
             "test executable is a valid Mach-O signature corpus");
         signatureIntegrityRegression &= require(selfImage.codeSignature.has_value(),
             "test executable has an embedded CodeDirectory");
         if (signatureIntegrityRegression) {
-            auto tamperedBytes = readBytes(argv[0]);
+            auto tamperedBytes = readBytes(signedCorpusPath);
             const auto* header = reinterpret_cast<const mach_header_64*>(
                 tamperedBytes.data() + selfImage.sliceOffset);
             const size_t tamperOffset = static_cast<size_t>(selfImage.sliceOffset) +
@@ -168,6 +169,36 @@ int main(int argc, char** argv) {
                 signatureIntegrityRegression &= require(
                     signatureStatus.code == mosaic::core::StatusCode::IntegrityFailure,
                     "tampered signed executable fails CodeDirectory integrity");
+
+                const auto raceTarget = root / "Contents" / "MacOS" / "RaceExec";
+                auto safeBytes = readBytes(signedCorpusPath);
+                writeBytes(raceTarget, safeBytes);
+                mosaic::loader::ImageInfo raceImage;
+                auto raceInspect = loader.inspectImage(raceTarget.string(), raceImage);
+                signatureIntegrityRegression &= require(static_cast<bool>(raceInspect),
+                    "race fixture signed executable inspects before swap");
+                mosaic::loader::CodeSignatureInfo raceSignature;
+                auto raceVerify = verifier.verify(raceTarget.string(), raceImage, raceSignature);
+                signatureIntegrityRegression &= require(
+                    static_cast<bool>(raceVerify) && raceSignature.sourceDigest.has_value(),
+                    "signature verification records the exact verified source digest");
+                if (raceSignature.sourceDigest.has_value()) {
+                    writeBytes(raceTarget, tamperedBytes);
+                    mosaic::loader::MappedImage unboundMapping;
+                    const auto unboundStatus = loader.materializeImage(
+                        raceTarget.string(), 0, unboundMapping);
+                    signatureIntegrityRegression &= require(static_cast<bool>(unboundStatus),
+                        "unbound materialization demonstrates verify-to-load swap risk");
+                    mosaic::loader::MappedImage boundMapping;
+                    const auto boundStatus = loader.materializeImage(
+                        raceTarget.string(), 0, boundMapping, nullptr,
+                        &*raceSignature.sourceDigest);
+                    signatureIntegrityRegression &= require(
+                        !boundStatus &&
+                        boundStatus.code == mosaic::core::StatusCode::IntegrityFailure,
+                        "digest-bound materialization rejects a post-verification image swap");
+                    writeBytes(raceTarget, safeBytes);
+                }
                 mosaic::runtime::detail::FrameworkRouteLookup signedRoutes =
                     [](std::string_view name) -> std::optional<mosaic::routing::Route> {
                         return mosaic::routing::Route{std::string(name), true};
@@ -181,6 +212,16 @@ int main(int argc, char** argv) {
                     !plannerStatus &&
                     plannerStatus.code == mosaic::core::StatusCode::IntegrityFailure,
                     "allow-unverified mode never bypasses a proven CodeDirectory integrity failure");
+
+                mosaic::runtime::detail::GuestClosurePlanner digestPlanner(
+                    application, loader, verifier, signedRoutes, true);
+                std::vector<mosaic::runtime::GuestImagePlan> digestClosure;
+                const auto digestPlannerStatus = digestPlanner.planDynamicExecutable(
+                    executable.string(), requester, raceTarget.string(), digestClosure);
+                signatureIntegrityRegression &= require(
+                    static_cast<bool>(digestPlannerStatus) && !digestClosure.empty() &&
+                    digestClosure.back().image.verifiedSourceDigest.has_value(),
+                    "verified guest plans retain the digest required by later materialization");
 
             }
         }

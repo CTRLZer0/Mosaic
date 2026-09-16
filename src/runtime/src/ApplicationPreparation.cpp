@@ -756,9 +756,11 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         return core::Status::error(core::StatusCode::Unsupported,
                                    "Mach-O executable has no supported relocation metadata");
     }
+    const auto* mainExpectedDigest = prepared.plan.mainImage.verifiedSourceDigest.has_value()
+        ? &*prepared.plan.mainImage.verifiedSourceDigest : nullptr;
     status = loader_.materializeImage(
         prepared.plan.application.executablePath, loadAddress, prepared.image,
-        protectedImageMaterializer_.get());
+        protectedImageMaterializer_.get(), mainExpectedDigest);
     if (!status) {
         return status;
     }
@@ -777,8 +779,11 @@ core::Status ApplicationRuntime::prepareAtAddresses(
             address != guestLoadAddresses.end()) {
             guestLoadAddress = address->second;
         }
+        const auto* guestExpectedDigest = guestPlan.image.verifiedSourceDigest.has_value()
+            ? &*guestPlan.image.verifiedSourceDigest : nullptr;
         status = loader_.materializeImage(
-            guestPlan.path, guestLoadAddress, guest.image, protectedImageMaterializer_.get());
+            guestPlan.path, guestLoadAddress, guest.image,
+            protectedImageMaterializer_.get(), guestExpectedDigest);
         if (!status) {
             return status;
         }

@@ -59,6 +59,7 @@ core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, La
     } else {
         plan.codeSignatureValid = signature.codeSlotsValid;
         plan.codeSignatureAccepted = signature.codeSlotsValid;
+        plan.mainImage.verifiedSourceDigest = signature.sourceDigest;
         if (!signature.codeDirectories.empty()) {
             const auto& directory = signature.codeDirectories.front();
             plan.cdHash = directory.cdHash;
@@ -67,8 +68,11 @@ core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, La
     }
 
     loader::MappedImage mappedImage;
+    const auto* expectedDigest = plan.mainImage.verifiedSourceDigest.has_value()
+        ? &*plan.mainImage.verifiedSourceDigest : nullptr;
     status = loader_.materializeImage(
-        plan.application.executablePath, 0, mappedImage, protectedImageMaterializer_.get());
+        plan.application.executablePath, 0, mappedImage,
+        protectedImageMaterializer_.get(), expectedDigest);
     if (!status) {
         return status;
     }
