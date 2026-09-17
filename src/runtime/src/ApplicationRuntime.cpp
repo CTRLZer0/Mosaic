@@ -41,6 +41,7 @@
 #if defined(_WIN32)
 #include "DynamicGuestExecutionState.h"
 #include "windows/Win32LibSystemProvider.h"
+#include "windows/Win32PThreadPolicy.h"
 #include "windows/Win32CoreFoundationRuntime.h"
 #include "windows/Win32FoundationRuntime.h"
 #include "windows/Win32CoreGraphicsProvider.h"
@@ -1448,11 +1449,9 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 return core::Status::error(core::StatusCode::Unsupported,
                                            "pthread has no ARM64 DBT executor");
             }
-            constexpr size_t kDefaultPThreadStackBytes = 8U * 1024U * 1024U;
-            constexpr size_t kMaximumPThreadStackBytes = 64U * 1024U * 1024U;
             const size_t stackBytes = requestedStackSize == 0
-                ? kDefaultPThreadStackBytes : requestedStackSize;
-            if (stackBytes > kMaximumPThreadStackBytes) {
+                ? detail::kDefaultPThreadStackBytes : requestedStackSize;
+            if (stackBytes > detail::kMaximumPThreadStackBytes) {
                 return core::Status::error(core::StatusCode::Unsupported,
                                            "pthread guest stack request is too large");
             }

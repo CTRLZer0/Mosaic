@@ -6,15 +6,17 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <new>
 #include <mutex>
 #include <random>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <ctime>
 #include <unordered_map>
@@ -29,6 +31,7 @@
 #include "Win32GuestEnvironment.h"
 #include "Win32GuestReturnArena.h"
 #include "Win32LibSystemPrimitives.h"
+#include "Win32PThreadPolicy.h"
 #include "Win32ProviderBridge.h"
 #include "Win32ProviderMemory.h"
 
@@ -190,12 +193,12 @@ struct SavedJumpContext {
 
 struct Win32PThreadRecord {
     std::mutex mutex;
-    std::condition_variable completed;
     std::thread hostThread;
     uint64_t result = 0;
     core::Status status = core::Status::ok();
     bool finished = false;
     bool detached = false;
+    bool joining = false;
 
     ~Win32PThreadRecord() {
         if (hostThread.joinable()) hostThread.detach();
@@ -747,31 +750,56 @@ core::Status bindPThreadCreate(
         auto loaderStatus = state->dynamicLinker.snapshot(loader);
         if (!loaderStatus) return loaderStatus;
         Win32PThreadAttr attributes;
-        {
+        if (attr != 0) {
             std::lock_guard lock(state->mutex);
-            if (attr != 0) {
-                const auto found = state->pthreadAttrs.find(attr);
-                if (found != state->pthreadAttrs.end()) attributes = found->second;
+            const auto found = state->pthreadAttrs.find(attr);
+            if (found == state->pthreadAttrs.end()) {
+                frame.generalPurpose[0] = kEINVAL;
+                return core::Status::ok();
             }
+            attributes = found->second;
         }
         if (!loader.invokeGuest) {
             frame.generalPurpose[0] = kEAGAIN;
             return core::Status::ok();
         }
 
-        auto record = std::make_shared<Win32PThreadRecord>();
-        record->detached = attributes.detachState == 2;
-        const uint64_t token = reinterpret_cast<uint64_t>(record.get());
-        {
-            std::lock_guard lock(state->mutex);
-            state->pthreads[token] = record;
+        std::shared_ptr<Win32PThreadRecord> record;
+        try {
+            record = std::make_shared<Win32PThreadRecord>();
+        } catch (const std::bad_alloc&) {
+            frame.generalPurpose[0] = kEAGAIN;
+            return core::Status::ok();
         }
+        record->detached = attributes.detachState == 2;
+        const bool initiallyDetached = record->detached;
+        const uint64_t token = state->primitives.allocateThreadToken();
+        if (token == 0) {
+            frame.generalPurpose[0] = kEAGAIN;
+            return core::Status::ok();
+        }
+        try {
+            std::lock_guard lock(state->mutex);
+            if (state->pthreads.size() >= kMaximumPThreadRecords ||
+                !state->pthreads.emplace(token, record).second) {
+                frame.generalPurpose[0] = kEAGAIN;
+                return core::Status::ok();
+            }
+        } catch (const std::bad_alloc&) {
+            frame.generalPurpose[0] = kEAGAIN;
+            return core::Status::ok();
+        } catch (const std::length_error&) {
+            frame.generalPurpose[0] = kEAGAIN;
+            return core::Status::ok();
+        }
+
         try {
             record->hostThread = std::thread([state, record, token, loader, attributes,
                                               startRoutine, argument]() mutable {
                 state->primitives.adoptCurrentThreadToken(token);
                 uint64_t result = 0;
-                const auto status = loader.invokeGuest(startRoutine, argument, attributes.stackSize, result);
+                const auto status = loader.invokeGuest(
+                    startRoutine, argument, attributes.stackSize, result);
                 bool detached = false;
                 {
                     std::lock_guard lock(record->mutex);
@@ -780,7 +808,6 @@ core::Status bindPThreadCreate(
                     record->finished = true;
                     detached = record->detached;
                 }
-                record->completed.notify_all();
                 if (detached) {
                     std::lock_guard lock(state->mutex);
                     const auto found = state->pthreads.find(token);
@@ -788,10 +815,12 @@ core::Status bindPThreadCreate(
                         state->pthreads.erase(found);
                 }
             });
-            if (record->detached) record->hostThread.detach();
-        } catch (...) {
+            if (initiallyDetached) record->hostThread.detach();
+        } catch (const std::system_error&) {
             std::lock_guard lock(state->mutex);
-            state->pthreads.erase(token);
+            const auto found = state->pthreads.find(token);
+            if (found != state->pthreads.end() && found->second == record)
+                state->pthreads.erase(found);
             frame.generalPurpose[0] = kEAGAIN;
             return core::Status::ok();
         }
@@ -802,6 +831,66 @@ core::Status bindPThreadCreate(
 }
 
 core::Status bindPThreadJoin(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress) {
+    return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
+        constexpr int kESRCH = 3;
+        constexpr int kEDEADLK = 11;
+        constexpr int kEINVAL = 22;
+        const uint64_t token = frame.generalPurpose[0];
+        uint8_t* output = nullptr;
+        if (frame.generalPurpose[1] != 0) {
+            output = writableGuestBytes(frame, frame.generalPurpose[1], sizeof(uint64_t));
+            if (output == nullptr) {
+                frame.generalPurpose[0] = kEINVAL;
+                return core::Status::ok();
+            }
+        }
+
+        std::shared_ptr<Win32PThreadRecord> record;
+        {
+            std::lock_guard lock(state->mutex);
+            const auto found = state->pthreads.find(token);
+            if (found == state->pthreads.end()) {
+                frame.generalPurpose[0] = kESRCH;
+                return core::Status::ok();
+            }
+            record = found->second;
+        }
+        {
+            std::lock_guard lock(record->mutex);
+            if (record->detached || record->joining || !record->hostThread.joinable()) {
+                frame.generalPurpose[0] = kEINVAL;
+                return core::Status::ok();
+            }
+            if (record->hostThread.get_id() == std::this_thread::get_id()) {
+                frame.generalPurpose[0] = kEDEADLK;
+                return core::Status::ok();
+            }
+            record->joining = true;
+        }
+        try {
+            record->hostThread.join();
+        } catch (const std::system_error&) {
+            std::lock_guard lock(record->mutex);
+            record->joining = false;
+            frame.generalPurpose[0] = kEINVAL;
+            return core::Status::ok();
+        }
+        if (output != nullptr) std::memcpy(output, &record->result, sizeof(record->result));
+        {
+            std::lock_guard lock(state->mutex);
+            const auto found = state->pthreads.find(token);
+            if (found != state->pthreads.end() && found->second == record)
+                state->pthreads.erase(found);
+        }
+        frame.generalPurpose[0] = record->status ? 0 : kEINVAL;
+        return core::Status::ok();
+    }, guestAddress);
+}
+
+core::Status bindPThreadDetach(
     std::string_view identity, exec::AArch64HostCallBridge& bridge,
     const std::shared_ptr<Win32LibSystemProviderState>& state,
     uint64_t& guestAddress) {
@@ -819,59 +908,27 @@ core::Status bindPThreadJoin(
             }
             record = found->second;
         }
-        if (record->detached || !record->hostThread.joinable()) {
-            frame.generalPurpose[0] = kEINVAL;
-            return core::Status::ok();
-        }
-        record->hostThread.join();
-        if (frame.generalPurpose[1] != 0) {
-            auto* output = writableGuestBytes(frame, frame.generalPurpose[1], sizeof(uint64_t));
-            if (output == nullptr) {
-                frame.generalPurpose[0] = kEINVAL;
-                return core::Status::ok();
-            }
-            std::memcpy(output, &record->result, sizeof(record->result));
-        }
-        {
-            std::lock_guard lock(state->mutex);
-            state->pthreads.erase(token);
-        }
-        frame.generalPurpose[0] = record->status ? 0 : kEINVAL;
-        return core::Status::ok();
-    }, guestAddress);
-}
-
-core::Status bindPThreadDetach(
-    std::string_view identity, exec::AArch64HostCallBridge& bridge,
-    const std::shared_ptr<Win32LibSystemProviderState>& state,
-    uint64_t& guestAddress) {
-    return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
-        constexpr int kESRCH = 3;
-        constexpr int kEINVAL = 22;
-        std::shared_ptr<Win32PThreadRecord> record;
-        {
-            std::lock_guard lock(state->mutex);
-            const auto found = state->pthreads.find(frame.generalPurpose[0]);
-            if (found == state->pthreads.end()) {
-                frame.generalPurpose[0] = kESRCH;
-                return core::Status::ok();
-            }
-            record = found->second;
-        }
         bool finished = false;
         {
             std::lock_guard lock(record->mutex);
-            if (record->detached) {
+            if (record->detached || record->joining || !record->hostThread.joinable()) {
+                frame.generalPurpose[0] = kEINVAL;
+                return core::Status::ok();
+            }
+            try {
+                record->hostThread.detach();
+            } catch (const std::system_error&) {
                 frame.generalPurpose[0] = kEINVAL;
                 return core::Status::ok();
             }
             record->detached = true;
             finished = record->finished;
-            if (record->hostThread.joinable()) record->hostThread.detach();
         }
         if (finished) {
             std::lock_guard lock(state->mutex);
-            state->pthreads.erase(frame.generalPurpose[0]);
+            const auto found = state->pthreads.find(token);
+            if (found != state->pthreads.end() && found->second == record)
+                state->pthreads.erase(found);
         }
         frame.generalPurpose[0] = 0;
         return core::Status::ok();
@@ -884,12 +941,29 @@ core::Status bindPThreadAttr(
     uint64_t& guestAddress) {
     const std::string symbol(bareSymbol(identity));
     return bindWin32ProviderCall("libSystem", identity, bridge, [state, symbol](auto& frame) {
+        constexpr int kENOMEM = 12;
         constexpr int kEINVAL = 22;
         const uint64_t attr = frame.generalPurpose[0];
-        if (attr == 0) { frame.generalPurpose[0] = kEINVAL; return core::Status::ok(); }
+        if (attr == 0 || writableGuestBytes(frame, attr, 1) == nullptr) {
+            frame.generalPurpose[0] = kEINVAL;
+            return core::Status::ok();
+        }
         std::lock_guard lock(state->mutex);
         if (symbol == "pthread_attr_init") {
-            state->pthreadAttrs[attr] = Win32PThreadAttr{};
+            if (state->pthreadAttrs.find(attr) == state->pthreadAttrs.end() &&
+                state->pthreadAttrs.size() >= kMaximumPThreadAttributes) {
+                frame.generalPurpose[0] = kENOMEM;
+                return core::Status::ok();
+            }
+            try {
+                state->pthreadAttrs.insert_or_assign(attr, Win32PThreadAttr{});
+            } catch (const std::bad_alloc&) {
+                frame.generalPurpose[0] = kENOMEM;
+                return core::Status::ok();
+            } catch (const std::length_error&) {
+                frame.generalPurpose[0] = kENOMEM;
+                return core::Status::ok();
+            }
             frame.generalPurpose[0] = 0;
             return core::Status::ok();
         }
@@ -904,10 +978,19 @@ core::Status bindPThreadAttr(
         }
         if (symbol == "pthread_attr_setdetachstate") {
             const int value = static_cast<int>(frame.generalPurpose[1]);
-            if (value != 1 && value != 2) { frame.generalPurpose[0] = kEINVAL; return core::Status::ok(); }
+            if (value != 1 && value != 2) {
+                frame.generalPurpose[0] = kEINVAL;
+                return core::Status::ok();
+            }
             found->second.detachState = value;
         } else if (symbol == "pthread_attr_setstacksize") {
-            found->second.stackSize = static_cast<size_t>(frame.generalPurpose[1]);
+            const uint64_t requested = frame.generalPurpose[1];
+            if (requested > kMaximumPThreadStackBytes ||
+                requested > std::numeric_limits<size_t>::max()) {
+                frame.generalPurpose[0] = kEINVAL;
+                return core::Status::ok();
+            }
+            found->second.stackSize = static_cast<size_t>(requested);
         }
         frame.generalPurpose[0] = 0;
         return core::Status::ok();

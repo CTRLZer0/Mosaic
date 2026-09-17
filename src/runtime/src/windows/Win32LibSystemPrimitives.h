@@ -41,6 +41,7 @@ public:
     uint64_t heapAddress() const noexcept;
     size_t heapSize() const noexcept;
     uint64_t currentThreadToken();
+    uint64_t allocateThreadToken();
     void adoptCurrentThreadToken(uint64_t token);
 
 private:

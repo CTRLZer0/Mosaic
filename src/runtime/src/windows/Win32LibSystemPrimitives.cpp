@@ -99,8 +99,11 @@ struct Win32LibSystemPrimitives::Impl {
         return entry;
     }
     uint64_t threadToken() {
-        if (gCurrentPThreadToken == 0)
+        if (gCurrentPThreadToken == 0) {
             gCurrentPThreadToken = gNextPThreadToken.fetch_add(1, std::memory_order_relaxed);
+            if (gCurrentPThreadToken == 0)
+                gCurrentPThreadToken = gNextPThreadToken.fetch_add(1, std::memory_order_relaxed);
+        }
         return gCurrentPThreadToken;
     }
 };
@@ -649,6 +652,12 @@ size_t Win32LibSystemPrimitives::heapSize() const noexcept {
 
 uint64_t Win32LibSystemPrimitives::currentThreadToken() {
     return impl_ ? impl_->threadToken() : 0;
+}
+
+uint64_t Win32LibSystemPrimitives::allocateThreadToken() {
+    uint64_t token = gNextPThreadToken.fetch_add(1, std::memory_order_relaxed);
+    if (token == 0) token = gNextPThreadToken.fetch_add(1, std::memory_order_relaxed);
+    return token;
 }
 
 void Win32LibSystemPrimitives::adoptCurrentThreadToken(uint64_t token) {

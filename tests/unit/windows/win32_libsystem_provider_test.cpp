@@ -1,6 +1,7 @@
 // Mosaic — Win32 libSystem provider adapter contracts.
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "windows/Win32LibSystemProvider.h"
+#include "windows/Win32PThreadPolicy.h"
 
 #include <atomic>
 #include <bit>
@@ -229,6 +230,65 @@ int main() {
                 pthreadInvoked.load(std::memory_order_acquire) &&
                 pthreadStorage[1] == (0x123456789abcdef0ULL ^ 0x55aa55aa55aa55aaULL),
             "pthread_join waits for the guest routine and returns its result");
+
+    const uint64_t firstPThreadToken = pthreadStorage[0];
+    pthreadStorage = {};
+    pthreadCreateCall.arguments[3] = 0xabcdef0123456789ULL;
+    pthreadCreateResult = {};
+    pthreadStatus = lifetimeExecutor->invoke(
+        pthreadCreateCall, pthreadMemory, pthreadCreateResult);
+    require(pthreadStatus && pthreadCreateResult.x0 == 0 && pthreadStorage[0] != 0 &&
+                pthreadStorage[0] != firstPThreadToken,
+            "pthread_create returns non-reused opaque thread tokens");
+
+    pthreadJoinCall.arguments[0] = pthreadStorage[0];
+    pthreadJoinCall.arguments[1] = 0xdeadbeefULL;
+    pthreadJoinResult = {};
+    pthreadStatus = lifetimeExecutor->invoke(pthreadJoinCall, pthreadMemory, pthreadJoinResult);
+    require(pthreadStatus && pthreadJoinResult.x0 == 22,
+            "pthread_join rejects an unmapped result pointer before consuming the thread");
+
+    pthreadJoinCall.arguments[1] = reinterpret_cast<uint64_t>(&pthreadStorage[1]);
+    pthreadJoinResult = {};
+    pthreadStatus = lifetimeExecutor->invoke(pthreadJoinCall, pthreadMemory, pthreadJoinResult);
+    require(pthreadStatus && pthreadJoinResult.x0 == 0 &&
+                pthreadStorage[1] == (0xabcdef0123456789ULL ^ 0x55aa55aa55aa55aaULL),
+            "pthread_join remains retryable after an invalid result pointer");
+
+    uint64_t pthreadAttrInit = 0, pthreadAttrSetStackSize = 0;
+    handled = false;
+    status = runtime::bindWin32LibSystemProviderSymbol(
+        "_pthread_attr_init", bridge, state, pthreadAttrInit, handled);
+    require(status && handled && pthreadAttrInit != 0,
+            "pthread_attr_init binds through the bounded attribute registry");
+    handled = false;
+    status = runtime::bindWin32LibSystemProviderSymbol(
+        "_pthread_attr_setstacksize", bridge, state, pthreadAttrSetStackSize, handled);
+    require(status && handled && pthreadAttrSetStackSize != 0,
+            "pthread_attr_setstacksize binds through the bounded attribute registry");
+
+    std::array<uint8_t, 64> pthreadAttrStorage{};
+    std::vector<exec::AArch64GuestMemoryRegion> pthreadAttrMemory{
+        bridge.memoryRegion(),
+        {reinterpret_cast<uint64_t>(pthreadAttrStorage.data()), pthreadAttrStorage.data(),
+         pthreadAttrStorage.size(), exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write}};
+    exec::AArch64GuestCall pthreadAttrCall;
+    pthreadAttrCall.entryPoint = pthreadAttrInit;
+    pthreadAttrCall.arguments[0] = reinterpret_cast<uint64_t>(pthreadAttrStorage.data());
+    pthreadAttrCall.argumentCount = 1;
+    pthreadAttrCall.serviceDispatcher = &bridge;
+    exec::AArch64GuestCallResult pthreadAttrResult;
+    pthreadStatus = lifetimeExecutor->invoke(pthreadAttrCall, pthreadAttrMemory, pthreadAttrResult);
+    require(pthreadStatus && pthreadAttrResult.x0 == 0,
+            "pthread_attr_init accepts writable guest attribute storage");
+
+    pthreadAttrCall.entryPoint = pthreadAttrSetStackSize;
+    pthreadAttrCall.arguments[1] = runtime::kMaximumPThreadStackBytes + 1U;
+    pthreadAttrCall.argumentCount = 2;
+    pthreadAttrResult = {};
+    pthreadStatus = lifetimeExecutor->invoke(pthreadAttrCall, pthreadAttrMemory, pthreadAttrResult);
+    require(pthreadStatus && pthreadAttrResult.x0 == 22,
+            "pthread_attr_setstacksize rejects stacks above the runtime maximum");
 
     uint64_t atExitTrampoline = 0;
     handled = false;
