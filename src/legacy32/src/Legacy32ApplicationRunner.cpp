@@ -235,7 +235,7 @@ std::unique_ptr<ObjC32HostRuntime> makeHostObjCRuntime() {
 core::Status Legacy32ApplicationRunner::run(const Legacy32ApplicationRunConfig& config,
                                             Legacy32ApplicationRunResult& result) {
     result = {};
-    if (!DynarmicA32Backend::available()) {
+    if (config.aotArtifactPath.empty() && !DynarmicA32Backend::available()) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "Legacy32 Dynarmic A32 backend is unavailable");
     }
