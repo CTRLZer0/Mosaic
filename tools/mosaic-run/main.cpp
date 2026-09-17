@@ -1,6 +1,8 @@
 #include <cstdlib>
 #include <iostream>
 #include <filesystem>
+#include <fstream>
+#include <limits>
 #include <optional>
 #include <memory>
 #include <string>
@@ -11,7 +13,11 @@
 #include <mosaic/runtime/ApplicationRuntime.h>
 
 #if defined(MOSAIC_RUN_LEGACY32)
+#include <AOT32ArtifactCache.h>
+#include <AOT32Compiler.h>
+#include <AOT32ExecutionABI.h>
 #include <Legacy32ApplicationRunner.h>
+#include <mosaic/platform/Crypto.h>
 #include <mosaic/loader/MachO32Inspector.h>
 #include <mosaic/process/ApplicationBundle.h>
 #include <mosaic/appkit/UIKitPresenter.h>
@@ -64,9 +70,95 @@ std::string_view fixupEncodingName(mosaic::loader::FixupEncoding encoding) {
 }
 
 #if defined(MOSAIC_RUN_LEGACY32)
+mosaic::core::Status prepareAutomaticAOT32(
+    const mosaic::process::ApplicationInfo& application,
+    const mosaic::loader::ImageInfo& image,
+    const std::vector<std::string>& preloadGuestImages,
+    std::string& artifactPath,
+    bool& cacheHit) {
+    cacheHit = false;
+    artifactPath.clear();
+    if (!preloadGuestImages.empty()) {
+        return mosaic::core::Status::error(
+            mosaic::core::StatusCode::Unsupported,
+            "--aot-auto does not yet support preloaded ARM32 guest images");
+    }
+
+    std::error_code fileError;
+    const uint64_t fileSize = std::filesystem::file_size(application.executablePath, fileError);
+    if (fileError || image.sliceOffset > fileSize) {
+        return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidFormat,
+                                           "unable to size ARM32 executable for AOT cache");
+    }
+    const uint64_t sliceSize = image.sliceSize != 0U ? image.sliceSize : fileSize - image.sliceOffset;
+    if (sliceSize == 0U || sliceSize > fileSize - image.sliceOffset ||
+        sliceSize > std::numeric_limits<size_t>::max()) {
+        return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidFormat,
+                                           "ARM32 executable slice size is invalid for AOT cache");
+    }
+
+    std::ifstream stream(application.executablePath, std::ios::binary);
+    if (!stream || !stream.seekg(static_cast<std::streamoff>(image.sliceOffset))) {
+        return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
+                                           "unable to open ARM32 executable for AOT cache");
+    }
+    std::vector<uint8_t> slice(static_cast<size_t>(sliceSize));
+    if (!stream.read(reinterpret_cast<char*>(slice.data()),
+                     static_cast<std::streamsize>(slice.size()))) {
+        return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidFormat,
+                                           "unable to read complete ARM32 executable slice");
+    }
+
+    mosaic::legacy32::AOT32CacheIdentity identity;
+    identity.sourceSHA256 = mosaic::platform::sha256Hex(slice);
+    identity.sliceOffset = image.sliceOffset;
+    identity.sliceSize = sliceSize;
+    identity.compilerVersion = 1U;
+    identity.executionABIVersion = mosaic::legacy32::AOT32ExecutionABI::kVersion;
+    identity.compatibilityProfile = "mosaic-aot32-default-v1";
+
+    std::string key;
+    auto status = mosaic::legacy32::AOT32ArtifactCache::key(identity, key);
+    if (!status) return status;
+
+    std::filesystem::path cacheDirectory;
+    if (const char* configured = std::getenv("MOSAIC_AOT32_CACHE");
+        configured != nullptr && configured[0] != '\0') {
+        cacheDirectory = configured;
+    } else if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+        cacheDirectory = std::filesystem::path(home) / "Library/Caches/Mosaic/aot32";
+    } else {
+        cacheDirectory = std::filesystem::temp_directory_path() / "mosaic-aot32";
+    }
+    artifactPath = (cacheDirectory / (key + ".mo32")).string();
+
+    mosaic::legacy32::AOT32Artifact cached;
+    status = mosaic::legacy32::AOT32ArtifactCache::loadValidated(artifactPath, identity, cached);
+    if (status) {
+        cacheHit = true;
+        return mosaic::core::Status::ok();
+    }
+    if (status.code != mosaic::core::StatusCode::NotFound) return status;
+
+    mosaic::legacy32::AOT32Artifact artifact;
+    mosaic::legacy32::AOT32CompileReport report;
+    const mosaic::legacy32::AOT32CompileConfig compileConfig;
+    status = mosaic::legacy32::AOT32Compiler::compileExecutable(
+        application.executablePath, compileConfig, artifact, &report);
+    if (!status) return status;
+
+    mosaic::legacy32::AOT32ArtifactManifest manifest;
+    manifest.identity = identity;
+    manifest.blockCount = artifact.blocks.size();
+    manifest.codeSize = artifact.code.size();
+    manifest.seedCount = report.totalStaticSeedCount;
+    manifest.unsupportedInstructionCount = 0U;
+    return mosaic::legacy32::AOT32ArtifactCache::storeAtomic(artifactPath, artifact, manifest);
+}
+
 std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, char** argv,
                                        int bundleIndex, bool execute, bool initializationProbe,
-                                       std::string_view aotImagePath,
+                                       std::string_view aotImagePath, bool aotAuto,
                                        std::string_view objectiveCAbiCatalogPath,
                                        std::string_view cAbiCatalogPath,
                                        const std::vector<std::string>& preloadGuestImages) {
@@ -79,6 +171,17 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
     mosaic::loader::ImageInfo image;
     status = mosaic::loader::MachO32Inspector().inspectImage(application.executablePath, image);
     if (!status || !mosaic::loader::is32BitArchitecture(image.architecture)) return std::nullopt;
+
+    std::string resolvedAotImagePath(aotImagePath);
+    bool automaticAotCacheHit = false;
+    if (aotAuto) {
+        status = prepareAutomaticAOT32(application, image, preloadGuestImages,
+                                       resolvedAotImagePath, automaticAotCacheHit);
+        if (!status) {
+            std::cerr << "mosaic-run: Legacy32 AOT auto: " << status.message << '\n';
+            return 1;
+        }
+    }
 
     std::filesystem::path bundleName = std::filesystem::path(application.bundlePath).filename();
     if (bundleName.empty()) bundleName = std::filesystem::path(application.bundlePath).parent_path().filename();
@@ -103,7 +206,7 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
             (std::filesystem::temp_directory_path() / "mosaic-dependency").string();
     }
     config.mainStoryboardName = application.mainStoryboardName;
-    config.aotArtifactPath = std::string(aotImagePath);
+    config.aotArtifactPath = resolvedAotImagePath;
     for (const std::string& spec : preloadGuestImages) {
         const size_t separator = spec.find('=');
         if (separator == std::string::npos || separator == 0U || separator + 1U >= spec.size()) {
@@ -142,8 +245,11 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
               << "Dependency images:" << ' ' << result.dependencyImageCount << '\n'
               << "Dependency blockers:" << ' ' << result.dependencyBlockerCount << '\n'
               << "Dependency state:" << ' '
-              << (result.dependencyStateCacheHit ? "cache-hit" : "rebuilt") << '\n'
-              << "Backend:    " << (result.usedAOT ? "AOT32" : "Dynarmic") << '\n';
+              << (result.dependencyStateCacheHit ? "cache-hit" : "rebuilt") << '\n';
+    if (aotAuto) {
+        std::cout << "AOT32 cache: " << (automaticAotCacheHit ? "hit" : "rebuilt") << '\n';
+    }
+    std::cout << "Backend:    " << (result.usedAOT ? "AOT32" : "Dynarmic") << '\n';
     if (result.usedAOT) {
         std::cout << "AOT32 boundaries:" << ' ' << result.aotRuntimeBoundaries << '\n';
     } else {
@@ -162,7 +268,7 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
 void printUsage(std::ostream& stream) {
     stream << "Usage: mosaic-run [--host-appkit] [--imported-guest] [--initialization-trace] "
               "[--darwin-runtime-root DIR] [--prepare|--execute|--initialization-probe] "
-              "[--aot FILE] [--objc-abi-catalog FILE] [--c-abi-catalog FILE] "
+              "[--aot FILE|--aot-auto] [--objc-abi-catalog FILE] [--c-abi-catalog FILE] "
               "[--preload-guest-image SOURCE=GUEST] <application.app> "
               "[arguments...]\n"
               "\n"
@@ -171,6 +277,7 @@ void printUsage(std::ostream& stream) {
               "With --execute, invoke LC_MAIN from a protected guest mapping.\n"
               "With --initialization-probe, execute initializers and stop before LC_MAIN.\n"
               "With --aot FILE, execute a matching file-backed AOT image (including ARM32 .mo32 artifacts).\n"
+              "With --aot-auto, content-address and reuse or compile an ARM32 .mo32 artifact automatically.\n"
               "With --objc-abi-catalog FILE, merge exact ARM32 Objective-C ABI metadata.\n"
               "With --c-abi-catalog FILE, apply exact ARM32 C/data import contracts.\n"
               "With --preload-guest-image SOURCE=GUEST, add an ARM32 bundle/framework root to the "
@@ -191,6 +298,7 @@ int main(int argc, char** argv) {
     bool hostAppKit = false;
     bool initializationTrace = false;
     bool importedGuest = false;
+    bool aotAuto = false;
     std::string aotImagePath;
     std::string darwinRuntimeRoot;
     std::string objectiveCAbiCatalogPath;
@@ -230,6 +338,10 @@ int main(int argc, char** argv) {
         }
         if (option == "--aot" && aotImagePath.empty() && bundleIndex + 1 < argc) {
             aotImagePath = argv[++bundleIndex];
+            continue;
+        }
+        if (option == "--aot-auto" && !aotAuto) {
+            aotAuto = true;
             continue;
         }
         if (option == "--darwin-runtime-root" && darwinRuntimeRoot.empty() &&
@@ -274,17 +386,30 @@ int main(int argc, char** argv) {
 #endif
     }
 
+    if (aotAuto && !aotImagePath.empty()) {
+        std::cerr << "mosaic-run: --aot and --aot-auto are mutually exclusive\n";
+        return 64;
+    }
+    if (aotAuto && (!execute || initializationProbe)) {
+        std::cerr << "mosaic-run: --aot-auto requires --execute\n";
+        return 64;
+    }
+
     const std::string_view bundlePath = argv[bundleIndex];
 #if defined(MOSAIC_RUN_LEGACY32)
     if (auto legacyResult =
             runLegacy32IfNeeded(bundlePath, argc, argv, bundleIndex, execute, initializationProbe,
-                                aotImagePath, objectiveCAbiCatalogPath, cAbiCatalogPath,
+                                aotImagePath, aotAuto, objectiveCAbiCatalogPath, cAbiCatalogPath,
                                 preloadGuestImages);
         legacyResult.has_value()) {
         return *legacyResult;
     }
     if (!objectiveCAbiCatalogPath.empty() || !cAbiCatalogPath.empty()) {
         std::cerr << "mosaic-run: ABI catalogs require an ARM32 application\n";
+        return 64;
+    }
+    if (aotAuto) {
+        std::cerr << "mosaic-run: --aot-auto currently requires an ARM32 application\n";
         return 64;
     }
 #endif
