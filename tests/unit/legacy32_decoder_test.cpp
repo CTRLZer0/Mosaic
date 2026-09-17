@@ -45,6 +45,12 @@ int main() {
     assert(Arm32Decoder::decodeArm(0x1000U, 0xE0812104U, ir)); // add r2,r1,r4,lsl #2
     assert(ir.op == AOT32IROp::AddRegister && ir.rd == 2U && ir.rn == 1U && ir.rm == 4U);
     assert(ir.shiftType == AOT32ShiftType::Lsl && ir.shiftAmount == 2U);
+    assert(Arm32Decoder::decodeArm(0xC3A8U, 0xE08FC00CU, ir)); // add ip,pc,ip veneer
+    assert(ir.op == AOT32IROp::AddImmediate && ir.rd == 12U && ir.rn == 12U);
+    assert(ir.immediate == 0xC3B0U);
+    assert(Arm32Decoder::decodeArm(0xC3ACU, 0xE59CF000U, ir)); // ldr pc,[ip]
+    assert(ir.op == AOT32IROp::LoadPCWord && ir.rn == 12U && ir.signedImmediate() == 0);
+    assert(ir.targetMode == AOT32TargetMode::FromAddressBit0 && ir.terminatesBasicBlock());
     assert(Arm32Decoder::decodeArm(0x1000U, 0xE3CDD007U, ir)); // bic sp,sp,#7
     assert(ir.op == AOT32IROp::BitClearImmediate && ir.rd == 13U && ir.rn == 13U && ir.immediate == 7U);
     assert(Arm32Decoder::decodeArm(0x1000U, 0xE1A03002U, ir)); // mov r3,r2
@@ -54,6 +60,17 @@ int main() {
     assert(Arm32Decoder::decodeArm(0x1000U, 0xE4934004U, ir)); // ldr r4,[r3],#4
     assert(ir.op == AOT32IROp::LoadWord && ir.rn == 3U && ir.rd == 4U);
     assert(!ir.memoryPreIndexed && ir.memoryWriteback && ir.signedImmediate() == 4);
+
+    assert(Arm32Decoder::decodeThumb16(0x2000U, 0x0089U, ir)); // lsls r1,r1,#2
+    assert(ir.op == AOT32IROp::MoveRegister && ir.rd == 1U && ir.rm == 1U);
+    assert(ir.shiftType == AOT32ShiftType::Lsl && ir.shiftAmount == 2U);
+    assert(ir.flagsWritten == kAOT32FlagsNZC && ir.flagPolicy == AOT32FlagPolicy::OutsideIT);
+    assert(Arm32Decoder::decodeThumb16(0x2000U, 0x0009U, ir)); // lsls r1,r1,#0 (movs)
+    assert(ir.shiftType == AOT32ShiftType::None && ir.flagsWritten == kAOT32FlagsNZ);
+    assert(Arm32Decoder::decodeThumb16(0x2000U, 0x0809U, ir)); // lsrs r1,r1,#32
+    assert(ir.shiftType == AOT32ShiftType::Lsr && ir.shiftAmount == 32U && ir.flagsWritten == kAOT32FlagsNZC);
+    assert(Arm32Decoder::decodeThumb16(0x2000U, 0x1009U, ir)); // asrs r1,r1,#32
+    assert(ir.shiftType == AOT32ShiftType::Asr && ir.shiftAmount == 32U && ir.flagsWritten == kAOT32FlagsNZC);
 
     assert(Arm32Decoder::decodeThumb16(0x2000U, 0x237FU, ir));
     assert(ir.op == AOT32IROp::MoveImmediate && ir.rd == 3U && ir.immediate == 0x7FU);
@@ -168,9 +185,48 @@ int main() {
     assert(Arm32Decoder::decodeThumb32(0x2000U, 0xF7FFU, 0xBFFEU, ir));
     assert(ir.targetPC == 0x2000U);
 
+    assert(Arm32Decoder::decodeThumb32(0x2000U, 0xF8DFU, 0x300CU, ir)); // ldr.w r3,[pc,#12]
+    assert(ir.op == AOT32IROp::LoadLiteralWord && ir.rd == 3U && ir.targetPC == 0x2010U);
+    assert(Arm32Decoder::decodeThumb32(0x2004U, 0xF85FU, 0x4008U, ir)); // ldr.w r4,[pc,#-8]
+    assert(ir.op == AOT32IROp::LoadLiteralWord && ir.rd == 4U && ir.targetPC == 0x2000U);
+
+    assert(Arm32Decoder::decodeThumb32(0x2000U, 0xF904U, 0x82EDU, ir)); // vst1.64 {d8-d11},[r4:128]!
+    assert(ir.op == AOT32IROp::StoreDRegisters && ir.rd == 8U && ir.rn == 4U && ir.immediate == 4U);
+    assert(ir.memoryWriteback);
+    assert(Arm32Decoder::decodeThumb32(0x8B08U, 0xEC41U, 0x0B30U, ir)); // vmov d16,r0,r1
+    assert(ir.op == AOT32IROp::MoveCorePairToDouble && ir.rd == 16U && ir.rn == 0U && ir.rm == 1U);
+    assert(Arm32Decoder::decodeThumb32(0x8B1AU, 0xEC53U, 0x2B30U, ir)); // vmov r2,r3,d16
+    assert(ir.op == AOT32IROp::MoveDoubleToCore && ir.rd == 2U && ir.rn == 3U && ir.rm == 16U);
+
+    assert(Arm32Decoder::decodeThumb32(0x2000U, 0xF924U, 0xC2EFU, ir)); // vld1.64 {d12-d15},[r4:128]
+    assert(ir.op == AOT32IROp::LoadDRegisters && ir.rd == 12U && ir.rn == 4U && ir.immediate == 4U);
+    assert(!ir.memoryWriteback);
+    assert(Arm32Decoder::decodeThumb32(0x2000U, 0xF944U, 0x0ACDU, ir)); // vst1.64 {d16,d17},[r4]!
+    assert(ir.op == AOT32IROp::StoreDRegisters && ir.rd == 16U && ir.immediate == 2U && ir.memoryWriteback);
+    assert(Arm32Decoder::decodeThumb32(0x2000U, 0xF965U, 0xC2CFU, ir)); // vld1.64 {d28-d31},[r5]
+    assert(ir.op == AOT32IROp::LoadDRegisters && ir.rd == 28U && ir.rn == 5U && ir.immediate == 4U);
+    assert(Arm32Decoder::decodeThumb32(0x9C24U, 0xF961U, 0x0A8FU, ir)); // vld1.32 {d16,d17},[r1]
+    assert(ir.op == AOT32IROp::LoadDRegisters && ir.rd == 16U && ir.rn == 1U && ir.immediate == 2U);
+    assert(!ir.memoryWriteback && ir.rm == kAOT32InvalidRegister);
+    assert(Arm32Decoder::decodeThumb32(0x9C2EU, 0xF942U, 0x0A81U, ir)); // vst1.32 {d16,d17},[r2],r1
+    assert(ir.op == AOT32IROp::StoreDRegisters && ir.rd == 16U && ir.rn == 2U && ir.immediate == 2U);
+    assert(ir.memoryWriteback && ir.rm == 1U);
+
     assert(Arm32Decoder::decodeThumb32(0x2000U, 0xF807U, 0x2C09U, ir)); // strb r2,[r7,#-9]
     assert(ir.op == AOT32IROp::StoreByte && ir.rn == 7U && ir.rd == 2U);
     assert(ir.memoryPreIndexed && !ir.memoryWriteback && ir.signedImmediate() == -9);
+    assert(Arm32Decoder::decodeThumb32(0xC18CU, 0xF88DU, 0x0013U, ir)); // strb.w r0,[sp,#0x13]
+    assert(ir.op == AOT32IROp::StoreByte && ir.rn == 13U && ir.rd == 0U);
+    assert(ir.signedImmediate() == 0x13 && ir.memoryPreIndexed && !ir.memoryWriteback);
+    assert(Arm32Decoder::decodeThumb32(0xC204U, 0xF99DU, 0x0013U, ir)); // ldrsb.w r0,[sp,#0x13]
+    assert(ir.op == AOT32IROp::LoadSignedByte && ir.rn == 13U && ir.rd == 0U);
+    assert(ir.signedImmediate() == 0x13 && ir.memoryPreIndexed && !ir.memoryWriteback);
+    assert(Arm32Decoder::decodeThumb32(0x2000U, 0xF910U, 0x1C04U, ir)); // ldrsb.w r1,[r0,#-4]
+    assert(ir.op == AOT32IROp::LoadSignedByte && ir.rn == 0U && ir.rd == 1U);
+    assert(ir.signedImmediate() == -4 && ir.memoryPreIndexed && !ir.memoryWriteback);
+    assert(Arm32Decoder::decodeThumb32(0x2000U, 0xF933U, 0x2C06U, ir)); // ldrsh.w r2,[r3,#-6]
+    assert(ir.op == AOT32IROp::LoadSignedHalfword && ir.rn == 3U && ir.rd == 2U);
+    assert(ir.signedImmediate() == -6);
     assert(Arm32Decoder::decodeThumb32(0x2000U, 0xF817U, 0x2C09U, ir)); // ldrb r2,[r7,#-9]
     assert(ir.op == AOT32IROp::LoadByte && ir.signedImmediate() == -9);
     assert(Arm32Decoder::decodeThumb32(0x2000U, 0xF827U, 0x2C0AU, ir)); // strh r2,[r7,#-10]
@@ -207,6 +263,18 @@ int main() {
 
     assert(Arm32Decoder::decodeThumb32(0x2000U, 0xF001U, 0x01FFU, ir)); // and r1,r1,#0xff
     assert(ir.op == AOT32IROp::AndImmediate && ir.rn == 1U && ir.rd == 1U && ir.immediate == 0xFFU);
+    assert(Arm32Decoder::decodeThumb32(0x8FDCU, 0xF110U, 0x0F01U, ir)); // cmn.w r0,#1
+    assert(ir.op == AOT32IROp::CompareNegativeImmediate && ir.rn == 0U && ir.immediate == 1U);
+    assert(ir.flagsWritten == kAOT32FlagsNZCV);
+    assert(Arm32Decoder::decodeThumb32(0xA450U, 0xF06FU, 0x0000U, ir)); // mvn r0,#0
+    assert(ir.op == AOT32IROp::MoveImmediate && ir.rd == 0U && ir.immediate == 0xFFFFFFFFU);
+    assert(Arm32Decoder::decodeThumb32(0xB62CU, 0xF04FU, 0x4242U, ir)); // mov.w r2,#0xc2000000
+    assert(ir.op == AOT32IROp::MoveImmediate && ir.rd == 2U && ir.immediate == 0xC2000000U);
+    assert(Arm32Decoder::decodeThumb32(0xB684U, 0xF041U, 0x0101U, ir)); // orr r1,r1,#1
+    assert(ir.op == AOT32IROp::OrImmediate && ir.rn == 1U && ir.rd == 1U && ir.immediate == 1U);
+    assert(Arm32Decoder::decodeThumb32(0xC1B4U, 0xF010U, 0x0F01U, ir)); // tst.w r0,#1
+    assert(ir.op == AOT32IROp::TestImmediate && ir.rn == 0U && ir.immediate == 1U);
+    assert(ir.flagsWritten == kAOT32FlagsNZ);
 
     assert(Arm32Decoder::decodeThumb32(0x2000U, 0xF5ADU, 0x7D03U, ir)); // sub.w sp,sp,#0x20c
     assert(ir.op == AOT32IROp::SubImmediate && ir.rn == 13U && ir.rd == 13U);
@@ -223,9 +291,13 @@ int main() {
     assert(!Arm32Decoder::decodeThumb16(0x2000U, 0xBFF8U, ir));
     assert(!Arm32Decoder::decodeThumb16(0x2000U, 0xF000U, ir));
     assert(!Arm32Decoder::decodeThumb32(0x2000U, 0xE000U, 0x0000U, ir));
-    assert(!Arm32Decoder::decodeThumb32(0x2000U, 0xF000U, 0x8000U, ir));
+    assert(!Arm32Decoder::decodeThumb32(0x2000U, 0xF8DFU, 0xF004U, ir)); // ldr.w pc,[pc,#4] remains dynamic
     assert(Arm32Decoder::decodeArm(0x1000U, 0xE4910004U, ir));
     assert(ir.memoryWriteback && !ir.memoryPreIndexed);
+
+    assert(Arm32Decoder::decodeThumb32(0x9354U, 0xF000U, 0x8086U, ir)); // beq.w 0x9464
+    assert(ir.op == AOT32IROp::BranchDirect && ir.condition == AOT32Condition::Equal);
+    assert(ir.targetPC == 0x9464U);
 
     return 0;
 }

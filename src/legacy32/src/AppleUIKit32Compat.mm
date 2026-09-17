@@ -71,6 +71,7 @@ char gRightBarButtonItemsKey;
 char gEnabledKey;
 char gTargetKey;
 char gActionKey;
+char gControlActionsKey;
 char gStyleKey;
 char gAutoresizingMaskKey;
 char gAlwaysBounceVerticalKey;
@@ -166,6 +167,80 @@ void guestCallbackTwoObjectArguments(id self, SEL command, id argument, id argum
     enqueueGuestLifecycle(self, sel_getName(command), argument, argument2);
 }
 
+NSMutableArray* controlActions(id control, bool create) {
+    NSMutableArray* actions = objc_getAssociatedObject(control, &gControlActionsKey);
+    if (actions == nil && create) {
+        actions = [NSMutableArray array];
+        objc_setAssociatedObject(control, &gControlActionsKey, actions,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return actions;
+}
+
+void controlAddTarget(id self, SEL, id target, SEL action, uint64_t events) {
+    if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE");
+        trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+        std::fprintf(stderr,
+                     "[legacy32-uikit-input] add-target sender=%08x target=%08x action=%s events=%llx\n",
+                     guestObjectForHost(self), guestObjectForHost(target),
+                     action != nullptr ? sel_getName(action) : "<null>",
+                     static_cast<unsigned long long>(events));
+    }
+    if (target == nil || action == nullptr || events == 0U) return;
+    NSMutableArray* actions = controlActions(self, true);
+    [actions addObject:@{
+        @"target": [NSValue valueWithNonretainedObject:target],
+        @"action": NSStringFromSelector(action),
+        @"events": @(events),
+    }];
+}
+
+void controlRemoveTarget(id self, SEL, id target, SEL action, uint64_t events) {
+    NSMutableArray* actions = controlActions(self, false);
+    if (actions == nil || actions.count == 0U) return;
+    NSString* actionName = action != nullptr ? NSStringFromSelector(action) : nil;
+    NSIndexSet* matches = [actions indexesOfObjectsPassingTest:
+        ^BOOL(NSDictionary* entry, NSUInteger, BOOL*) {
+            id entryTarget = [entry[@"target"] nonretainedObjectValue];
+            NSString* entryAction = entry[@"action"];
+            const uint64_t entryEvents = [entry[@"events"] unsignedLongLongValue];
+            const bool targetMatches = target == nil || entryTarget == target;
+            const bool actionMatches = actionName == nil || [entryAction isEqualToString:actionName];
+            const bool eventMatches = events == 0U || (entryEvents & events) != 0U;
+            return targetMatches && actionMatches && eventMatches;
+        }];
+    if (matches.count != 0U) [actions removeObjectsAtIndexes:matches];
+}
+
+void enqueueControlActions(id control, MosaicUIKitPointerPhase phase) {
+    uint64_t event = 0U;
+    switch (phase) {
+        case MOSAIC_UIKIT_POINTER_BEGAN: event = 1ULL << 0U; break;       // TouchDown
+        case MOSAIC_UIKIT_POINTER_MOVED: event = 1ULL << 2U; break;       // TouchDragInside
+        case MOSAIC_UIKIT_POINTER_ENDED: event = 1ULL << 6U; break;       // TouchUpInside
+        case MOSAIC_UIKIT_POINTER_CANCELLED: event = 1ULL << 8U; break;   // TouchCancel
+    }
+    if (event == 0U) return;
+    NSArray* actions = [controlActions(control, false) copy];
+    for (NSDictionary* entry in actions) {
+        const uint64_t mask = [entry[@"events"] unsignedLongLongValue];
+        if ((mask & event) == 0U) continue;
+        id actionTarget = [entry[@"target"] nonretainedObjectValue];
+        NSString* actionName = entry[@"action"];
+        if (actionTarget == nil || actionName.length == 0U) continue;
+        enqueueGuestLifecycle(actionTarget, actionName.UTF8String, control);
+        if (const char* trace = std::getenv("MOSAIC_UIKIT_TRACE");
+            trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+            std::fprintf(stderr,
+                         "[legacy32-uikit-input] control-action sender=%08x target=%08x selector=%s events=%llx\n",
+                         guestObjectForHost(control), guestObjectForHost(actionTarget),
+                         actionName.UTF8String,
+                         static_cast<unsigned long long>(mask));
+        }
+    }
+    [actions release];
+}
+
 id constantString(NSString* value) {
     return value;
 }
@@ -255,6 +330,8 @@ void enqueuePresenterPointerEvent(MosaicUIKitHandle handle, MosaicUIKitPointerPh
     }
 
     if (guestObjectForHost(target) == 0) return;
+
+    enqueueControlActions(target, phase);
 
     Class touchClass = objc_getClass("UITouch");
     Class eventClass = objc_getClass("UIEvent");
@@ -1757,6 +1834,16 @@ id responderNextResponder(id, SEL) {
     return nil;
 }
 
+void registerUIControlTargetActions() {
+    Class control = resolveAppleUIKit32StructuralClass("UIControl");
+    if (control == Nil) return;
+    const SEL addSelector = sel_registerName("addTarget:action:forControlEvents:");
+    const SEL removeSelector = sel_registerName("removeTarget:action:forControlEvents:");
+    class_replaceMethod(control, addSelector, reinterpret_cast<IMP>(controlAddTarget), "v@:@:Q");
+    class_replaceMethod(control, removeSelector, reinterpret_cast<IMP>(controlRemoveTarget),
+                        "v@:@:Q");
+}
+
 void registerUITouchAndEvent() {
     Class touch = createClass("UITouch", "NSObject");
     if (touch != Nil) {
@@ -2375,6 +2462,7 @@ void initializeUIKitCompat() {
     registerUIDevice();
     registerUIScreen();
     registerAppleUIKit32StructuralCompat();
+    registerUIControlTargetActions();
     MosaicUIKitPresenterSetPointerEventCallback(enqueuePresenterPointerEvent, nullptr);
 }
 
@@ -2408,6 +2496,17 @@ Class resolveAppleUIKit32CompatMetaClass(std::string_view className) {
 #endif
     const std::string name(className);
     return objc_getMetaClass(name.c_str());
+}
+
+uint64_t appleUIKit32CompatPresenterHandle(uintptr_t hostObject) {
+#if TARGET_OS_OSX
+    if (hostObject == 0U) return 0U;
+    id object = (__bridge id)reinterpret_cast<void*>(hostObject);
+    return presenterHandle(object);
+#else
+    (void)hostObject;
+    return 0U;
+#endif
 }
 
 void bindAppleUIKit32CompatGuestObject(uintptr_t hostObject, uint32_t guestObject) {

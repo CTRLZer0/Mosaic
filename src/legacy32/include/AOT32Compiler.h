@@ -31,6 +31,7 @@ struct AOT32CompileConfig {
 
     bool discoverFunctionStarts = true;
     bool discoverExports = true;
+    bool discoverSymbolStubs = true;
     bool discoverModuleInitializers = true;
     bool discoverObjectiveCIMPs = true;
 };
@@ -42,6 +43,7 @@ struct AOT32CompileReport {
     size_t callerSeedCount = 0;
     size_t functionStartSeedCount = 0;
     size_t exportSeedCount = 0;
+    size_t symbolStubSeedCount = 0;
     size_t moduleInitializerSeedCount = 0;
     size_t objectiveCIMPSeedCount = 0;
     size_t totalStaticSeedCount = 0;

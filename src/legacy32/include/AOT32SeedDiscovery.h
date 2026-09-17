@@ -41,6 +41,20 @@ public:
         return appendExports(image, 0, seeds);
     }
 
+    // Adds every fixed-stride Mach-O S_SYMBOL_STUBS entry. The stub stride is
+    // read from section.reserved2 in the original ARM32 slice, avoiding any
+    // loader ABI expansion just for AOT metadata. Darwin ARMv7 symbol stubs are
+    // ARM-state entry points even when reached from Thumb callers via BLX.
+    static core::Status appendSymbolStubs(const std::string& sourcePath,
+                                          const loader::ImageInfo& image,
+                                          int64_t slide,
+                                          std::vector<AOT32BlockKey>& seeds);
+    static core::Status appendSymbolStubs(const std::string& sourcePath,
+                                          const loader::ImageInfo& image,
+                                          std::vector<AOT32BlockKey>& seeds) {
+        return appendSymbolStubs(sourcePath, image, 0, seeds);
+    }
+
     // Adds function pointers stored in __mod_init_func sections from materialized
     // guest memory. Section addresses are relocated by `slide`; function pointer
     // values are already rebased in guest memory and are not slid twice.

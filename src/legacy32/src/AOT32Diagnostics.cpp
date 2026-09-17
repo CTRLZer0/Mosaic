@@ -33,6 +33,7 @@ std::string_view AOT32Diagnostics::sourceName(AOT32SeedSource source) {
         case AOT32SeedSource::ControlFlow: return "cfg";
         case AOT32SeedSource::FunctionStart: return "function-start";
         case AOT32SeedSource::Export: return "export";
+        case AOT32SeedSource::SymbolStub: return "symbol-stub";
         case AOT32SeedSource::ModuleInitializer: return "initializer";
         case AOT32SeedSource::ObjectiveCIMP: return "objc-imp";
         case AOT32SeedSource::FunctionPointerSection: return "function-pointer-section";

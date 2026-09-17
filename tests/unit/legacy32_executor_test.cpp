@@ -101,6 +101,19 @@ int main() {
 
     {
         Arm32State state;
+        state.pc = 0x1002U;
+        state.setThumb(true);
+        ScriptedInvoker invoker;
+        AOT32ExecuteConfig config;
+        config.startAtStatePC = true;
+        AOT32ExecuteResult result;
+        assert(AOT32Executor::run(artifact, state, invoker, syscalls, config, result));
+        assert(result.exited && result.exitCode == 42);
+        assert(result.runtimeBoundaries == 1U && invoker.calls == 1U);
+    }
+
+    {
+        Arm32State state;
         ScriptedInvoker invoker;
         AOT32ExecuteConfig config;
         config.maximumRuntimeBoundaries = 1;

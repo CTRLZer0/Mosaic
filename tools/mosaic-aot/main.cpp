@@ -39,6 +39,7 @@ int main(int argc, char** argv) {
                   << "Static seeds:    " << report.totalStaticSeedCount << '\n'
                   << "Function starts: " << report.functionStartSeedCount << '\n'
                   << "Exports:         " << report.exportSeedCount << '\n'
+                  << "Symbol stubs:    " << report.symbolStubSeedCount << '\n'
                   << "ObjC IMPs:       " << report.objectiveCIMPSeedCount << '\n'
                   << "Compiled blocks: " << report.compiledBlockCount << '\n';
         return 0;

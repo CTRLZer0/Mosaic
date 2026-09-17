@@ -36,6 +36,11 @@ public:
 struct AOT32ExecuteConfig {
     size_t maximumRuntimeBoundaries = 1'000'000;
 
+    // Legacy32 lifecycle preparation may redirect execution to a module
+    // initializer before LC_MAIN. When enabled, begin from state.pc/T instead
+    // of forcing the artifact's canonical process entry.
+    bool startAtStatePC = false;
+
     // Optional generation-local service for preparation-time virtual imports.
     // Ownership remains with the caller for the whole run.
     AOT32ExternalRuntime* externalRuntime = nullptr;

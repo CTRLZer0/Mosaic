@@ -118,6 +118,20 @@ add_executable(mosaic_legacy32_executor_test "${CMAKE_CURRENT_LIST_DIR}/legacy32
 target_link_libraries(mosaic_legacy32_executor_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_executor_contracts COMMAND mosaic_legacy32_executor_test)
 
+add_executable(mosaic_legacy32_native_invoker_test "${CMAKE_CURRENT_LIST_DIR}/legacy32_native_invoker_test.cpp")
+target_link_libraries(mosaic_legacy32_native_invoker_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_native_invoker_contracts COMMAND mosaic_legacy32_native_invoker_test)
+
+add_executable(mosaic_legacy32_symbol_stub_seed_test "${CMAKE_CURRENT_LIST_DIR}/legacy32_symbol_stub_seed_test.cpp")
+target_link_libraries(mosaic_legacy32_symbol_stub_seed_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_symbol_stub_seed_contracts COMMAND mosaic_legacy32_symbol_stub_seed_test)
+
+if(APPLE)
+    add_executable(mosaic_legacy32_uicontrol_action_test "${CMAKE_CURRENT_LIST_DIR}/legacy32_uicontrol_action_test.mm")
+    target_link_libraries(mosaic_legacy32_uicontrol_action_test PRIVATE mosaic::legacy32 mosaic::appkit)
+    add_test(NAME legacy32_uicontrol_action_contracts COMMAND mosaic_legacy32_uicontrol_action_test)
+endif()
+
 add_executable(mosaic_legacy32_compiler_forms_test "${CMAKE_CURRENT_LIST_DIR}/legacy32_compiler_forms_test.cpp")
 target_link_libraries(mosaic_legacy32_compiler_forms_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_compiler_forms_contracts COMMAND mosaic_legacy32_compiler_forms_test)
@@ -192,6 +206,8 @@ set(_mosaic_legacy32_contract_targets
     mosaic_legacy32_compiler_imageset_test
     mosaic_legacy32_runtime_dispatcher_test
     mosaic_legacy32_executor_test
+    mosaic_legacy32_native_invoker_test
+    mosaic_legacy32_symbol_stub_seed_test
     mosaic_legacy32_compiler_forms_test
     mosaic_legacy32_c_abi_catalog_test
     mosaic_legacy32_platform_runtime_test
@@ -212,3 +228,7 @@ foreach(_target IN LISTS _mosaic_legacy32_contract_targets)
     endif()
 endforeach()
 unset(_mosaic_legacy32_contract_targets)
+
+if(APPLE)
+    set_tests_properties(legacy32_uicontrol_action_contracts PROPERTIES LABELS "unit;host")
+endif()

@@ -5,7 +5,10 @@
  */
 #include <Legacy32ApplicationRunner.h>
 
+#include <AOT32Executor.h>
+#include <AOT32Image.h>
 #include <AOT32MemoryArena.h>
+#include <AOT32NativeInvoker.h>
 #include <AOT32SeedDiscovery.h>
 #include <AppleObjC32HostRuntime.h>
 #include <CAbi32Catalog.h>
@@ -413,19 +416,53 @@ core::Status Legacy32ApplicationRunner::run(const Legacy32ApplicationRunConfig& 
     if (!status)
         return status;
 
-    DynarmicA32RunConfig runConfig;
-    runConfig.tickBudget = config.tickBudget;
-    runConfig.externalRuntime = &platformRuntime;
-    DynarmicA32RunResult execution;
-    status = DynarmicA32Backend::run(state, memory, syscalls, runConfig, execution);
+    if (!config.aotArtifactPath.empty()) {
+        AOT32Artifact artifact;
+        status = AOT32Image::read(config.aotArtifactPath, artifact);
+        if (!status) return status;
+        if (artifact.header.sourceArchitecture != static_cast<uint32_t>(mainImage.architecture)) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "AOT32 artifact architecture does not match the main guest image");
+        }
+        if (artifact.header.guestEntryPoint != loaded.entryAddress) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "AOT32 artifact entry point does not match the prepared guest image");
+        }
+        const uint64_t preferredBase = loaded.images[loaded.graph.mainNode].preferredBaseAddress;
+        if (artifact.header.guestPreferredBase != preferredBase) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "AOT32 artifact preferred base does not match the prepared guest image");
+        }
 
-    result.exited = execution.exited;
-    result.exitCode = execution.exitCode;
-    result.finalPC = execution.finalPC;
-    result.ticksExecuted = execution.ticksExecuted;
+        AOT32NativeInvoker invoker(memory);
+        status = invoker.load(config.aotArtifactPath, artifact);
+        if (!status) return status;
+        AOT32ExecuteConfig executeConfig;
+        executeConfig.startAtStatePC = true;
+        executeConfig.externalRuntime = &platformRuntime;
+        AOT32ExecuteResult execution;
+        status = AOT32Executor::run(artifact, state, invoker, syscalls, executeConfig, execution);
+        result.exited = execution.exited;
+        result.exitCode = execution.exitCode;
+        result.finalPC = execution.finalPC;
+        result.aotRuntimeBoundaries = execution.runtimeBoundaries;
+        result.usedAOT = true;
+        if (!status) result.diagnostic = status.message;
+    } else {
+        DynarmicA32RunConfig runConfig;
+        runConfig.tickBudget = config.tickBudget;
+        runConfig.externalRuntime = &platformRuntime;
+        DynarmicA32RunResult execution;
+        status = DynarmicA32Backend::run(state, memory, syscalls, runConfig, execution);
+        result.exited = execution.exited;
+        result.exitCode = execution.exitCode;
+        result.finalPC = execution.finalPC;
+        result.ticksExecuted = execution.ticksExecuted;
+        result.diagnostic = execution.diagnostic;
+    }
+
     result.loadedImageCount = loaded.images.size();
     result.platformImportCount = loaded.platformImports.entries().size();
-    result.diagnostic = execution.diagnostic;
     return status;
 }
 

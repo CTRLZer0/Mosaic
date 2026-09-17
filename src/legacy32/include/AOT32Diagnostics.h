@@ -23,6 +23,7 @@ enum class AOT32SeedSource : uint8_t {
     ControlFlow,
     FunctionStart,
     Export,
+    SymbolStub,
     ModuleInitializer,
     ObjectiveCIMP,
     FunctionPointerSection,

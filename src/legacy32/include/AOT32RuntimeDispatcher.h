@@ -23,12 +23,14 @@ namespace mosaic::legacy32 {
 
 enum class AOT32DispatchDisposition : uint8_t {
     Continue,
+    ContinueExternal,
     Stop,
 };
 
 struct AOT32DispatchDecision {
     AOT32DispatchDisposition disposition = AOT32DispatchDisposition::Continue;
     const AOT32BlockRecord* nextBlock = nullptr;
+    uint32_t externalTarget = 0;
     int32_t exitCode = 0;
 };
 

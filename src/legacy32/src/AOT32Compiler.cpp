@@ -190,6 +190,17 @@ core::Status AOT32Compiler::compileExecutable(const std::string& sourcePath,
                     0U, sourcePath, provenance);
     }
 
+    size_t symbolStubSeedCount = 0U;
+    if (config.discoverSymbolStubs) {
+        const size_t before = graphConfig.staticSeeds.size();
+        status = AOT32SeedDiscovery::appendSymbolStubs(
+            sourcePath, loaded.image, graphConfig.staticSeeds);
+        if (!status) return status;
+        symbolStubSeedCount = graphConfig.staticSeeds.size() - before;
+        recordRange(graphConfig, before, AOT32SeedSource::SymbolStub,
+                    0U, sourcePath, provenance);
+    }
+
     size_t moduleInitializerSeedCount = 0U;
     if (config.discoverModuleInitializers) {
         const size_t before = graphConfig.staticSeeds.size();
@@ -227,6 +238,7 @@ core::Status AOT32Compiler::compileExecutable(const std::string& sourcePath,
         report->callerSeedCount = callerSeedCount;
         report->functionStartSeedCount = functionStartSeedCount;
         report->exportSeedCount = exportSeedCount;
+        report->symbolStubSeedCount = symbolStubSeedCount;
         report->moduleInitializerSeedCount = moduleInitializerSeedCount;
         report->objectiveCIMPSeedCount = objectiveCIMPSeedCount;
         report->totalStaticSeedCount = graphConfig.staticSeeds.size();
@@ -290,6 +302,7 @@ core::Status AOT32Compiler::compileImageSet(
 
     size_t functionStartSeedCount = 0U;
     size_t exportSeedCount = 0U;
+    size_t symbolStubSeedCount = 0U;
     size_t moduleInitializerSeedCount = 0U;
     size_t objectiveCIMPSeedCount = 0U;
     ObjC32MetadataReport objcMetadata;
@@ -321,6 +334,18 @@ core::Status AOT32Compiler::compileImageSet(
                 return invalid("AOT32 export report count overflows");
             }
             recordRange(graphConfig, before, AOT32SeedSource::Export,
+                        imageIndex, node.guestPath, provenance);
+        }
+
+        if (config.discoverSymbolStubs) {
+            const size_t before = graphConfig.staticSeeds.size();
+            status = AOT32SeedDiscovery::appendSymbolStubs(
+                node.sourcePath, image, slide, graphConfig.staticSeeds);
+            if (!status) return status;
+            if (!addSize(graphConfig.staticSeeds.size() - before, symbolStubSeedCount)) {
+                return invalid("AOT32 symbol-stub report count overflows");
+            }
+            recordRange(graphConfig, before, AOT32SeedSource::SymbolStub,
                         imageIndex, node.guestPath, provenance);
         }
 
@@ -378,6 +403,7 @@ core::Status AOT32Compiler::compileImageSet(
         report->callerSeedCount = callerSeedCount;
         report->functionStartSeedCount = functionStartSeedCount;
         report->exportSeedCount = exportSeedCount;
+        report->symbolStubSeedCount = symbolStubSeedCount;
         report->moduleInitializerSeedCount = moduleInitializerSeedCount;
         report->objectiveCIMPSeedCount = objectiveCIMPSeedCount;
         report->totalStaticSeedCount = graphConfig.staticSeeds.size();

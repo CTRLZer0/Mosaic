@@ -44,23 +44,33 @@ enum class AOT32IROp : uint8_t {
     ZeroExtendHalfword,
     MoveCoreToSingle,
     MoveSingleToCore,
+    MoveCorePairToDouble,
+    MoveDoubleToCore,
     LoadSingle,
     StoreSingle,
+    LoadDRegisters,
+    StoreDRegisters,
     AddImmediate,
     SubImmediate,
     CompareImmediate,
+    CompareNegativeImmediate,
     CompareRegister,
+    TestImmediate,
     AddRegister,
     SubRegister,
     AndImmediate,
+    OrImmediate,
     BitClearImmediate,
     LoadWord,
     StoreWord,
     LoadByte,
+    LoadSignedByte,
     StoreByte,
     LoadHalfword,
+    LoadSignedHalfword,
     StoreHalfword,
     LoadLiteralWord,
+    LoadPCWord,
     PushRegisters,
     PopRegisters,
     BranchZero,
@@ -97,7 +107,8 @@ constexpr uint8_t kAOT32FlagZ = 1U << 1U;
 constexpr uint8_t kAOT32FlagC = 1U << 2U;
 constexpr uint8_t kAOT32FlagV = 1U << 3U;
 constexpr uint8_t kAOT32FlagsNZ = kAOT32FlagN | kAOT32FlagZ;
-constexpr uint8_t kAOT32FlagsNZCV = kAOT32FlagsNZ | kAOT32FlagC | kAOT32FlagV;
+constexpr uint8_t kAOT32FlagsNZC = kAOT32FlagsNZ | kAOT32FlagC;
+constexpr uint8_t kAOT32FlagsNZCV = kAOT32FlagsNZC | kAOT32FlagV;
 constexpr uint8_t kAOT32InvalidRegister = 0xFFU;
 
 struct AOT32IRInstruction {
@@ -136,7 +147,7 @@ struct AOT32IRInstruction {
         return op == AOT32IROp::BranchZero || op == AOT32IROp::BranchNonZero ||
                op == AOT32IROp::BranchDirect || op == AOT32IROp::CallDirect ||
                op == AOT32IROp::BranchRegister || op == AOT32IROp::CallRegister ||
-               op == AOT32IROp::SupervisorCall ||
+               op == AOT32IROp::LoadPCWord || op == AOT32IROp::SupervisorCall ||
                (op == AOT32IROp::PopRegisters && (registerMask() & (1U << 15U)) != 0);
     }
 

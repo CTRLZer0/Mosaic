@@ -31,6 +31,7 @@ struct AppleUIKit32BlockRequest {
 Class resolveAppleUIKit32CompatClass(std::string_view className);
 Class resolveAppleUIKit32CompatMetaClass(std::string_view className);
 void bindAppleUIKit32CompatGuestObject(uintptr_t hostObject, uint32_t guestObject);
+uint64_t appleUIKit32CompatPresenterHandle(uintptr_t hostObject);
 bool installAppleUIKit32CompatGuestCallback(uintptr_t hostObject, std::string_view selector,
                                              size_t objectArgumentCount);
 bool consumeAppleUIKit32CompatLifecycleRequest(AppleUIKit32LifecycleRequest& request);

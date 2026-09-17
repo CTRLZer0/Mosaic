@@ -109,6 +109,35 @@ core::Status appendStoreConstant(uint32_t value,
     return appendStore(AOT32ExecutionABI::kScratchNewFlags, base, offset, words);
 }
 
+core::Status appendLoadPCWordTarget(const AOT32IRInstruction& terminal,
+                                    const AOT32RegisterMap& registers,
+                                    std::vector<uint32_t>& words) {
+    uint8_t base = 0;
+    auto status = registers.resolve(terminal.rn, base);
+    if (!status) return status;
+
+    const int32_t offset = terminal.signedImmediate();
+    const int64_t magnitude = offset < 0 ? -static_cast<int64_t>(offset) : offset;
+    if (magnitude > 0x0FFF)
+        return invalid("AOT32 LDR-PC offset exceeds immediate lowering range");
+
+    uint32_t word = 0;
+    status = offset < 0
+        ? AArch64Encoder::subImmediate32(AOT32ExecutionABI::kGuestAddressScratch, base,
+                                         static_cast<uint16_t>(magnitude), false, word)
+        : AArch64Encoder::addImmediate32(AOT32ExecutionABI::kGuestAddressScratch, base,
+                                         static_cast<uint16_t>(magnitude), false, word);
+    if (!(status = appendWord(status, word, words))) return status;
+    status = AArch64Encoder::addRegister64(AOT32ExecutionABI::kGuestAddressScratch,
+                                            AOT32ExecutionABI::kGuestMemoryBase,
+                                            AOT32ExecutionABI::kGuestAddressScratch, word);
+    if (!(status = appendWord(status, word, words))) return status;
+    status = AArch64Encoder::loadUnsignedImmediate32(AOT32ExecutionABI::kGuestAddressScratch,
+                                                      AOT32ExecutionABI::kGuestAddressScratch,
+                                                      0U, word);
+    return appendWord(status, word, words);
+}
+
 core::Status appendHostSaveFrame(std::vector<uint32_t>& words) {
     uint32_t word = 0;
     auto status = AArch64Encoder::subImmediate64(
@@ -268,8 +297,9 @@ core::Status appendExitRecord(AOT32RuntimeExitReason reason,
         if (!(status = appendStore(targetRegister,
                                    AOT32ExecutionABI::kExitPointer,
                                    offsetof(AOT32RuntimeExit, targetAddress), words))) return status;
-    } else if (terminal.op == AOT32IROp::PopRegisters &&
-               (terminal.registerMask() & (1U << 15U)) != 0) {
+    } else if ((terminal.op == AOT32IROp::PopRegisters &&
+                (terminal.registerMask() & (1U << 15U)) != 0) ||
+               terminal.op == AOT32IROp::LoadPCWord) {
         if (!(status = appendStore(AOT32ExecutionABI::kGuestAddressScratch,
                                    AOT32ExecutionABI::kExitPointer,
                                    offsetof(AOT32RuntimeExit, targetAddress), words))) return status;
@@ -295,6 +325,7 @@ core::Status appendExitRecord(AOT32RuntimeExitReason reason,
 
     const bool dynamicMode = terminal.op == AOT32IROp::BranchRegister ||
                              terminal.op == AOT32IROp::CallRegister ||
+                             terminal.op == AOT32IROp::LoadPCWord ||
                              terminal.op == AOT32IROp::PopRegisters;
     const AOT32TargetMode mode = dynamicMode
         ? AOT32TargetMode::FromAddressBit0
@@ -421,6 +452,7 @@ core::Status appendTerminal(PendingBlock& block,
 
         case AOT32IROp::BranchRegister:
         case AOT32IROp::CallRegister:
+        case AOT32IROp::LoadPCWord:
         case AOT32IROp::SupervisorCall:
         case AOT32IROp::PopRegisters: {
             if (terminal.op == AOT32IROp::PopRegisters &&
@@ -436,6 +468,10 @@ core::Status appendTerminal(PendingBlock& block,
             }
 
             std::vector<uint32_t> exitSequence;
+            if (terminal.op == AOT32IROp::LoadPCWord &&
+                !(status = appendLoadPCWordTarget(terminal, registers, exitSequence))) {
+                return status;
+            }
             if (!(status = appendRuntimeExit(reason, terminal, registers,
                                              sourceMode, exitSequence))) return status;
 

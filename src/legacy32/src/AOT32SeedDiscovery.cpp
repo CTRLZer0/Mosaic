@@ -7,7 +7,9 @@
 
 #include <array>
 #include <cstdint>
+#include <fstream>
 #include <limits>
+#include <string>
 #include <span>
 #include <vector>
 
@@ -21,6 +23,8 @@ constexpr uint64_t kExportKindRegular = 0x00U;
 constexpr uint64_t kExportFlagReexport = 0x08U;
 constexpr uint64_t kExportFlagStubAndResolver = 0x10U;
 constexpr uint32_t kSectionTypeMask = 0x000000ffU;
+constexpr uint32_t kSectionPureInstructions = 0x80000000U;
+constexpr uint32_t kSectionSomeInstructions = 0x00000400U;
 constexpr uint32_t kModInitFuncPointers = 0x09U;
 
 core::Status invalid(const char* message) {
@@ -58,6 +62,40 @@ bool runtimeExecutableAddress(const loader::ImageInfo& image,
         if (address < runtimeBase) continue;
         const uint64_t delta = static_cast<uint64_t>(address) - runtimeBase;
         if (delta < segment.virtualSize) return true;
+    }
+    return false;
+}
+
+bool instructionSection(const loader::SectionInfo& section) {
+    return (section.flags & (kSectionPureInstructions | kSectionSomeInstructions)) != 0U;
+}
+
+bool hasInstructionSectionMetadata(const loader::ImageInfo& image) {
+    for (const auto& segment : image.segments) {
+        for (const auto& section : segment.sections) {
+            if (instructionSection(section)) return true;
+        }
+    }
+    return false;
+}
+
+bool preferredInstructionAddress(const loader::ImageInfo& image, uint32_t address) {
+    // Very old/synthetic images can lack section metadata entirely. Preserve the
+    // historical executable-segment fallback there, but when instruction
+    // sections are available require the export to land in one. This prevents
+    // symbols such as __mh_execute_header from becoming AOT code seeds while
+    // retaining __text, __stubs and compiler-generated instruction sections.
+    if (!hasInstructionSectionMetadata(image)) return true;
+    for (const auto& segment : image.segments) {
+        for (const auto& section : segment.sections) {
+            if (!instructionSection(section) || section.size == 0U ||
+                section.virtualAddress > std::numeric_limits<uint32_t>::max()) {
+                continue;
+            }
+            const uint64_t start = section.virtualAddress;
+            if (address < start) continue;
+            if (static_cast<uint64_t>(address) - start < section.size) return true;
+        }
     }
     return false;
 }
@@ -108,6 +146,22 @@ uint32_t readLittle32(const std::array<uint8_t, 4>& bytes) {
            (static_cast<uint32_t>(bytes[2]) << 16U) |
            (static_cast<uint32_t>(bytes[3]) << 24U);
 }
+
+uint32_t readLittle32(std::span<const uint8_t> bytes, size_t offset) {
+    return static_cast<uint32_t>(bytes[offset + 0U]) |
+           (static_cast<uint32_t>(bytes[offset + 1U]) << 8U) |
+           (static_cast<uint32_t>(bytes[offset + 2U]) << 16U) |
+           (static_cast<uint32_t>(bytes[offset + 3U]) << 24U);
+}
+
+constexpr uint32_t kMachMagic32 = 0xfeedfaceU;
+constexpr uint32_t kLoadCommandSegment32 = 0x1U;
+constexpr uint32_t kSymbolStubsSection = 0x08U;
+constexpr size_t kMachHeader32Size = 28U;
+constexpr size_t kSegmentCommand32Size = 56U;
+constexpr size_t kSection32Size = 68U;
+constexpr uint32_t kMaximumLoadCommands = 65'536U;
+constexpr uint64_t kMaximumSymbolStubSeeds = 1'000'000U;
 
 core::Status textBaseAddress(const loader::ImageInfo& image, uint64_t& base) {
     for (const auto& segment : image.segments) {
@@ -199,6 +253,9 @@ core::Status AOT32SeedDiscovery::appendExports(
         status = exportOffsetToPreferredEncodedAddress(
             textBase, symbol.imageOffset, preferredEncoded);
         if (!status) return status;
+        const uint32_t canonicalPreferred = preferredEncoded & ~uint32_t{1U};
+        if (!preferredInstructionAddress(image, canonicalPreferred)) continue;
+
         uint32_t runtimeEncoded = 0U;
         status = preferredEncodedToRuntime(preferredEncoded, slide, runtimeEncoded);
         if (!status) return status;
@@ -219,6 +276,8 @@ core::Status AOT32SeedDiscovery::appendExports(
             status = exportOffsetToPreferredEncodedAddress(
                 textBase, symbol.resolverOffset, preferredResolver);
             if (!status) return status;
+            const uint32_t canonicalPreferredResolver = preferredResolver & ~uint32_t{1U};
+            if (!preferredInstructionAddress(image, canonicalPreferredResolver)) continue;
             uint32_t runtimeResolver = 0U;
             status = preferredEncodedToRuntime(preferredResolver, slide, runtimeResolver);
             if (!status) return status;
@@ -230,6 +289,110 @@ core::Status AOT32SeedDiscovery::appendExports(
             if (!status) return status;
         }
     }
+    return core::Status::ok();
+}
+
+core::Status AOT32SeedDiscovery::appendSymbolStubs(
+    const std::string& sourcePath,
+    const loader::ImageInfo& image,
+    int64_t slide,
+    std::vector<AOT32BlockKey>& seeds) {
+    if (!loader::is32BitArchitecture(image.architecture)) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "AOT32 symbol-stub seeds require an ARM32 image");
+    }
+    if (sourcePath.empty()) return invalid("AOT32 symbol-stub source path is empty");
+
+    std::ifstream stream(sourcePath, std::ios::binary);
+    if (!stream) return invalid("AOT32 cannot open image while discovering symbol stubs");
+    stream.seekg(0, std::ios::end);
+    const auto fileEnd = stream.tellg();
+    if (fileEnd < 0) return invalid("AOT32 cannot size image while discovering symbol stubs");
+    const uint64_t fileSize = static_cast<uint64_t>(fileEnd);
+    const uint64_t sliceSize = image.sliceSize != 0U ? image.sliceSize : fileSize - image.sliceOffset;
+    if (image.sliceOffset > fileSize || sliceSize > fileSize - image.sliceOffset ||
+        sliceSize < kMachHeader32Size) {
+        return invalid("AOT32 symbol-stub slice range is invalid");
+    }
+
+    std::array<uint8_t, kMachHeader32Size> header{};
+    stream.seekg(static_cast<std::streamoff>(image.sliceOffset), std::ios::beg);
+    stream.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()));
+    if (!stream || readLittle32(std::span<const uint8_t>(header), 0U) != kMachMagic32) {
+        return invalid("AOT32 symbol-stub slice is not little-endian Mach-O 32-bit");
+    }
+    const uint32_t commandCount = readLittle32(std::span<const uint8_t>(header), 16U);
+    const uint32_t commandBytes = readLittle32(std::span<const uint8_t>(header), 20U);
+    if (commandCount > kMaximumLoadCommands || commandBytes > sliceSize - kMachHeader32Size) {
+        return invalid("AOT32 symbol-stub load-command table is invalid");
+    }
+
+    std::vector<uint8_t> commands(commandBytes);
+    if (!commands.empty()) {
+        stream.read(reinterpret_cast<char*>(commands.data()),
+                    static_cast<std::streamsize>(commands.size()));
+        if (!stream) return invalid("AOT32 cannot read symbol-stub load commands");
+    }
+
+    uint64_t stubCount = 0U;
+    size_t cursor = 0U;
+    for (uint32_t commandIndex = 0U; commandIndex < commandCount; ++commandIndex) {
+        if (cursor > commands.size() || commands.size() - cursor < 8U) {
+            return invalid("AOT32 symbol-stub load command is truncated");
+        }
+        const uint32_t command = readLittle32(commands, cursor + 0U);
+        const uint32_t commandSize = readLittle32(commands, cursor + 4U);
+        if (commandSize < 8U || commandSize > commands.size() - cursor) {
+            return invalid("AOT32 symbol-stub load command size is invalid");
+        }
+        if (command == kLoadCommandSegment32) {
+            if (commandSize < kSegmentCommand32Size) {
+                return invalid("AOT32 symbol-stub LC_SEGMENT is truncated");
+            }
+            const uint32_t sectionCount = readLittle32(commands, cursor + 48U);
+            const uint64_t required = static_cast<uint64_t>(kSegmentCommand32Size) +
+                                      static_cast<uint64_t>(sectionCount) * kSection32Size;
+            if (required > commandSize) {
+                return invalid("AOT32 symbol-stub section table exceeds LC_SEGMENT");
+            }
+            for (uint32_t sectionIndex = 0U; sectionIndex < sectionCount; ++sectionIndex) {
+                const size_t section = cursor + kSegmentCommand32Size +
+                                       static_cast<size_t>(sectionIndex) * kSection32Size;
+                const uint32_t address = readLittle32(commands, section + 32U);
+                const uint32_t size = readLittle32(commands, section + 36U);
+                const uint32_t flags = readLittle32(commands, section + 56U);
+                if ((flags & kSectionTypeMask) != kSymbolStubsSection || size == 0U) continue;
+                const uint32_t stride = readLittle32(commands, section + 64U);
+                if (stride == 0U || size % stride != 0U) {
+                    return invalid("AOT32 symbol-stub section has an invalid reserved2 stride");
+                }
+                const uint64_t count = size / stride;
+                if (count > kMaximumSymbolStubSeeds - stubCount) {
+                    return invalid("AOT32 symbol-stub sections exceed safety seed limit");
+                }
+                stubCount += count;
+                if (count > std::numeric_limits<size_t>::max() - seeds.size()) {
+                    return invalid("AOT32 symbol-stub seed count overflows host size_t");
+                }
+                seeds.reserve(seeds.size() + static_cast<size_t>(count));
+                for (uint32_t offset = 0U; offset < size; offset += stride) {
+                    if (address > std::numeric_limits<uint32_t>::max() - offset) {
+                        return invalid("AOT32 symbol-stub address exceeds guest range");
+                    }
+                    uint32_t runtimePC = 0U;
+                    if (!addSlide32(address + offset, slide, runtimePC)) {
+                        return invalid("AOT32 slid symbol-stub address exceeds guest range");
+                    }
+                    if ((runtimePC & 3U) != 0U || !runtimeExecutableAddress(image, slide, runtimePC)) {
+                        return invalid("AOT32 ARM symbol stub is misaligned or non-executable");
+                    }
+                    seeds.push_back({runtimePC, AOT32BlockMode::Arm});
+                }
+            }
+        }
+        cursor += commandSize;
+    }
+    if (cursor > commands.size()) return invalid("AOT32 symbol-stub command walk overflowed");
     return core::Status::ok();
 }
 

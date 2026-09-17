@@ -29,6 +29,8 @@ struct Legacy32ApplicationRunConfig {
     std::string cAbiCatalogPath;
     std::string dependencyCacheDirectory;
     std::string mainStoryboardName;
+    // Optional immutable ARM32->AArch64 artifact. Empty selects Dynarmic DBT.
+    std::string aotArtifactPath;
     std::vector<Legacy32PreloadedGuestImage> preloadedGuestImages;
     std::vector<std::string> arguments;
     std::vector<std::string> environment;
@@ -41,6 +43,8 @@ struct Legacy32ApplicationRunResult {
     int32_t exitCode = 0;
     uint32_t finalPC = 0;
     uint64_t ticksExecuted = 0;
+    size_t aotRuntimeBoundaries = 0;
+    bool usedAOT = false;
     size_t loadedImageCount = 0;
     size_t platformImportCount = 0;
     size_t objectiveCMethodCount = 0;

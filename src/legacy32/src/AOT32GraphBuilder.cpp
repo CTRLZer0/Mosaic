@@ -157,14 +157,14 @@ core::Status AOT32GraphBuilder::build(const GuestAddressSpace& memory,
         switch (terminal.op) {
             case AOT32IROp::BranchZero:
             case AOT32IROp::BranchNonZero: {
-                AOT32BlockMode mode;
+                AOT32BlockMode mode = AOT32BlockMode::Arm;
                 if (!(status = targetMode(terminal.targetMode, mode))) return status;
                 if (!(status = schedule({terminal.targetPC, mode}))) return status;
                 if (!(status = schedule({terminal.fallthroughPC, key.mode}))) return status;
                 break;
             }
             case AOT32IROp::BranchDirect: {
-                AOT32BlockMode mode;
+                AOT32BlockMode mode = AOT32BlockMode::Arm;
                 if (!(status = targetMode(terminal.targetMode, mode))) return status;
                 if (!(status = schedule({terminal.targetPC, mode}))) return status;
                 if (terminal.condition != AOT32Condition::Always) {
@@ -173,7 +173,7 @@ core::Status AOT32GraphBuilder::build(const GuestAddressSpace& memory,
                 break;
             }
             case AOT32IROp::CallDirect: {
-                AOT32BlockMode mode;
+                AOT32BlockMode mode = AOT32BlockMode::Arm;
                 if (!(status = targetMode(terminal.targetMode, mode))) return status;
                 if (!(status = schedule({terminal.targetPC, mode}))) return status;
                 if (!(status = schedule({terminal.fallthroughPC, key.mode}))) return status;
@@ -184,6 +184,7 @@ core::Status AOT32GraphBuilder::build(const GuestAddressSpace& memory,
                 if (!(status = schedule({terminal.fallthroughPC, key.mode}))) return status;
                 break;
             case AOT32IROp::BranchRegister:
+            case AOT32IROp::LoadPCWord:
                 if (terminal.condition != AOT32Condition::Always) {
                     if (!(status = schedule({terminal.fallthroughPC, key.mode}))) return status;
                 }

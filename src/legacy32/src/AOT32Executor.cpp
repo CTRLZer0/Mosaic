@@ -5,6 +5,9 @@
  */
 #include <AOT32Executor.h>
 
+#include <iomanip>
+#include <sstream>
+
 namespace mosaic::legacy32 {
 namespace {
 
@@ -35,19 +38,32 @@ core::Status AOT32Executor::run(const AOT32Artifact& artifact,
         return invalid("AOT32 runtime-boundary budget is zero");
     }
 
-    const AOT32BlockMode entryMode =
+    AOT32BlockMode entryMode =
         (artifact.header.flags & kAOT32FlagEntryThumb) != 0
             ? AOT32BlockMode::Thumb
             : AOT32BlockMode::Arm;
+    uint32_t entryPC = artifact.header.guestEntryPoint;
+    if (config.startAtStatePC) {
+        if (state.pc == 0U) {
+            return invalid("AOT32 initial guest state has a null PC");
+        }
+        entryPC = state.pc & ~uint32_t{1U};
+        entryMode = state.thumb() ? AOT32BlockMode::Thumb : AOT32BlockMode::Arm;
+    }
     const AOT32BlockRecord* current = AOT32Image::findBlock(
-        artifact, artifact.header.guestEntryPoint, entryMode);
+        artifact, entryPC, entryMode);
     if (current == nullptr) {
-        return core::Status::error(core::StatusCode::IntegrityFailure,
-                                   "AOT32 validated artifact lost its entry block");
+        return core::Status::error(
+            config.startAtStatePC ? core::StatusCode::Unsupported
+                                  : core::StatusCode::IntegrityFailure,
+            config.startAtStatePC
+                ? "AOT32 artifact does not contain the prepared initial guest block"
+                : "AOT32 validated artifact lost its entry block");
     }
 
     state.pc = current->guestPC;
     state.setThumb(current->mode == AOT32BlockMode::Thumb);
+    uint32_t pendingExternalTarget = 0U;
 
     for (;;) {
         if (result.runtimeBoundaries >= config.maximumRuntimeBoundaries) {
@@ -56,15 +72,27 @@ core::Status AOT32Executor::run(const AOT32Artifact& artifact,
         }
 
         AOT32RuntimeExit exit{};
-        status = invoker.invoke(artifact, *current, state, exit);
-        if (!status) {
-            result.finalPC = state.pc;
-            return status;
-        }
-        if (exit.reason == AOT32RuntimeExitReason::None) {
-            result.finalPC = state.pc;
-            return core::Status::error(core::StatusCode::IntegrityFailure,
-                                       "AOT32 translated code returned without a runtime-exit reason");
+        if (pendingExternalTarget != 0U) {
+            exit.reason = AOT32RuntimeExitReason::IndirectBranch;
+            exit.boundaryPC = state.pc;
+            exit.targetAddress = pendingExternalTarget;
+            pendingExternalTarget = 0U;
+        } else {
+            if (current == nullptr) {
+                result.finalPC = state.pc;
+                return core::Status::error(core::StatusCode::IntegrityFailure,
+                                           "AOT32 executor has neither a guest block nor an external continuation");
+            }
+            status = invoker.invoke(artifact, *current, state, exit);
+            if (!status) {
+                result.finalPC = state.pc;
+                return status;
+            }
+            if (exit.reason == AOT32RuntimeExitReason::None) {
+                result.finalPC = state.pc;
+                return core::Status::error(core::StatusCode::IntegrityFailure,
+                                           "AOT32 translated code returned without a runtime-exit reason");
+            }
         }
         ++result.runtimeBoundaries;
 
@@ -73,6 +101,19 @@ core::Status AOT32Executor::run(const AOT32Artifact& artifact,
             artifact, state, exit, syscalls, decision, {}, config.externalRuntime);
         if (!status) {
             result.finalPC = state.pc;
+            if (status.code == core::StatusCode::Unsupported) {
+                std::ostringstream diagnostic;
+                diagnostic << status.message
+                           << " [reason=" << static_cast<unsigned>(exit.reason)
+                           << " boundary=0x" << std::hex << std::setw(8) << std::setfill('0')
+                           << exit.boundaryPC
+                           << " target=0x" << std::setw(8) << exit.targetAddress
+                           << " resume=0x" << std::setw(8) << exit.resumePC
+                           << " state_pc=0x" << std::setw(8) << state.pc
+                           << " lr=0x" << std::setw(8) << state.lr
+                           << " mode=" << (state.thumb() ? "thumb" : "arm") << ']';
+                return core::Status::error(status.code, diagnostic.str());
+            }
             return status;
         }
 
@@ -82,10 +123,20 @@ core::Status AOT32Executor::run(const AOT32Artifact& artifact,
             result.finalPC = state.pc;
             return core::Status::ok();
         }
-        if (decision.nextBlock == nullptr) {
+        if (decision.disposition == AOT32DispatchDisposition::ContinueExternal) {
+            if (decision.externalTarget == 0U || decision.nextBlock != nullptr) {
+                result.finalPC = state.pc;
+                return core::Status::error(core::StatusCode::IntegrityFailure,
+                                           "AOT32 dispatcher returned an invalid external continuation");
+            }
+            pendingExternalTarget = decision.externalTarget;
+            current = nullptr;
+            continue;
+        }
+        if (decision.nextBlock == nullptr || decision.externalTarget != 0U) {
             result.finalPC = state.pc;
             return core::Status::error(core::StatusCode::IntegrityFailure,
-                                       "AOT32 dispatcher requested continuation without a block");
+                                       "AOT32 dispatcher requested guest continuation without a valid block");
         }
         current = decision.nextBlock;
     }

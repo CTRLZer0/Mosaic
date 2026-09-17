@@ -70,7 +70,7 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
                                        std::string_view objectiveCAbiCatalogPath,
                                        std::string_view cAbiCatalogPath,
                                        const std::vector<std::string>& preloadGuestImages) {
-    if (!execute || initializationProbe || !aotImagePath.empty()) return std::nullopt;
+    if (!execute || initializationProbe) return std::nullopt;
 
     mosaic::process::ApplicationInfo application;
     auto status = mosaic::process::ApplicationBundle().inspect(std::string(bundlePath), application);
@@ -103,6 +103,7 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
             (std::filesystem::temp_directory_path() / "mosaic-dependency").string();
     }
     config.mainStoryboardName = application.mainStoryboardName;
+    config.aotArtifactPath = std::string(aotImagePath);
     for (const std::string& spec : preloadGuestImages) {
         const size_t separator = spec.find('=');
         if (separator == std::string::npos || separator == 0U || separator + 1U >= spec.size()) {
@@ -142,8 +143,13 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
               << "Dependency blockers:" << ' ' << result.dependencyBlockerCount << '\n'
               << "Dependency state:" << ' '
               << (result.dependencyStateCacheHit ? "cache-hit" : "rebuilt") << '\n'
-              << "Dynarmic ticks:" << ' ' << result.ticksExecuted << '\n'
-              << "Execution:  " << (result.exited ? "EXITED" : "STOPPED") << " (" << result.exitCode
+              << "Backend:    " << (result.usedAOT ? "AOT32" : "Dynarmic") << '\n';
+    if (result.usedAOT) {
+        std::cout << "AOT32 boundaries:" << ' ' << result.aotRuntimeBoundaries << '\n';
+    } else {
+        std::cout << "Dynarmic ticks:" << ' ' << result.ticksExecuted << '\n';
+    }
+    std::cout << "Execution:  " << (result.exited ? "EXITED" : "STOPPED") << " (" << result.exitCode
               << ")\n";
     if (MosaicUIKitPresenterPresentedWindowCount() != 0 &&
         std::getenv("MOSAIC_LEGACY32_NO_UI_LOOP") == nullptr) {
@@ -164,7 +170,7 @@ void printUsage(std::ostream& stream) {
               "With --prepare, resolve native symbols and apply Mach-O fixups.\n"
               "With --execute, invoke LC_MAIN from a protected guest mapping.\n"
               "With --initialization-probe, execute initializers and stop before LC_MAIN.\n"
-              "With --aot FILE, execute the matching file-backed AOT v2 image.\n"
+              "With --aot FILE, execute a matching file-backed AOT image (including ARM32 .mo32 artifacts).\n"
               "With --objc-abi-catalog FILE, merge exact ARM32 Objective-C ABI metadata.\n"
               "With --c-abi-catalog FILE, apply exact ARM32 C/data import contracts.\n"
               "With --preload-guest-image SOURCE=GUEST, add an ARM32 bundle/framework root to the "

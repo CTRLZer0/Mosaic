@@ -81,6 +81,16 @@ core::Status contextualizeMissingTarget(
             exit.boundaryPC, exit.targetAddress, provenance));
 }
 
+core::Status continueExternal(uint32_t target,
+                              AOT32DispatchDecision& decision) {
+    if (target == 0U) return invalid("AOT32 external continuation target is null");
+    decision.disposition = AOT32DispatchDisposition::ContinueExternal;
+    decision.nextBlock = nullptr;
+    decision.externalTarget = target;
+    decision.exitCode = 0;
+    return core::Status::ok();
+}
+
 core::Status dispatchExternal(const AOT32Artifact& artifact,
                               Arm32State& state,
                               const AOT32RuntimeExit& exit,
@@ -113,10 +123,16 @@ core::Status dispatchExternal(const AOT32Artifact& artifact,
         if (transfer.targetAddress == 0U) {
             return invalid("AOT32 external runtime requested a null guest transfer");
         }
+        if (externalRuntime.ownsTarget(transfer.targetAddress)) {
+            return continueExternal(transfer.targetAddress, decision);
+        }
         return resolveIndirect(artifact, state, transfer.targetAddress, decision);
     }
 
     if (tailCall) {
+        if (externalRuntime.ownsTarget(state.lr)) {
+            return continueExternal(state.lr, decision);
+        }
         return resolveIndirect(artifact, state, state.lr, decision);
     }
     if (exit.resumePC == 0U) {
@@ -162,7 +178,7 @@ core::Status AOT32RuntimeDispatcher::dispatch(
                 return core::Status::ok();
             }
 
-            AOT32BlockMode mode;
+            AOT32BlockMode mode = AOT32BlockMode::Arm;
             if (!(status = resumeMode(exit.targetMode, mode))) return status;
             return resolveBlock(artifact, state, exit.resumePC, mode, decision);
         }

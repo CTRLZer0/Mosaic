@@ -119,6 +119,34 @@ int main() {
 
     {
         AOT32IRBlock block;
+        block.guestPC = 0x3700U;
+        block.guestSize = 4U;
+        block.mode = AOT32BlockMode::Thumb;
+        AOT32IRInstruction shift;
+        shift.op = AOT32IROp::MoveRegister;
+        shift.sourceMode = AOT32BlockMode::Thumb;
+        shift.guestPC = 0x3700U;
+        shift.guestSize = 2U;
+        shift.rd = 1U;
+        shift.rm = 1U;
+        shift.shiftType = AOT32ShiftType::Lsl;
+        shift.shiftAmount = 2U;
+        shift.flagsWritten = kAOT32FlagsNZC;
+        AOT32IRInstruction terminal;
+        terminal.op = AOT32IROp::BranchDirect;
+        terminal.sourceMode = AOT32BlockMode::Thumb;
+        terminal.targetMode = AOT32TargetMode::Thumb;
+        terminal.guestPC = 0x3702U;
+        terminal.guestSize = 2U;
+        terminal.targetPC = 0x3704U;
+        block.instructions = {shift, terminal};
+        AOT32EmittedBlock emitted;
+        assert(AOT32AArch64Emitter::emit(block, registers, emitted));
+        assert(emitted.words.size() >= 12U);
+    }
+
+    {
+        AOT32IRBlock block;
         block.guestPC = 0x3800U;
         block.guestSize = 4U;
         block.mode = AOT32BlockMode::Thumb;
@@ -175,6 +203,33 @@ int main() {
             7U, AOT32ExecutionABI::kStatePointer,
             static_cast<uint16_t>(offsetof(Arm32State, ext) + sizeof(uint32_t)), expected));
         assert(emitted.words[0] == expected);
+    }
+
+    {
+        AOT32IRBlock block;
+        block.guestPC = 0x3980U;
+        block.guestSize = 8U;
+        block.mode = AOT32BlockMode::Thumb;
+        AOT32IRInstruction storeD;
+        storeD.op = AOT32IROp::StoreDRegisters;
+        storeD.sourceMode = AOT32BlockMode::Thumb;
+        storeD.guestPC = 0x3980U;
+        storeD.guestSize = 4U;
+        storeD.rd = 8U;
+        storeD.rn = 4U;
+        storeD.immediate = 4U;
+        storeD.memoryWriteback = true;
+        AOT32IRInstruction terminal;
+        terminal.op = AOT32IROp::BranchDirect;
+        terminal.sourceMode = AOT32BlockMode::Thumb;
+        terminal.targetMode = AOT32TargetMode::Thumb;
+        terminal.guestPC = 0x3984U;
+        terminal.guestSize = 4U;
+        terminal.targetPC = 0x3988U;
+        block.instructions = {storeD, terminal};
+        AOT32EmittedBlock emitted;
+        assert(AOT32AArch64Emitter::emit(block, registers, emitted));
+        assert(emitted.words.size() >= 8U * 4U + 1U);
     }
 
     {
