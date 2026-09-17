@@ -766,6 +766,19 @@ if(WIN32)
         LABELS "runtime;compatibility;provider;unit;host")
 endif()
 
+add_executable(mosaic_win32_guest_return_arena_test
+    windows/win32_guest_return_arena_test.cpp
+    "${PROJECT_SOURCE_DIR}/src/runtime/src/windows/Win32GuestReturnArena.cpp")
+target_link_libraries(mosaic_win32_guest_return_arena_test PRIVATE mosaic::core)
+target_include_directories(mosaic_win32_guest_return_arena_test PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/runtime/src"
+    "${PROJECT_SOURCE_DIR}/src/process/include")
+mosaic_enable_warnings(mosaic_win32_guest_return_arena_test)
+add_test(NAME win32_guest_return_arena_contracts
+    COMMAND mosaic_win32_guest_return_arena_test)
+set_tests_properties(win32_guest_return_arena_contracts PROPERTIES
+    LABELS "runtime;windows;memory;concurrency;unit;host")
+
 if(MOSAIC_BUILD_LEGACY32)
     include("${CMAKE_CURRENT_LIST_DIR}/Legacy32Tests.cmake")
 endif()

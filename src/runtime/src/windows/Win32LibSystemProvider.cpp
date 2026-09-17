@@ -27,6 +27,7 @@
 
 #include "Win32GuestDynamicLinker.h"
 #include "Win32GuestEnvironment.h"
+#include "Win32GuestReturnArena.h"
 #include "Win32LibSystemPrimitives.h"
 #include "Win32ProviderBridge.h"
 #include "Win32ProviderMemory.h"
@@ -37,7 +38,6 @@ namespace {
 constexpr uint64_t kStdinToken = 4;
 constexpr uint64_t kStdoutToken = 5;
 constexpr uint64_t kStderrToken = 2;
-constexpr size_t kReturnArenaSize = 64U * 1024U;
 constexpr uint32_t kCTypeAlpha = 0x00000100U;
 constexpr uint32_t kCTypeControl = 0x00000200U;
 constexpr uint32_t kCTypeDigit = 0x00000400U;
@@ -226,8 +226,7 @@ struct Win32LibSystemProviderState {
     alignas(16) std::array<uint64_t, 8> dispatchMainQueue{
         0x4d4f534149435f51ULL, 1ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL};
     DarwinResolverState resolverState{};
-    std::array<char, kReturnArenaSize> returnArena{};
-    size_t returnOffset = 0;
+    Win32GuestReturnArena returnArena;
     Win32GuestEnvironment environment;
     Win32LibSystemPrimitives primitives;
     core::Status primitivesStatus;
@@ -239,24 +238,6 @@ struct Win32LibSystemProviderState {
 };
 
 namespace {
-
-
-uint64_t storeReturnStringLocked(Win32LibSystemProviderState& state,
-                                 std::string_view value) {
-    const size_t required = value.size() + 1U;
-    if (required > state.returnArena.size() - state.returnOffset) return 0;
-    char* destination = state.returnArena.data() + state.returnOffset;
-    std::memcpy(destination, value.data(), value.size());
-    destination[value.size()] = '\0';
-    state.returnOffset += required;
-    return reinterpret_cast<uint64_t>(destination);
-}
-
-uint64_t storeReturnString(Win32LibSystemProviderState& state,
-                           std::string_view value) {
-    std::lock_guard lock(state.mutex);
-    return storeReturnStringLocked(state, value);
-}
 
 
 core::Status bindGetEnv(std::string_view identity,
@@ -277,12 +258,9 @@ core::Status bindGetEnv(std::string_view identity,
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
-            std::lock_guard lock(state->mutex);
-            const uint64_t address = storeReturnStringLocked(*state, value);
-            if (address == 0) {
-                return core::Status::error(core::StatusCode::Unsupported,
-                                           "libSystem getenv return arena is full");
-            }
+            uint64_t address = 0;
+            status = state->returnArena.store(value, address);
+            if (!status) return status;
             frame.generalPurpose[0] = address;
             return core::Status::ok();
         }, guestAddress);
@@ -563,12 +541,13 @@ core::Status bindDladdr(
             frame.generalPurpose[0] = 0;
             return core::Status::ok();
         }
-        const uint64_t imageName = storeReturnString(*state, info.imagePath);
-        const uint64_t symbolName = info.symbolName.empty() ? 0 :
-            storeReturnString(*state, info.symbolName);
-        if (imageName == 0 || (!info.symbolName.empty() && symbolName == 0)) {
-            return core::Status::error(core::StatusCode::ResourceExhausted,
-                                       "dladdr return arena is full");
+        uint64_t imageName = 0;
+        auto arenaStatus = state->returnArena.store(info.imagePath, imageName);
+        if (!arenaStatus) return arenaStatus;
+        uint64_t symbolName = 0;
+        if (!info.symbolName.empty()) {
+            arenaStatus = state->returnArena.store(info.symbolName, symbolName);
+            if (!arenaStatus) return arenaStatus;
         }
         auto* output = writableGuestBytes(frame, frame.generalPurpose[1], 4U * sizeof(uint64_t));
         if (output == nullptr) {
@@ -624,6 +603,8 @@ core::Status bindExecve(
         if (entryPoint == 0 || frame.invocationReturnAddress == 0)
             return core::Status::error(core::StatusCode::InvalidFormat,
                                        "guest exec handoff has no entry/return address");
+        status = state->returnArena.reset();
+        if (!status) return status;
         status = state->environment.replace(std::move(nextEnvironment));
         if (!status) return status;
         frame.generalPurpose[0] = static_cast<uint64_t>(argc);
@@ -674,7 +655,7 @@ Win32LibSystemProviderData win32LibSystemProviderData(
     data.stdinPointerAddress = reinterpret_cast<uint64_t>(&state->stdinPointer);
     data.stdoutPointerAddress = reinterpret_cast<uint64_t>(&state->stdoutPointer);
     data.stderrPointerAddress = reinterpret_cast<uint64_t>(&state->stderrPointer);
-    data.returnArenaAddress = reinterpret_cast<uint64_t>(state->returnArena.data());
+    data.returnArenaAddress = state->returnArena.address();
     data.returnArenaSize = state->returnArena.size();
     data.loaderErrorAddress = state->dynamicLinker.errorAddress();
     data.loaderErrorSize = state->dynamicLinker.errorSize();
