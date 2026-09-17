@@ -25,6 +25,7 @@
 #include <mosaic/exec/AArch64HostCallBridge.h>
 #include <mosaic/objc/WindowsHostRuntime.h>
 
+#include "Win32GuestDynamicLinker.h"
 #include "Win32GuestEnvironment.h"
 #include "Win32LibSystemPrimitives.h"
 #include "Win32ProviderBridge.h"
@@ -37,7 +38,6 @@ constexpr uint64_t kStdinToken = 4;
 constexpr uint64_t kStdoutToken = 5;
 constexpr uint64_t kStderrToken = 2;
 constexpr size_t kReturnArenaSize = 64U * 1024U;
-constexpr size_t kLoaderErrorSize = 4096;
 constexpr uint32_t kCTypeAlpha = 0x00000100U;
 constexpr uint32_t kCTypeControl = 0x00000200U;
 constexpr uint32_t kCTypeDigit = 0x00000400U;
@@ -228,28 +228,18 @@ struct Win32LibSystemProviderState {
     DarwinResolverState resolverState{};
     std::array<char, kReturnArenaSize> returnArena{};
     size_t returnOffset = 0;
-    std::array<char, kLoaderErrorSize> loaderError{};
-    bool loaderErrorPending = false;
     Win32GuestEnvironment environment;
     Win32LibSystemPrimitives primitives;
     core::Status primitivesStatus;
     std::unordered_map<int, uint64_t> signalHandlers;
     std::unordered_map<uint64_t, SavedJumpContext> jumpContexts;
-    std::vector<uint64_t> removeImageCallbacks;
     std::unordered_map<uint64_t, std::shared_ptr<Win32PThreadRecord>> pthreads;
     std::unordered_map<uint64_t, Win32PThreadAttr> pthreadAttrs;
-    Win32GuestDynamicLoader loader;
+    Win32GuestDynamicLinker dynamicLinker;
 };
 
 namespace {
 
-void setLoaderError(Win32LibSystemProviderState& state, std::string_view message) {
-    std::lock_guard lock(state.mutex);
-    const size_t length = std::min(message.size(), state.loaderError.size() - 1U);
-    std::memcpy(state.loaderError.data(), message.data(), length);
-    state.loaderError[length] = '\0';
-    state.loaderErrorPending = true;
-}
 
 uint64_t storeReturnStringLocked(Win32LibSystemProviderState& state,
                                  std::string_view value) {
@@ -440,12 +430,11 @@ core::Status bindDlopen(std::string_view identity,
                                            "dlopen path");
             if (!status) return status;
             Win32GuestDynamicLoader loader;
-            {
-                std::lock_guard lock(state->mutex);
-                loader = state->loader;
-            }
+            status = state->dynamicLinker.snapshot(loader);
+            if (!status) return status;
             if (!loader.open) {
-                setLoaderError(*state, "dynamic guest loader is unavailable");
+                status = state->dynamicLinker.setError("dynamic guest loader is unavailable");
+                if (!status) return status;
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
@@ -453,7 +442,8 @@ core::Status bindDlopen(std::string_view identity,
             status = loader.open(frame, frame.linkRegister, path,
                                  frame.generalPurpose[1], handle);
             if (!status) {
-                setLoaderError(*state, status.message);
+                auto errorStatus = state->dynamicLinker.setError(status.message);
+                if (!errorStatus) return errorStatus;
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
@@ -473,19 +463,19 @@ core::Status bindDlsym(std::string_view identity,
                                            "dlsym symbol");
             if (!status) return status;
             Win32GuestDynamicLoader loader;
-            {
-                std::lock_guard lock(state->mutex);
-                loader = state->loader;
-            }
+            status = state->dynamicLinker.snapshot(loader);
+            if (!status) return status;
             if (!loader.symbol) {
-                setLoaderError(*state, "dynamic guest symbol resolver is unavailable");
+                status = state->dynamicLinker.setError("dynamic guest symbol resolver is unavailable");
+                if (!status) return status;
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
             uint64_t address = 0;
             status = loader.symbol(frame, frame.generalPurpose[0], symbol, address);
             if (!status) {
-                setLoaderError(*state, status.message);
+                auto errorStatus = state->dynamicLinker.setError(status.message);
+                if (!errorStatus) return errorStatus;
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
@@ -500,14 +490,10 @@ core::Status bindDlerror(std::string_view identity,
                          uint64_t& guestAddress) {
     return bindWin32ProviderCall("libSystem", identity, bridge,
         [state](auto& frame) {
-            std::lock_guard lock(state->mutex);
-            if (!state->loaderErrorPending) {
-                frame.generalPurpose[0] = 0;
-                return core::Status::ok();
-            }
-            frame.generalPurpose[0] =
-                reinterpret_cast<uint64_t>(state->loaderError.data());
-            state->loaderErrorPending = false;
+            uint64_t address = 0;
+            auto status = state->dynamicLinker.consumeError(address);
+            if (!status) return status;
+            frame.generalPurpose[0] = address;
             return core::Status::ok();
         }, guestAddress);
 }
@@ -519,17 +505,16 @@ core::Status bindDlclose(std::string_view identity,
     return bindWin32ProviderCall("libSystem", identity, bridge,
         [state](auto& frame) {
             Win32GuestDynamicLoader loader;
-            {
-                std::lock_guard lock(state->mutex);
-                loader = state->loader;
-            }
+            auto snapshotStatus = state->dynamicLinker.snapshot(loader);
+            if (!snapshotStatus) return snapshotStatus;
             if (!loader.close) {
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
             const auto status = loader.close(frame.generalPurpose[0]);
             if (!status) {
-                setLoaderError(*state, status.message);
+                auto errorStatus = state->dynamicLinker.setError(status.message);
+                if (!errorStatus) return errorStatus;
                 frame.generalPurpose[0] = static_cast<uint64_t>(-1LL);
                 return core::Status::ok();
             }
@@ -544,7 +529,8 @@ core::Status bindDyldFindUnwindSections(
     uint64_t& guestAddress) {
     return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
         Win32GuestDynamicLoader loader;
-        { std::lock_guard lock(state->mutex); loader = state->loader; }
+        auto loaderStatus = state->dynamicLinker.snapshot(loader);
+        if (!loaderStatus) return loaderStatus;
         Win32GuestUnwindSections sections;
         if (!loader.unwindSections || !loader.unwindSections(frame.generalPurpose[0], sections)) {
             frame.generalPurpose[0] = 0;
@@ -570,7 +556,8 @@ core::Status bindDladdr(
     uint64_t& guestAddress) {
     return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
         Win32GuestDynamicLoader loader;
-        { std::lock_guard lock(state->mutex); loader = state->loader; }
+        auto loaderStatus = state->dynamicLinker.snapshot(loader);
+        if (!loaderStatus) return loaderStatus;
         Win32GuestAddressInfo info;
         if (!loader.addressInfo || !loader.addressInfo(frame.generalPurpose[0], info)) {
             frame.generalPurpose[0] = 0;
@@ -600,9 +587,7 @@ core::Status bindDyldRegisterRemoveImage(
     const std::shared_ptr<Win32LibSystemProviderState>& state,
     uint64_t& guestAddress) {
     return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
-        std::lock_guard lock(state->mutex);
-        state->removeImageCallbacks.push_back(frame.generalPurpose[0]);
-        return core::Status::ok();
+        return state->dynamicLinker.registerRemoveImageCallback(frame.generalPurpose[0]);
     }, guestAddress);
 }
 
@@ -628,7 +613,8 @@ core::Status bindExecve(
         if (!status) return status;
         (void)envc;
         Win32GuestDynamicLoader loader;
-        { std::lock_guard lock(state->mutex); loader = state->loader; }
+        auto loaderStatus = state->dynamicLinker.snapshot(loader);
+        if (!loaderStatus) return loaderStatus;
         if (!loader.execute)
             return core::Status::error(core::StatusCode::Unsupported,
                                        "guest exec handoff is unavailable");
@@ -690,8 +676,8 @@ Win32LibSystemProviderData win32LibSystemProviderData(
     data.stderrPointerAddress = reinterpret_cast<uint64_t>(&state->stderrPointer);
     data.returnArenaAddress = reinterpret_cast<uint64_t>(state->returnArena.data());
     data.returnArenaSize = state->returnArena.size();
-    data.loaderErrorAddress = reinterpret_cast<uint64_t>(state->loaderError.data());
-    data.loaderErrorSize = state->loaderError.size();
+    data.loaderErrorAddress = state->dynamicLinker.errorAddress();
+    data.loaderErrorSize = state->dynamicLinker.errorSize();
     if (state->primitivesStatus) {
         data.heapAddress = state->primitives.heapAddress();
         data.heapSize = state->primitives.heapSize();
@@ -712,12 +698,14 @@ Win32LibSystemProviderData win32LibSystemProviderData(
     return data;
 }
 
-void configureWin32LibSystemDynamicLoader(
+core::Status configureWin32LibSystemDynamicLoader(
     const std::shared_ptr<Win32LibSystemProviderState>& state,
     Win32GuestDynamicLoader loader) {
-    if (!state) return;
-    std::lock_guard lock(state->mutex);
-    state->loader = std::move(loader);
+    if (!state) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "libSystem provider state is unavailable");
+    }
+    return state->dynamicLinker.configure(std::move(loader));
 }
 
 bool isWin32LibSystemInstallName(std::string_view installName) noexcept {
@@ -743,11 +731,14 @@ core::Status bindCxaAtExit(
     const std::shared_ptr<Win32LibSystemProviderState>& state,
     uint64_t& guestAddress) {
     return bindWin32ProviderCall("libSystem", identity, bridge, [state](auto& frame) {
-        if (!state->loader.atExit) {
+        Win32GuestDynamicLoader loader;
+        auto snapshotStatus = state->dynamicLinker.snapshot(loader);
+        if (!snapshotStatus) return snapshotStatus;
+        if (!loader.atExit) {
             frame.generalPurpose[0] = 1;
             return core::Status::ok();
         }
-        const auto status = state->loader.atExit(
+        const auto status = loader.atExit(
             frame.generalPurpose[0], frame.generalPurpose[1], frame.generalPurpose[2]);
         frame.generalPurpose[0] = status ? 0 : 1;
         return core::Status::ok();
@@ -772,10 +763,11 @@ core::Status bindPThreadCreate(
         }
 
         Win32GuestDynamicLoader loader;
+        auto loaderStatus = state->dynamicLinker.snapshot(loader);
+        if (!loaderStatus) return loaderStatus;
         Win32PThreadAttr attributes;
         {
             std::lock_guard lock(state->mutex);
-            loader = state->loader;
             if (attr != 0) {
                 const auto found = state->pthreadAttrs.find(attr);
                 if (found != state->pthreadAttrs.end()) attributes = found->second;

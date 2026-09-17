@@ -106,7 +106,8 @@ int main() {
         result = argument ^ 0x55aa55aa55aa55aaULL;
         return mosaic::core::Status::ok();
     };
-    runtime::configureWin32LibSystemDynamicLoader(state, std::move(loader));
+    status = runtime::configureWin32LibSystemDynamicLoader(state, std::move(loader));
+    require(static_cast<bool>(status), "libSystem dynamic loader configuration succeeds");
 
     uint64_t getenvTrampoline = 0;
     handled = false;

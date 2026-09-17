@@ -1502,8 +1502,9 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 return true;
             });
         };
-        detail::configureWin32LibSystemDynamicLoader(
+        status = detail::configureWin32LibSystemDynamicLoader(
             win32SystemProviderState, std::move(dynamicLoader));
+        if (!status) return status;
     }
 #endif
     auto* translatedMemoryPointer = translatedExecutor != nullptr ? &translatedMemory : nullptr;

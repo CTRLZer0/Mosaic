@@ -85,7 +85,7 @@ makeWin32LibSystemProviderState();
 Win32LibSystemProviderData win32LibSystemProviderData(
     const std::shared_ptr<Win32LibSystemProviderState>& state) noexcept;
 
-void configureWin32LibSystemDynamicLoader(
+core::Status configureWin32LibSystemDynamicLoader(
     const std::shared_ptr<Win32LibSystemProviderState>& state,
     Win32GuestDynamicLoader loader);
 
