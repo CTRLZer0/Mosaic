@@ -1830,7 +1830,9 @@ core::Status Legacy32PlatformRuntime::invokeObjectiveC(std::string_view symbol, 
     if (symbol == "objc_msgSend_stret")
         return invokeMessageSend(true, state);
     if (symbol == "objc_msgSendSuper2")
-        return invokeMessageSendSuper2(state);
+        return invokeMessageSendSuper2(false, state);
+    if (symbol == "objc_msgSendSuper2_stret")
+        return invokeMessageSendSuper2(true, state);
     if (symbol == "objc_retain" || symbol == "objc_autorelease" ||
         symbol == "objc_autoreleaseReturnValue" || symbol == "objc_retainAutorelease" ||
         symbol == "objc_retainAutoreleaseReturnValue" ||
@@ -2519,10 +2521,14 @@ core::Status Legacy32PlatformRuntime::invokeRuntimeContinuation(uint32_t guestAd
     return runUIKitMainLoopSlice(state);
 }
 
-core::Status Legacy32PlatformRuntime::invokeMessageSendSuper2(Arm32State& state) {
-    const uint32_t superAddress = state.r[0];
+core::Status Legacy32PlatformRuntime::invokeMessageSendSuper2(bool structureReturn,
+                                                                  Arm32State& state) {
+    const uint32_t superAddress = structureReturn ? state.r[1] : state.r[0];
+    const uint32_t selectorAddress = structureReturn ? state.r[2] : state.r[1];
     if (superAddress == 0)
-        return invalid("objc_msgSendSuper2 received a null objc_super");
+        return invalid(structureReturn
+                           ? "objc_msgSendSuper2_stret received a null objc_super"
+                           : "objc_msgSendSuper2 received a null objc_super");
     uint32_t receiver = 0;
     uint32_t currentClass = 0;
     auto status = readGuestU32(memory_, superAddress, receiver);
@@ -2535,7 +2541,7 @@ core::Status Legacy32PlatformRuntime::invokeMessageSendSuper2(Arm32State& state)
         return invalid("objc_msgSendSuper2 received an incomplete objc_super");
 
     std::string selectorName;
-    status = resolveSelectorName(state.r[1], selectorName);
+    status = resolveSelectorName(selectorAddress, selectorName);
     if (!status)
         return status;
 
@@ -2553,7 +2559,10 @@ core::Status Legacy32PlatformRuntime::invokeMessageSendSuper2(Arm32State& state)
                 return core::Status::error(core::StatusCode::IntegrityFailure,
                                            "Legacy32 super method has no guest IMP");
             }
-            state.r[0] = receiver;
+            if (structureReturn)
+                state.r[1] = receiver;
+            else
+                state.r[0] = receiver;
             pendingGuestTransfer_ = AOT32GuestTransfer{method->guestIMP};
             return core::Status::ok();
         }
@@ -2562,7 +2571,8 @@ core::Status Legacy32PlatformRuntime::invokeMessageSendSuper2(Arm32State& state)
             // The guest subclass has reached its UIKit/Foundation boundary. Root
             // initializers preserve guest identity; the host shadow is created
             // lazily when a platform method actually needs presentation state.
-            if (selectorName == "init" || selectorName.starts_with("initWith")) {
+            if (!structureReturn &&
+                (selectorName == "init" || selectorName.starts_with("initWith"))) {
                 uintptr_t shadow = 0;
                 ObjC32ProxyKind shadowKind = ObjC32ProxyKind::Object;
                 status = resolveReceiver(receiver, shadow, shadowKind);
@@ -2616,6 +2626,17 @@ core::Status Legacy32PlatformRuntime::invokeMessageSendSuper2(Arm32State& state)
                 state.r[0] = receiver;
                 return core::Status::ok();
             }
+
+            // objc_msgSendSuper2_stret uses the same hidden-result-pointer ABI as
+            // objc_msgSend_stret, except r1 carries objc_super instead of self.
+            // Once superclass lookup reaches a platform class, the host shadow is
+            // already that imported superclass. Replace only objc_super with the
+            // guest receiver and reuse the normal structure-return marshaller.
+            if (structureReturn) {
+                state.r[1] = receiver;
+                return invokeMessageSend(true, state);
+            }
+
             // UIKit lifecycle super-calls are side-effect free for the semantic
             // presenter until the corresponding view/window is materialized.
             static constexpr std::string_view kLifecycle[] = {

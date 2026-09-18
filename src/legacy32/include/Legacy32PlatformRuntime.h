@@ -72,7 +72,7 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     core::Status invokeUIKit(std::string_view symbol, Arm32State& state);
     core::Status invokeRuntimeContinuation(uint32_t guestAddress, Arm32State& state);
     core::Status invokeMessageSend(bool structureReturn, Arm32State& state);
-    core::Status invokeMessageSendSuper2(Arm32State& state);
+    core::Status invokeMessageSendSuper2(bool structureReturn, Arm32State& state);
     core::Status invokeLibSystem(std::string_view symbol, Arm32State& state);
     core::Status invokePthreadCreate(Arm32State& state);
     core::Status invokePthreadSetSchedParam(Arm32State& state);

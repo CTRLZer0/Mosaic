@@ -408,6 +408,8 @@ int main() {
     Dyld32PlatformImportRegistry imports;
     const uint32_t msgSend = bind(imports, "/usr/lib/libobjc.A.dylib", "_objc_msgSend");
     const uint32_t msgSendStret = bind(imports, "/usr/lib/libobjc.A.dylib", "_objc_msgSend_stret");
+    const uint32_t msgSendSuper2Stret =
+        bind(imports, "/usr/lib/libobjc.A.dylib", "_objc_msgSendSuper2_stret");
     const uint32_t setPropertyNonatomicCopy =
         bind(imports, "/usr/lib/libobjc.A.dylib", "_objc_setProperty_nonatomic_copy");
     const uint32_t setPropertyAtomicCopy =
@@ -681,6 +683,35 @@ int main() {
     float frame[4]{};
     std::memcpy(frame, frameBytes.data(), sizeof(frame));
     assert(std::fabs(frame[0] - 1.0f) < 0.001f && std::fabs(frame[3] - 4.0f) < 0.001f);
+
+    // ARM32 objc_msgSendSuper2_stret carries the hidden result pointer in r0,
+    // objc_super* in r1 and _cmd in r2. Once lookup reaches a platform class,
+    // Legacy32 must bridge the host aggregate and write it back to the guest
+    // result buffer without disturbing the remaining argument ABI.
+    constexpr uint32_t superProbeClass = 0x2100U;
+    constexpr uint32_t superProbe = 0x2120U;
+    constexpr uint32_t superFrameResult = 0x2140U;
+    const std::array<uint32_t, 2> superProbeClassWords{0U, widgetClass};
+    const std::array<uint32_t, 2> superProbeWords{objectProxy, superProbeClass};
+    assert(arena.write(
+        superProbeClass,
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(superProbeClassWords.data()),
+                                 sizeof(superProbeClassWords))));
+    assert(arena.write(
+        superProbe,
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(superProbeWords.data()),
+                                 sizeof(superProbeWords))));
+    state = {};
+    state.r[0] = superFrameResult;
+    state.r[1] = superProbe;
+    state.r[2] = 0x1200U;
+    assert(runtime.invoke(msgSendSuper2Stret, state));
+    std::array<uint8_t, 16> superFrameBytes{};
+    assert(arena.read(superFrameResult, superFrameBytes));
+    float superFrame[4]{};
+    std::memcpy(superFrame, superFrameBytes.data(), sizeof(superFrame));
+    assert(std::fabs(superFrame[0] - 1.0f) < 0.001f &&
+           std::fabs(superFrame[3] - 4.0f) < 0.001f);
 
     state = {};
     state.r[0] = objectProxy;
