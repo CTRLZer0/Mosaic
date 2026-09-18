@@ -118,6 +118,10 @@ static std::string shortClassName(std::string_view descriptor) {
 static std::string semanticText(mosaic::android::AndroidExecutionContext* execution,
                                 const mosaic::android::AndroidObjectInfo& object) {
     if (!object.textValue.empty()) return object.textValue;
+    // A widget that carries an icon renders the icon; its contentDescription is an
+    // accessibility label, not text to draw.
+    if (object.instanceFields.contains("generated:Landroid/widget/ImageView;:drawable"))
+        return {};
     for (const std::string_view key : {
              "generated:Landroid/view/View;:contentDescription",
              "android.view.View:contentDescription"}) {
@@ -513,6 +517,24 @@ static NSView* buildSemanticView(mosaic::android::AndroidExecutionContext* execu
                 if (def != stateList->instanceFields.end())
                     label.textColor = androidColor(static_cast<uint32_t>(def->second.bits));
             }
+        } else if (const auto plain = object->instanceFields.find("android.widget.TextView:textColor");
+                   plain != object->instanceFields.end() && plain->second.bits != 0) {
+            // Inflated textColor (including ?attr/... colors) reaches the label here.
+            label.textColor = androidColor(static_cast<uint32_t>(plain->second.bits));
+        }
+        // android:gravity decides where the text sits inside the widget; a toolbar title is
+        // centered, a list row is start-aligned.
+        const uint32_t gravity = viewField(*object, "android.widget.TextView:gravity", 0x00800033u);
+        switch (gravity & 0x07u) {
+            case 0x01u: label.alignment = NSTextAlignmentCenter; break;
+            case 0x05u: label.alignment = NSTextAlignmentRight; break;
+            default: label.alignment = NSTextAlignmentLeft; break;
+        }
+        const bool centerVertical = (gravity & 0x70u) == 0x10u;
+        if (centerVertical) {
+            const NSSize fitted = label.intrinsicContentSize;
+            const CGFloat height = std::min<CGFloat>(fitted.height, container.bounds.size.height);
+            label.frame = NSMakeRect(0, (container.bounds.size.height - height) / 2.0, container.bounds.size.width, height);
         }
         [container addSubview:label];
     }
@@ -721,6 +743,28 @@ static void writeToolchainEvidence(mosaic::android::AndroidExecutionContext* exe
     self.window.contentView = host;
     dumpSemanticTree(execution, rootHandle);
     writeToolchainEvidence(execution);
+    // Optional headless snapshot: rendering the semantic NSView into a bitmap verifies what the
+    // presenter produces without depending on the window being on screen (Spaces, permissions).
+    static int snapshotIndex = 0;
+    if (const char* snapshot = std::getenv("MOSAIC_ANDROID_SNAPSHOT");
+        snapshot != nullptr && *snapshot != '\0') {
+        ++snapshotIndex;
+        NSBitmapImageRep* rep = [host bitmapImageRepForCachingDisplayInRect:host.bounds];
+        if (rep != nil) {
+            [host cacheDisplayInRect:host.bounds toBitmapImageRep:rep];
+            NSData* png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+            if (png != nil) {
+                // One file per rebuild keeps every page of a scenario in the run output.
+                std::string path = snapshot;
+                const size_t dot = path.rfind('.');
+                const std::string suffix = "-" + std::to_string(snapshotIndex);
+                path = dot == std::string::npos ? path + suffix
+                                                : path.substr(0, dot) + suffix + path.substr(dot);
+                if (png.length > 0 && [png writeToFile:@(path.c_str()) atomically:YES])
+                    std::cerr << "mosaic-android-run: snapshot written to " << path << '\n';
+            }
+        }
+    }
     _rebuilding = NO;
 }
 
