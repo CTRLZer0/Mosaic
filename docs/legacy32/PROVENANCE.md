@@ -40,7 +40,7 @@ header explicitly records a third-party derivation.
 
 Pinned upstream reference:
 
-`LiveContainer/LiveExec32@467edd814ba4a52f5785e6c10518b73be26b2259`
+`LiveContainer/LiveExec32@3f0390e1b2725a2d3c9ab6f3976650a5a295ffba`
 
 Mosaic credits LiveExec32 only where material is actually reused or adapted.
 The current intended boundary is:
@@ -56,12 +56,19 @@ Each adapted source file must retain an explicit LiveExec32 provenance notice.
 The complete Apache-2.0 license is stored at
 `third_party/licenses/LiveExec32-Apache-2.0`.
 
-LiveExec32 components that are deliberately **not** imported into Mosaic include
-its Dynarmic executor implementation, JIT register/page-table ownership, generated
-GuestFramework/HostFramework shim trees and LiveContainer-specific lifecycle or
-container code. Mosaic's DBT32 executor is an independent integration of the pinned
-Dynarmic public A32 API and therefore carries Dynarmic's own provenance rather than
-LiveExec32 attribution.
+Mosaic now vendors a selective compatibility snapshot under
+`third_party/liveexec32-compat/`: captured iOS 10 Objective-C signatures,
+framework ownership metadata, and stable bridge ABI declarations. These are
+consumed as data/contracts by Legacy32 and MosaicToolchain; they do not create
+an alternate execution provider. Selected GuestFramework/HostFramework
+implementations may be adapted into existing Legacy32 modules when the target
+file records exact upstream provenance and preserves Apache-2.0 attribution.
+
+LiveExec32 components that remain deliberately **not** imported as execution
+infrastructure include its Dynarmic executor implementation, JIT register/page-
+table ownership and LiveContainer-specific lifecycle/container code. Mosaic's
+DBT32 executor remains an independent integration of the pinned Dynarmic public
+A32 API, while AOT32 remains original Mosaic work.
 
 ## unidbg — reference only
 
