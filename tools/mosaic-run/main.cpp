@@ -21,6 +21,7 @@
 #include <Dyld32DependencyGraph.h>
 #include <Dyld32ImageSetLoader.h>
 #include <Legacy32ApplicationRunner.h>
+#include <Legacy32GuestImageLocator.h>
 #include <mosaic/platform/Crypto.h>
 #include <mosaic/loader/MachO32Inspector.h>
 #include <mosaic/process/ApplicationBundle.h>
@@ -74,12 +75,6 @@ std::string_view fixupEncodingName(mosaic::loader::FixupEncoding encoding) {
 }
 
 #if defined(MOSAIC_RUN_LEGACY32)
-bool legacyPathWithin(std::string_view path, std::string_view root) {
-    if (!path.starts_with(root)) return false;
-    return path.size() == root.size() ||
-           (path.size() > root.size() && path[root.size()] == '/');
-}
-
 mosaic::core::Status readAOTIdentityBytes(const std::string& sourcePath,
                                           const mosaic::loader::ImageInfo& image,
                                           std::vector<uint8_t>& bytes) {
@@ -133,6 +128,7 @@ mosaic::core::Status prepareAutomaticAOT32(
     const mosaic::loader::ImageInfo& image,
     std::string_view guestBundlePath,
     std::string_view guestExecutablePath,
+    std::string_view guestSystemRoot,
     std::string_view cAbiCatalogPath,
     const std::vector<std::string>& preloadGuestImages,
     std::string& artifactPath,
@@ -140,28 +136,15 @@ mosaic::core::Status prepareAutomaticAOT32(
     cacheHit = false;
     artifactPath.clear();
 
-    const std::filesystem::path sourceRoot(application.bundlePath);
-    const std::string guestRoot(guestBundlePath);
-    const mosaic::legacy32::Dyld32ImageLocator locator =
-        [sourceRoot, guestRoot](std::string_view guestPath, std::string& sourcePath) {
-            sourcePath.clear();
-            if (!legacyPathWithin(guestPath, guestRoot)) {
-                return mosaic::core::Status::error(
-                    mosaic::core::StatusCode::NotFound,
-                    "guest image is outside the staged application bundle");
-            }
-            std::string_view relative = guestPath.substr(guestRoot.size());
-            if (!relative.empty() && relative.front() == '/') relative.remove_prefix(1);
-            std::error_code error;
-            const auto candidate = sourceRoot / std::string(relative);
-            if (!std::filesystem::is_regular_file(candidate, error) || error) {
-                return mosaic::core::Status::error(
-                    mosaic::core::StatusCode::NotFound,
-                    "guest dependency is not staged in the application bundle");
-            }
-            sourcePath = candidate.lexically_normal().string();
-            return mosaic::core::Status::ok();
-        };
+    mosaic::legacy32::Dyld32ImageLocator locator;
+    mosaic::legacy32::Legacy32GuestImageLocatorConfig locatorConfig;
+    locatorConfig.sourceBundlePath = application.bundlePath;
+    locatorConfig.guestBundlePath = std::string(guestBundlePath);
+    locatorConfig.guestSystemRoot = std::string(guestSystemRoot);
+    auto locatorStatus =
+        mosaic::legacy32::makeLegacy32GuestImageLocator(locatorConfig, locator);
+    if (!locatorStatus)
+        return locatorStatus;
 
     mosaic::legacy32::Dyld32ImageSetConfig imageSetConfig;
     for (const std::string& spec : preloadGuestImages) {
@@ -296,6 +279,7 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
                                        std::string_view aotImagePath, bool aotAuto,
                                        std::string_view objectiveCAbiCatalogPath,
                                        std::string_view cAbiCatalogPath,
+                                       std::string_view guestSystemRoot,
                                        const std::vector<std::string>& preloadGuestImages) {
     if (!execute || initializationProbe) return std::nullopt;
 
@@ -317,8 +301,8 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
     bool automaticAotCacheHit = false;
     if (aotAuto) {
         status = prepareAutomaticAOT32(
-            application, image, guestBundlePath, guestExecutablePath, cAbiCatalogPath,
-            preloadGuestImages, resolvedAotImagePath, automaticAotCacheHit);
+            application, image, guestBundlePath, guestExecutablePath, guestSystemRoot,
+            cAbiCatalogPath, preloadGuestImages, resolvedAotImagePath, automaticAotCacheHit);
         if (!status) {
             std::cerr << "mosaic-run: Legacy32 AOT auto: " << status.message << '\n';
             return 1;
@@ -331,6 +315,7 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
     config.sourceExecutablePath = application.executablePath;
     config.guestBundlePath = guestBundlePath;
     config.guestExecutablePath = guestExecutablePath;
+    config.guestSystemRoot = std::string(guestSystemRoot);
     config.objectiveCAbiCatalogPath = std::string(objectiveCAbiCatalogPath);
     config.cAbiCatalogPath = std::string(cAbiCatalogPath);
     if (const char* configuredCache = std::getenv("MOSAIC_DEPENDENCY_CACHE");
@@ -407,7 +392,7 @@ void printUsage(std::ostream& stream) {
     stream << "Usage: mosaic-run [--host-appkit] [--imported-guest] [--initialization-trace] "
               "[--darwin-runtime-root DIR] [--prepare|--execute|--initialization-probe] "
               "[--aot FILE|--aot-auto] [--objc-abi-catalog FILE] [--c-abi-catalog FILE] "
-              "[--preload-guest-image SOURCE=GUEST] <application.app> "
+              "[--guest-system-root DIR] [--preload-guest-image SOURCE=GUEST] <application.app> "
               "[arguments...]\n"
               "\n"
               "Validate a macOS application bundle and print Mosaic's launch preflight.\n"
@@ -418,6 +403,8 @@ void printUsage(std::ostream& stream) {
               "With --aot-auto, content-address and reuse or compile an ARM32 .mo32 artifact automatically.\n"
               "With --objc-abi-catalog FILE, merge exact ARM32 Objective-C ABI metadata.\n"
               "With --c-abi-catalog FILE, apply exact ARM32 C/data import contracts.\n"
+              "With --guest-system-root DIR, mount DIR as the isolated ARM32 guest root for "
+              "/System, /usr and /Library dependencies.\n"
               "With --preload-guest-image SOURCE=GUEST, add an ARM32 bundle/framework root to the "
               "prepared guest image set. The option may be repeated.\n"
               "With --host-appkit, forward AppKit to macOS instead of the headless shim.\n"
@@ -441,6 +428,7 @@ int main(int argc, char** argv) {
     std::string darwinRuntimeRoot;
     std::string objectiveCAbiCatalogPath;
     std::string cAbiCatalogPath;
+    std::string guestSystemRoot;
     std::vector<std::string> preloadGuestImages;
     int bundleIndex = 1;
     for (; bundleIndex < argc; ++bundleIndex) {
@@ -496,6 +484,10 @@ int main(int argc, char** argv) {
             cAbiCatalogPath = argv[++bundleIndex];
             continue;
         }
+        if (option == "--guest-system-root" && guestSystemRoot.empty() && bundleIndex + 1 < argc) {
+            guestSystemRoot = argv[++bundleIndex];
+            continue;
+        }
         if (option == "--preload-guest-image" && bundleIndex + 1 < argc) {
             preloadGuestImages.emplace_back(argv[++bundleIndex]);
             continue;
@@ -532,13 +524,20 @@ int main(int argc, char** argv) {
         std::cerr << "mosaic-run: --aot-auto requires --execute\n";
         return 64;
     }
+    if (!guestSystemRoot.empty()) {
+        std::error_code error;
+        if (!std::filesystem::is_directory(guestSystemRoot, error) || error) {
+            std::cerr << "mosaic-run: --guest-system-root must name an existing directory\n";
+            return 64;
+        }
+    }
 
     const std::string_view bundlePath = argv[bundleIndex];
 #if defined(MOSAIC_RUN_LEGACY32)
     if (auto legacyResult =
             runLegacy32IfNeeded(bundlePath, argc, argv, bundleIndex, execute, initializationProbe,
                                 aotImagePath, aotAuto, objectiveCAbiCatalogPath, cAbiCatalogPath,
-                                preloadGuestImages);
+                                guestSystemRoot, preloadGuestImages);
         legacyResult.has_value()) {
         return *legacyResult;
     }
