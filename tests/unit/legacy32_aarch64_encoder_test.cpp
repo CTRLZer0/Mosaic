@@ -14,6 +14,23 @@ int main() {
     uint32_t word = 0;
 
     assert(AArch64Encoder::nop() == 0xD503201FU);
+    assert(AArch64Encoder::reverseBytes32(5U, 6U, word));
+    assert(word == 0x5AC008C5U);
+    assert(AArch64Encoder::reverseBytesHalfwords32(7U, 8U, word));
+    assert(word == 0x5AC00507U);
+
+    assert(AArch64Encoder::fmovSingleFromW(2U, 5U, word));
+    assert(word == 0x1E2700A2U);
+    assert(AArch64Encoder::convertDoubleFromSingle(2U, 3U, word));
+    assert(word == 0x1E22C062U);
+    assert(AArch64Encoder::fmovXFromDouble(7U, 3U, word));
+    assert(word == 0x9E660067U);
+    assert(AArch64Encoder::fmovDoubleFromX(4U, 9U, word));
+    assert(word == 0x9E670124U);
+    assert(AArch64Encoder::multiplyDouble(5U, 6U, 7U, word));
+    assert(word == 0x1E6708C5U);
+    assert(AArch64Encoder::convertSigned32FromDouble(8U, 9U, word));
+    assert(word == 0x1E780128U);
 
     assert(AArch64Encoder::branch(4, word));
     assert(word == 0x14000001U);

@@ -59,6 +59,15 @@ public:
                                        uint32_t& word);
     static core::Status rorImmediate32(uint8_t rd, uint8_t rn, uint8_t shift,
                                        uint32_t& word);
+    static core::Status reverseBytes32(uint8_t rd, uint8_t rn, uint32_t& word);
+    static core::Status reverseBytesHalfwords32(uint8_t rd, uint8_t rn, uint32_t& word);
+
+    static core::Status fmovSingleFromW(uint8_t sd, uint8_t wn, uint32_t& word);
+    static core::Status convertDoubleFromSingle(uint8_t dd, uint8_t sn, uint32_t& word);
+    static core::Status fmovXFromDouble(uint8_t xd, uint8_t dn, uint32_t& word);
+    static core::Status fmovDoubleFromX(uint8_t dd, uint8_t xn, uint32_t& word);
+    static core::Status multiplyDouble(uint8_t dd, uint8_t dn, uint8_t dm, uint32_t& word);
+    static core::Status convertSigned32FromDouble(uint8_t wd, uint8_t dn, uint32_t& word);
 
     static core::Status movz32(uint8_t rd, uint16_t immediate, uint8_t shift,
                                uint32_t& word);

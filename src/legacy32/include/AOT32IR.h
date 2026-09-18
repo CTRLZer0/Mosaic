@@ -42,14 +42,27 @@ enum class AOT32IROp : uint8_t {
     SignExtendHalfword,
     ZeroExtendByte,
     ZeroExtendHalfword,
+    ReverseBytes,
+    ReverseBytesHalfwords,
+    ReverseSignedHalfword,
     MoveCoreToSingle,
     MoveSingleToCore,
     MoveCorePairToDouble,
     MoveDoubleToCore,
+    ConvertSingleToDouble,
+    MoveDoubleImmediate,
+    FillDRegisters,
+    MultiplyDouble,
+    ConvertDoubleToSigned32,
     LoadSingle,
     StoreSingle,
+    LoadDouble,
+    StoreDouble,
+    LoadLiteralDouble,
     LoadDRegisters,
     StoreDRegisters,
+    PushDRegisters,
+    PopDRegisters,
     AddImmediate,
     SubImmediate,
     CompareImmediate,
@@ -59,10 +72,15 @@ enum class AOT32IROp : uint8_t {
     AddRegister,
     SubRegister,
     AndImmediate,
+    AndRegister,
     OrImmediate,
+    OrRegister,
     BitClearImmediate,
+    BitClearRegister,
     LoadWord,
     StoreWord,
+    LoadDoubleWord,
+    StoreDoubleWord,
     LoadByte,
     LoadSignedByte,
     StoreByte,
@@ -73,6 +91,8 @@ enum class AOT32IROp : uint8_t {
     LoadPCWord,
     PushRegisters,
     PopRegisters,
+    StoreMultipleRegisters,
+    LoadMultipleRegisters,
     BranchZero,
     BranchNonZero,
     BranchDirect,
@@ -102,6 +122,12 @@ enum class AOT32FlagPolicy : uint8_t {
     OutsideIT,
 };
 
+enum class AOT32CarryPolicy : uint8_t {
+    Preserve,
+    Clear,
+    Set,
+};
+
 constexpr uint8_t kAOT32FlagN = 1U << 0U;
 constexpr uint8_t kAOT32FlagZ = 1U << 1U;
 constexpr uint8_t kAOT32FlagC = 1U << 2U;
@@ -117,6 +143,7 @@ struct AOT32IRInstruction {
     AOT32BlockMode sourceMode = AOT32BlockMode::Arm;
     AOT32TargetMode targetMode = AOT32TargetMode::Arm;
     AOT32FlagPolicy flagPolicy = AOT32FlagPolicy::Never;
+    AOT32CarryPolicy carryPolicy = AOT32CarryPolicy::Preserve;
 
     uint32_t guestPC = 0;
     uint8_t guestSize = 0;
@@ -139,6 +166,7 @@ struct AOT32IRInstruction {
     // Arithmetic/memory offset, SVC immediate, ITSTATE, or register mask.
     // Signed memory offsets are stored in two's-complement form.
     uint32_t immediate = 0;
+    uint64_t immediate64 = 0;
 
     int32_t signedImmediate() const { return static_cast<int32_t>(immediate); }
     uint16_t registerMask() const { return static_cast<uint16_t>(immediate & 0xFFFFU); }

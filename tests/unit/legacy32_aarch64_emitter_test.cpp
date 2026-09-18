@@ -206,6 +206,74 @@ int main() {
     }
 
     {
+        // Scalar VFP path: S->D conversion, constant, multiply and D->S32.
+        AOT32IRBlock block;
+        block.guestPC = 0x3960U;
+        block.guestSize = 20U;
+        block.mode = AOT32BlockMode::Thumb;
+        AOT32IRInstruction cvtIn;
+        cvtIn.op = AOT32IROp::ConvertSingleToDouble;
+        cvtIn.sourceMode = AOT32BlockMode::Thumb;
+        cvtIn.guestPC = 0x3960U;
+        cvtIn.guestSize = 4U;
+        cvtIn.rd = 16U;
+        cvtIn.rm = 0U;
+        AOT32IRInstruction constant = cvtIn;
+        constant.op = AOT32IROp::MoveDoubleImmediate;
+        constant.guestPC = 0x3964U;
+        constant.rd = 17U;
+        constant.immediate64 = 0x3FE0000000000000ULL;
+        AOT32IRInstruction multiply = cvtIn;
+        multiply.op = AOT32IROp::MultiplyDouble;
+        multiply.guestPC = 0x3968U;
+        multiply.rd = 16U;
+        multiply.rn = 16U;
+        multiply.rm = 17U;
+        AOT32IRInstruction cvtOut = cvtIn;
+        cvtOut.op = AOT32IROp::ConvertDoubleToSigned32;
+        cvtOut.guestPC = 0x396CU;
+        cvtOut.rd = 0U;
+        cvtOut.rm = 16U;
+        AOT32IRInstruction terminal;
+        terminal.op = AOT32IROp::BranchDirect;
+        terminal.sourceMode = AOT32BlockMode::Thumb;
+        terminal.targetMode = AOT32TargetMode::Thumb;
+        terminal.guestPC = 0x3970U;
+        terminal.guestSize = 4U;
+        terminal.targetPC = 0x3974U;
+        block.instructions = {cvtIn, constant, multiply, cvtOut, terminal};
+        AOT32EmittedBlock emitted;
+        assert(AOT32AArch64Emitter::emit(block, registers, emitted));
+        assert(emitted.words.size() >= 20U);
+    }
+
+    {
+        // VPUSH {d8}: decrement guest SP by 8, then store the two backing words.
+        AOT32IRBlock block;
+        block.guestPC = 0x3970U;
+        block.guestSize = 8U;
+        block.mode = AOT32BlockMode::Thumb;
+        AOT32IRInstruction pushD;
+        pushD.op = AOT32IROp::PushDRegisters;
+        pushD.sourceMode = AOT32BlockMode::Thumb;
+        pushD.guestPC = 0x3970U;
+        pushD.guestSize = 4U;
+        pushD.rd = 8U;
+        pushD.immediate = 1U;
+        AOT32IRInstruction terminal;
+        terminal.op = AOT32IROp::BranchDirect;
+        terminal.sourceMode = AOT32BlockMode::Thumb;
+        terminal.targetMode = AOT32TargetMode::Thumb;
+        terminal.guestPC = 0x3974U;
+        terminal.guestSize = 4U;
+        terminal.targetPC = 0x3978U;
+        block.instructions = {pushD, terminal};
+        AOT32EmittedBlock emitted;
+        assert(AOT32AArch64Emitter::emit(block, registers, emitted));
+        assert(emitted.words.size() >= 7U);
+    }
+
+    {
         AOT32IRBlock block;
         block.guestPC = 0x3980U;
         block.guestSize = 8U;
@@ -230,6 +298,90 @@ int main() {
         AOT32EmittedBlock emitted;
         assert(AOT32AArch64Emitter::emit(block, registers, emitted));
         assert(emitted.words.size() >= 8U * 4U + 1U);
+    }
+
+    {
+        // STRD r5,r0,[sp] lowers to two ordered word stores from the same
+        // architectural base, without modifying SP between transfers.
+        AOT32IRBlock block;
+        block.guestPC = 0x3A00U;
+        block.guestSize = 8U;
+        block.mode = AOT32BlockMode::Thumb;
+        AOT32IRInstruction pair;
+        pair.op = AOT32IROp::StoreDoubleWord;
+        pair.sourceMode = AOT32BlockMode::Thumb;
+        pair.guestPC = 0x3A00U;
+        pair.guestSize = 4U;
+        pair.rd = 5U;
+        pair.rm = 0U;
+        pair.rn = 13U;
+        AOT32IRInstruction terminal;
+        terminal.op = AOT32IROp::BranchDirect;
+        terminal.sourceMode = AOT32BlockMode::Thumb;
+        terminal.targetMode = AOT32TargetMode::Thumb;
+        terminal.guestPC = 0x3A04U;
+        terminal.guestSize = 4U;
+        terminal.targetPC = 0x3A08U;
+        block.instructions = {pair, terminal};
+        AOT32EmittedBlock emitted;
+        assert(AOT32AArch64Emitter::emit(block, registers, emitted));
+        assert(emitted.words.size() == 6U);
+    }
+
+    {
+        // STMIA r2!,{r0,r1,r6}: ascending stores followed by one base update.
+        AOT32IRBlock block;
+        block.guestPC = 0x3A80U;
+        block.guestSize = 4U;
+        block.mode = AOT32BlockMode::Thumb;
+        AOT32IRInstruction multiple;
+        multiple.op = AOT32IROp::StoreMultipleRegisters;
+        multiple.sourceMode = AOT32BlockMode::Thumb;
+        multiple.guestPC = 0x3A80U;
+        multiple.guestSize = 2U;
+        multiple.rn = 2U;
+        multiple.immediate = 0x43U;
+        multiple.memoryWriteback = true;
+        AOT32IRInstruction terminal;
+        terminal.op = AOT32IROp::BranchDirect;
+        terminal.sourceMode = AOT32BlockMode::Thumb;
+        terminal.targetMode = AOT32TargetMode::Thumb;
+        terminal.guestPC = 0x3A82U;
+        terminal.guestSize = 2U;
+        terminal.targetPC = 0x3A84U;
+        block.instructions = {multiple, terminal};
+        AOT32EmittedBlock emitted;
+        assert(AOT32AArch64Emitter::emit(block, registers, emitted));
+        assert(emitted.words.size() >= 10U);
+    }
+
+    {
+        // BICS r0,r1: host BIC plus explicit N/Z refresh preserving guest C/V.
+        AOT32IRBlock block;
+        block.guestPC = 0x3B00U;
+        block.guestSize = 4U;
+        block.mode = AOT32BlockMode::Thumb;
+        AOT32IRInstruction bic;
+        bic.op = AOT32IROp::BitClearRegister;
+        bic.sourceMode = AOT32BlockMode::Thumb;
+        bic.guestPC = 0x3B00U;
+        bic.guestSize = 2U;
+        bic.rd = 0U;
+        bic.rn = 0U;
+        bic.rm = 1U;
+        bic.flagsWritten = kAOT32FlagsNZ;
+        bic.flagPolicy = AOT32FlagPolicy::OutsideIT;
+        AOT32IRInstruction terminal;
+        terminal.op = AOT32IROp::BranchDirect;
+        terminal.sourceMode = AOT32BlockMode::Thumb;
+        terminal.targetMode = AOT32TargetMode::Thumb;
+        terminal.guestPC = 0x3B02U;
+        terminal.guestSize = 2U;
+        terminal.targetPC = 0x3B04U;
+        block.instructions = {bic, terminal};
+        AOT32EmittedBlock emitted;
+        assert(AOT32AArch64Emitter::emit(block, registers, emitted));
+        assert(emitted.words.size() > 1U);
     }
 
     {

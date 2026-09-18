@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include <algorithm>
 #include <iostream>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +17,9 @@
 #include <AOT32ArtifactCache.h>
 #include <AOT32Compiler.h>
 #include <AOT32ExecutionABI.h>
+#include <CAbi32Catalog.h>
+#include <Dyld32DependencyGraph.h>
+#include <Dyld32ImageSetLoader.h>
 #include <Legacy32ApplicationRunner.h>
 #include <mosaic/platform/Crypto.h>
 #include <mosaic/loader/MachO32Inspector.h>
@@ -70,55 +74,185 @@ std::string_view fixupEncodingName(mosaic::loader::FixupEncoding encoding) {
 }
 
 #if defined(MOSAIC_RUN_LEGACY32)
+bool legacyPathWithin(std::string_view path, std::string_view root) {
+    if (!path.starts_with(root)) return false;
+    return path.size() == root.size() ||
+           (path.size() > root.size() && path[root.size()] == '/');
+}
+
+mosaic::core::Status readAOTIdentityBytes(const std::string& sourcePath,
+                                          const mosaic::loader::ImageInfo& image,
+                                          std::vector<uint8_t>& bytes) {
+    bytes.clear();
+    std::error_code error;
+    const uint64_t fileSize = std::filesystem::file_size(sourcePath, error);
+    if (error || image.sliceOffset > fileSize) {
+        return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidFormat,
+                                           "unable to size ARM32 image for AOT cache");
+    }
+    const uint64_t sliceSize = image.sliceSize != 0U ? image.sliceSize : fileSize - image.sliceOffset;
+    if (sliceSize == 0U || sliceSize > fileSize - image.sliceOffset ||
+        sliceSize > std::numeric_limits<size_t>::max() ||
+        sliceSize > static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max())) {
+        return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidFormat,
+                                           "ARM32 image slice size is invalid for AOT cache");
+    }
+    std::ifstream stream(sourcePath, std::ios::binary);
+    if (!stream || !stream.seekg(static_cast<std::streamoff>(image.sliceOffset))) {
+        return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
+                                           "unable to open ARM32 image for AOT cache");
+    }
+    bytes.resize(static_cast<size_t>(sliceSize));
+    if (!stream.read(reinterpret_cast<char*>(bytes.data()),
+                     static_cast<std::streamsize>(bytes.size()))) {
+        return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidFormat,
+                                           "unable to read complete ARM32 image slice");
+    }
+    return mosaic::core::Status::ok();
+}
+
+mosaic::core::Status appendGraphIdentity(const mosaic::legacy32::Dyld32DependencyGraph& graph,
+                                         size_t graphOrdinal,
+                                         std::string& material) {
+    std::vector<uint8_t> slice;
+    for (size_t nodeIndex = 0; nodeIndex < graph.nodes.size(); ++nodeIndex) {
+        const auto& node = graph.nodes[nodeIndex];
+        auto status = readAOTIdentityBytes(node.sourcePath, node.image, slice);
+        if (!status) return status;
+        material += "graph=" + std::to_string(graphOrdinal) + ";node=" +
+                    std::to_string(nodeIndex) + ";guest=" + node.guestPath +
+                    ";offset=" + std::to_string(node.image.sliceOffset) +
+                    ";size=" + std::to_string(node.image.sliceSize) +
+                    ";sha256=" + mosaic::platform::sha256Hex(slice) + "\n";
+    }
+    return mosaic::core::Status::ok();
+}
+
 mosaic::core::Status prepareAutomaticAOT32(
     const mosaic::process::ApplicationInfo& application,
     const mosaic::loader::ImageInfo& image,
+    std::string_view guestBundlePath,
+    std::string_view guestExecutablePath,
+    std::string_view cAbiCatalogPath,
     const std::vector<std::string>& preloadGuestImages,
     std::string& artifactPath,
     bool& cacheHit) {
     cacheHit = false;
     artifactPath.clear();
-    if (!preloadGuestImages.empty()) {
-        return mosaic::core::Status::error(
-            mosaic::core::StatusCode::Unsupported,
-            "--aot-auto does not yet support preloaded ARM32 guest images");
+
+    const std::filesystem::path sourceRoot(application.bundlePath);
+    const std::string guestRoot(guestBundlePath);
+    const mosaic::legacy32::Dyld32ImageLocator locator =
+        [sourceRoot, guestRoot](std::string_view guestPath, std::string& sourcePath) {
+            sourcePath.clear();
+            if (!legacyPathWithin(guestPath, guestRoot)) {
+                return mosaic::core::Status::error(
+                    mosaic::core::StatusCode::NotFound,
+                    "guest image is outside the staged application bundle");
+            }
+            std::string_view relative = guestPath.substr(guestRoot.size());
+            if (!relative.empty() && relative.front() == '/') relative.remove_prefix(1);
+            std::error_code error;
+            const auto candidate = sourceRoot / std::string(relative);
+            if (!std::filesystem::is_regular_file(candidate, error) || error) {
+                return mosaic::core::Status::error(
+                    mosaic::core::StatusCode::NotFound,
+                    "guest dependency is not staged in the application bundle");
+            }
+            sourcePath = candidate.lexically_normal().string();
+            return mosaic::core::Status::ok();
+        };
+
+    mosaic::legacy32::Dyld32ImageSetConfig imageSetConfig;
+    for (const std::string& spec : preloadGuestImages) {
+        const size_t separator = spec.find('=');
+        if (separator == std::string::npos || separator == 0U || separator + 1U >= spec.size()) {
+            return mosaic::core::Status::error(
+                mosaic::core::StatusCode::InvalidArgument,
+                "--preload-guest-image expects SOURCE=GUEST");
+        }
+        imageSetConfig.additionalRoots.push_back(
+            {spec.substr(0U, separator), spec.substr(separator + 1U)});
     }
+
+    std::string cAbiText;
+    if (!cAbiCatalogPath.empty()) {
+        std::ifstream stream(std::string(cAbiCatalogPath), std::ios::binary | std::ios::ate);
+        if (!stream) {
+            return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
+                                               "C ABI catalog could not be opened for AOT auto");
+        }
+        const std::streamoff end = stream.tellg();
+        constexpr std::streamoff kMaxCatalog = 8LL * 1024LL * 1024LL;
+        if (end <= 0 || end > kMaxCatalog) {
+            return mosaic::core::Status::error(mosaic::core::StatusCode::ResourceExhausted,
+                                               "C ABI catalog is too large for AOT auto");
+        }
+        cAbiText.resize(static_cast<size_t>(end));
+        stream.seekg(0);
+        if (!stream.read(cAbiText.data(), end)) {
+            return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidFormat,
+                                               "C ABI catalog is truncated for AOT auto");
+        }
+        mosaic::legacy32::CAbi32Catalog catalog;
+        auto status = catalog.loadText(cAbiText);
+        if (!status) return status;
+        for (const auto& record : catalog.records()) {
+            imageSetConfig.platformImportKinds.emplace(
+                record.symbol,
+                record.kind == mosaic::legacy32::CAbi32SymbolKind::Data
+                    ? mosaic::legacy32::Dyld32PlatformImportKind::Data
+                    : mosaic::legacy32::Dyld32PlatformImportKind::Token);
+        }
+    }
+
+    std::string closureMaterial = "mosaic-aot32-imageset-v1\n";
+    mosaic::legacy32::Dyld32DependencyGraph mainGraph;
+    auto status = mosaic::legacy32::Dyld32DependencyGraphBuilder::build(
+        application.executablePath, std::string(guestExecutablePath), locator,
+        imageSetConfig.graph, mainGraph);
+    if (!status) return status;
+    status = appendGraphIdentity(mainGraph, 0U, closureMaterial);
+    if (!status) return status;
+
+    for (size_t rootIndex = 0; rootIndex < imageSetConfig.additionalRoots.size(); ++rootIndex) {
+        auto graphConfig = imageSetConfig.graph;
+        graphConfig.allowDynamicLibraryRoot = true;
+        mosaic::legacy32::Dyld32DependencyGraph graph;
+        const auto& root = imageSetConfig.additionalRoots[rootIndex];
+        status = mosaic::legacy32::Dyld32DependencyGraphBuilder::build(
+            root.sourcePath, root.guestPath, locator, graphConfig, graph);
+        if (!status) return status;
+        status = appendGraphIdentity(graph, rootIndex + 1U, closureMaterial);
+        if (!status) return status;
+    }
+    if (!cAbiText.empty()) {
+        const auto bytes = std::span<const uint8_t>(
+            reinterpret_cast<const uint8_t*>(cAbiText.data()), cAbiText.size());
+        closureMaterial += "cabi=" + mosaic::platform::sha256Hex(bytes) + "\n";
+    }
+    const auto closureBytes = std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(closureMaterial.data()), closureMaterial.size());
 
     std::error_code fileError;
-    const uint64_t fileSize = std::filesystem::file_size(application.executablePath, fileError);
-    if (fileError || image.sliceOffset > fileSize) {
+    const uint64_t mainFileSize = std::filesystem::file_size(application.executablePath, fileError);
+    if (fileError || image.sliceOffset > mainFileSize) {
         return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidFormat,
-                                           "unable to size ARM32 executable for AOT cache");
+                                           "unable to size ARM32 main image for AOT cache");
     }
-    const uint64_t sliceSize = image.sliceSize != 0U ? image.sliceSize : fileSize - image.sliceOffset;
-    if (sliceSize == 0U || sliceSize > fileSize - image.sliceOffset ||
-        sliceSize > std::numeric_limits<size_t>::max()) {
-        return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidFormat,
-                                           "ARM32 executable slice size is invalid for AOT cache");
-    }
-
-    std::ifstream stream(application.executablePath, std::ios::binary);
-    if (!stream || !stream.seekg(static_cast<std::streamoff>(image.sliceOffset))) {
-        return mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
-                                           "unable to open ARM32 executable for AOT cache");
-    }
-    std::vector<uint8_t> slice(static_cast<size_t>(sliceSize));
-    if (!stream.read(reinterpret_cast<char*>(slice.data()),
-                     static_cast<std::streamsize>(slice.size()))) {
-        return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidFormat,
-                                           "unable to read complete ARM32 executable slice");
-    }
+    const uint64_t mainSliceSize = image.sliceSize != 0U
+        ? image.sliceSize : mainFileSize - image.sliceOffset;
 
     mosaic::legacy32::AOT32CacheIdentity identity;
-    identity.sourceSHA256 = mosaic::platform::sha256Hex(slice);
+    identity.sourceSHA256 = mosaic::platform::sha256Hex(closureBytes);
     identity.sliceOffset = image.sliceOffset;
-    identity.sliceSize = sliceSize;
+    identity.sliceSize = mainSliceSize;
     identity.compilerVersion = 1U;
     identity.executionABIVersion = mosaic::legacy32::AOT32ExecutionABI::kVersion;
-    identity.compatibilityProfile = "mosaic-aot32-default-v1";
+    identity.compatibilityProfile = "mosaic-aot32-imageset-v1";
 
     std::string key;
-    auto status = mosaic::legacy32::AOT32ArtifactCache::key(identity, key);
+    status = mosaic::legacy32::AOT32ArtifactCache::key(identity, key);
     if (!status) return status;
 
     std::filesystem::path cacheDirectory;
@@ -143,8 +277,9 @@ mosaic::core::Status prepareAutomaticAOT32(
     mosaic::legacy32::AOT32Artifact artifact;
     mosaic::legacy32::AOT32CompileReport report;
     const mosaic::legacy32::AOT32CompileConfig compileConfig;
-    status = mosaic::legacy32::AOT32Compiler::compileExecutable(
-        application.executablePath, compileConfig, artifact, &report);
+    status = mosaic::legacy32::AOT32Compiler::compileImageSet(
+        application.executablePath, std::string(guestExecutablePath), locator,
+        imageSetConfig, compileConfig, artifact, &report);
     if (!status) return status;
 
     mosaic::legacy32::AOT32ArtifactManifest manifest;
@@ -172,27 +307,30 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
     status = mosaic::loader::MachO32Inspector().inspectImage(application.executablePath, image);
     if (!status || !mosaic::loader::is32BitArchitecture(image.architecture)) return std::nullopt;
 
+    std::filesystem::path bundleName = std::filesystem::path(application.bundlePath).filename();
+    if (bundleName.empty())
+        bundleName = std::filesystem::path(application.bundlePath).parent_path().filename();
+    const std::string guestBundlePath = "/Applications/" + bundleName.string();
+    const std::string guestExecutablePath = guestBundlePath + "/" + application.executableName;
+
     std::string resolvedAotImagePath(aotImagePath);
     bool automaticAotCacheHit = false;
     if (aotAuto) {
-        status = prepareAutomaticAOT32(application, image, preloadGuestImages,
-                                       resolvedAotImagePath, automaticAotCacheHit);
+        status = prepareAutomaticAOT32(
+            application, image, guestBundlePath, guestExecutablePath, cAbiCatalogPath,
+            preloadGuestImages, resolvedAotImagePath, automaticAotCacheHit);
         if (!status) {
             std::cerr << "mosaic-run: Legacy32 AOT auto: " << status.message << '\n';
             return 1;
         }
     }
 
-    std::filesystem::path bundleName = std::filesystem::path(application.bundlePath).filename();
-    if (bundleName.empty()) bundleName = std::filesystem::path(application.bundlePath).parent_path().filename();
-    const std::string guestBundlePath = "/Applications/" + bundleName.string();
-
     mosaic::legacy32::Legacy32ApplicationRunConfig config;
     config.applicationIdentifier = application.bundleIdentifier;
     config.sourceBundlePath = application.bundlePath;
     config.sourceExecutablePath = application.executablePath;
     config.guestBundlePath = guestBundlePath;
-    config.guestExecutablePath = guestBundlePath + "/" + application.executableName;
+    config.guestExecutablePath = guestExecutablePath;
     config.objectiveCAbiCatalogPath = std::string(objectiveCAbiCatalogPath);
     config.cAbiCatalogPath = std::string(cAbiCatalogPath);
     if (const char* configuredCache = std::getenv("MOSAIC_DEPENDENCY_CACHE");

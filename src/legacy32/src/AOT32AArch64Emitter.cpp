@@ -26,6 +26,8 @@ constexpr uint8_t kAppleReservedRegister = AOT32ExecutionABI::kAppleReserved;
 constexpr uint8_t kScratchMask = AOT32ExecutionABI::kScratchMask;
 constexpr uint8_t kGuestMemoryBase = AOT32ExecutionABI::kGuestMemoryBase;
 constexpr uint8_t kGuestAddressScratch = AOT32ExecutionABI::kGuestAddressScratch;
+constexpr uint8_t kScratchFP0 = 0U;
+constexpr uint8_t kScratchFP1 = 1U;
 
 core::Status invalid(const char* message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
@@ -74,6 +76,47 @@ core::Status appendNZPreservingCV(uint8_t valueRegister, std::vector<uint32_t>& 
     if (!(status = appendWord(status, word, words))) return status;
     status = AArch64Encoder::orrRegister32(kScratchOldFlags, kScratchOldFlags, kScratchNewFlags, word);
     if (!(status = appendWord(status, word, words))) return status;
+    status = AArch64Encoder::writeNZCV(kScratchOldFlags, word);
+    return appendWord(status, word, words);
+}
+
+core::Status appendNZWithCarryPreservingV(uint8_t valueRegister,
+                                              AOT32CarryPolicy carryPolicy,
+                                              std::vector<uint32_t>& words) {
+    uint32_t word = 0;
+    auto status = AArch64Encoder::readNZCV(kScratchOldFlags, word);
+    if (!(status = appendWord(status, word, words))) return status;
+    status = AArch64Encoder::subImmediate32(31U, valueRegister, 0U, true, word);
+    if (!(status = appendWord(status, word, words))) return status;
+    status = AArch64Encoder::readNZCV(kScratchNewFlags, word);
+    if (!(status = appendWord(status, word, words))) return status;
+
+    // Preserve V unconditionally. Preserve C only when ThumbExpandImm says the
+    // logical immediate leaves carry unchanged; otherwise inject architectural C.
+    const uint16_t oldMask = carryPolicy == AOT32CarryPolicy::Preserve
+        ? uint16_t{0x3000U} : uint16_t{0x1000U};
+    status = AArch64Encoder::movz32(kScratchMask, oldMask, 16U, word);
+    if (!(status = appendWord(status, word, words))) return status;
+    status = AArch64Encoder::andRegister32(kScratchOldFlags, kScratchOldFlags,
+                                           kScratchMask, word);
+    if (!(status = appendWord(status, word, words))) return status;
+
+    status = AArch64Encoder::movz32(kScratchMask, 0xC000U, 16U, word);
+    if (!(status = appendWord(status, word, words))) return status;
+    status = AArch64Encoder::andRegister32(kScratchNewFlags, kScratchNewFlags,
+                                           kScratchMask, word);
+    if (!(status = appendWord(status, word, words))) return status;
+    status = AArch64Encoder::orrRegister32(kScratchOldFlags, kScratchOldFlags,
+                                           kScratchNewFlags, word);
+    if (!(status = appendWord(status, word, words))) return status;
+
+    if (carryPolicy == AOT32CarryPolicy::Set) {
+        status = AArch64Encoder::movz32(kScratchMask, 0x2000U, 16U, word);
+        if (!(status = appendWord(status, word, words))) return status;
+        status = AArch64Encoder::orrRegister32(kScratchOldFlags, kScratchOldFlags,
+                                               kScratchMask, word);
+        if (!(status = appendWord(status, word, words))) return status;
+    }
     status = AArch64Encoder::writeNZCV(kScratchOldFlags, word);
     return appendWord(status, word, words);
 }
@@ -279,6 +322,28 @@ core::Status appendMemoryTransferRegister(AOT32IROp op, uint8_t valueRegister,
     return appendNativeTransfer(op, valueRegister, words);
 }
 
+core::Status appendStateLoad64(uint8_t targetRegister, uint16_t stateOffset,
+                                   std::vector<uint32_t>& words) {
+    uint32_t word = 0;
+    auto status = AArch64Encoder::addImmediate64(
+        kGuestAddressScratch, AOT32ExecutionABI::kStatePointer, stateOffset, false, word);
+    if (!(status = appendWord(status, word, words))) return status;
+    status = AArch64Encoder::loadUnsignedImmediate64(
+        targetRegister, kGuestAddressScratch, 0U, word);
+    return appendWord(status, word, words);
+}
+
+core::Status appendStateStore64(uint8_t sourceRegister, uint16_t stateOffset,
+                                std::vector<uint32_t>& words) {
+    uint32_t word = 0;
+    auto status = AArch64Encoder::addImmediate64(
+        kGuestAddressScratch, AOT32ExecutionABI::kStatePointer, stateOffset, false, word);
+    if (!(status = appendWord(status, word, words))) return status;
+    status = AArch64Encoder::storeUnsignedImmediate64(
+        sourceRegister, kGuestAddressScratch, 0U, word);
+    return appendWord(status, word, words);
+}
+
 core::Status appendShiftedOperand(const AOT32IRInstruction& instruction,
                                   const AOT32RegisterMap& registers,
                                   uint8_t& operandRegister,
@@ -464,6 +529,27 @@ core::Status emitDataInstruction(const AOT32IRInstruction& instruction,
             return appendWord(status, word, sequence);
         }
 
+        case AOT32IROp::ReverseBytes:
+        case AOT32IROp::ReverseBytesHalfwords:
+        case AOT32IROp::ReverseSignedHalfword: {
+            if (instruction.flagsWritten != 0)
+                return unsupported("AOT32 reverse operation cannot write flags");
+            if (!(status = resolveRegister(registers, instruction.rd, rd))) return status;
+            if (!(status = resolveRegister(registers, instruction.rm, rm))) return status;
+            if (instruction.op == AOT32IROp::ReverseBytes) {
+                status = AArch64Encoder::reverseBytes32(rd, rm, word);
+                return appendWord(status, word, sequence);
+            }
+            status = AArch64Encoder::reverseBytesHalfwords32(rd, rm, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            if (instruction.op == AOT32IROp::ReverseBytesHalfwords)
+                return core::Status::ok();
+            status = AArch64Encoder::lslImmediate32(rd, rd, 16U, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            status = AArch64Encoder::asrImmediate32(rd, rd, 16U, word);
+            return appendWord(status, word, sequence);
+        }
+
         case AOT32IROp::MoveCoreToSingle: {
             if (instruction.rd >= 64U) return invalid("AOT32 VFP S register is out of range");
             if (!(status = resolveRegister(registers, instruction.rm, rm))) return status;
@@ -514,6 +600,106 @@ core::Status emitDataInstruction(const AOT32IRInstruction& instruction,
             return appendWord(status, word, sequence);
         }
 
+        case AOT32IROp::ConvertSingleToDouble: {
+            if (instruction.rd >= 32U || instruction.rm >= 64U)
+                return invalid("AOT32 VCVT F64,F32 register is out of range");
+            const uint16_t sourceOffset = static_cast<uint16_t>(
+                offsetof(Arm32State, ext) + instruction.rm * sizeof(uint32_t));
+            const uint16_t destinationOffset = static_cast<uint16_t>(
+                offsetof(Arm32State, ext) + instruction.rd * 2U * sizeof(uint32_t));
+            status = AArch64Encoder::loadUnsignedImmediate32(
+                kScratchMask, AOT32ExecutionABI::kStatePointer, sourceOffset, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            status = AArch64Encoder::fmovSingleFromW(kScratchFP0, kScratchMask, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            status = AArch64Encoder::convertDoubleFromSingle(kScratchFP0, kScratchFP0, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            status = AArch64Encoder::fmovXFromDouble(kScratchMask, kScratchFP0, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            return appendStateStore64(kScratchMask, destinationOffset, sequence);
+        }
+
+        case AOT32IROp::MoveDoubleImmediate: {
+            if (instruction.rd >= 32U)
+                return invalid("AOT32 VMOV F64 immediate destination is out of range");
+            const uint16_t destinationOffset = static_cast<uint16_t>(
+                offsetof(Arm32State, ext) + instruction.rd * 2U * sizeof(uint32_t));
+            const uint32_t low = static_cast<uint32_t>(instruction.immediate64);
+            const uint32_t high = static_cast<uint32_t>(instruction.immediate64 >> 32U);
+            if (!(status = appendMoveImmediate(kScratchMask, low, sequence))) return status;
+            status = AArch64Encoder::storeUnsignedImmediate32(
+                kScratchMask, AOT32ExecutionABI::kStatePointer, destinationOffset, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            if (!(status = appendMoveImmediate(kScratchMask, high, sequence))) return status;
+            status = AArch64Encoder::storeUnsignedImmediate32(
+                kScratchMask, AOT32ExecutionABI::kStatePointer,
+                static_cast<uint16_t>(destinationOffset + sizeof(uint32_t)), word);
+            return appendWord(status, word, sequence);
+        }
+
+        case AOT32IROp::FillDRegisters: {
+            const uint8_t count = static_cast<uint8_t>(instruction.immediate);
+            if (count == 0U || instruction.rd >= 32U ||
+                static_cast<uint16_t>(instruction.rd) + count > 32U)
+                return invalid("AOT32 D-register fill range is invalid");
+            const uint32_t low = static_cast<uint32_t>(instruction.immediate64);
+            const uint32_t high = static_cast<uint32_t>(instruction.immediate64 >> 32U);
+            for (uint8_t index = 0U; index < count; ++index) {
+                const uint16_t destinationOffset = static_cast<uint16_t>(
+                    offsetof(Arm32State, ext) +
+                    (instruction.rd + index) * 2U * sizeof(uint32_t));
+                if (!(status = appendMoveImmediate(kScratchMask, low, sequence))) return status;
+                status = AArch64Encoder::storeUnsignedImmediate32(
+                    kScratchMask, AOT32ExecutionABI::kStatePointer, destinationOffset, word);
+                if (!(status = appendWord(status, word, sequence))) return status;
+                if (!(status = appendMoveImmediate(kScratchMask, high, sequence))) return status;
+                status = AArch64Encoder::storeUnsignedImmediate32(
+                    kScratchMask, AOT32ExecutionABI::kStatePointer,
+                    static_cast<uint16_t>(destinationOffset + sizeof(uint32_t)), word);
+                if (!(status = appendWord(status, word, sequence))) return status;
+            }
+            return core::Status::ok();
+        }
+
+        case AOT32IROp::MultiplyDouble: {
+            if (instruction.rd >= 32U || instruction.rn >= 32U || instruction.rm >= 32U)
+                return invalid("AOT32 VMUL F64 register is out of range");
+            const uint16_t leftOffset = static_cast<uint16_t>(
+                offsetof(Arm32State, ext) + instruction.rn * 2U * sizeof(uint32_t));
+            const uint16_t rightOffset = static_cast<uint16_t>(
+                offsetof(Arm32State, ext) + instruction.rm * 2U * sizeof(uint32_t));
+            const uint16_t destinationOffset = static_cast<uint16_t>(
+                offsetof(Arm32State, ext) + instruction.rd * 2U * sizeof(uint32_t));
+            if (!(status = appendStateLoad64(kScratchMask, leftOffset, sequence))) return status;
+            status = AArch64Encoder::fmovDoubleFromX(kScratchFP0, kScratchMask, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            if (!(status = appendStateLoad64(kScratchMask, rightOffset, sequence))) return status;
+            status = AArch64Encoder::fmovDoubleFromX(kScratchFP1, kScratchMask, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            status = AArch64Encoder::multiplyDouble(kScratchFP0, kScratchFP0, kScratchFP1, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            status = AArch64Encoder::fmovXFromDouble(kScratchMask, kScratchFP0, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            return appendStateStore64(kScratchMask, destinationOffset, sequence);
+        }
+
+        case AOT32IROp::ConvertDoubleToSigned32: {
+            if (instruction.rd >= 64U || instruction.rm >= 32U)
+                return invalid("AOT32 VCVT S32,F64 register is out of range");
+            const uint16_t sourceOffset = static_cast<uint16_t>(
+                offsetof(Arm32State, ext) + instruction.rm * 2U * sizeof(uint32_t));
+            const uint16_t destinationOffset = static_cast<uint16_t>(
+                offsetof(Arm32State, ext) + instruction.rd * sizeof(uint32_t));
+            if (!(status = appendStateLoad64(kScratchMask, sourceOffset, sequence))) return status;
+            status = AArch64Encoder::fmovDoubleFromX(kScratchFP0, kScratchMask, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            status = AArch64Encoder::convertSigned32FromDouble(kScratchMask, kScratchFP0, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            status = AArch64Encoder::storeUnsignedImmediate32(
+                kScratchMask, AOT32ExecutionABI::kStatePointer, destinationOffset, word);
+            return appendWord(status, word, sequence);
+        }
+
         case AOT32IROp::LoadSingle:
         case AOT32IROp::StoreSingle: {
             if (instruction.rd >= 64U) return invalid("AOT32 VFP S register is out of range");
@@ -538,6 +724,99 @@ core::Status emitDataInstruction(const AOT32IRInstruction& instruction,
             return appendMemoryTransfer(AOT32IROp::StoreWord,
                                         AOT32ExecutionABI::kScratchMask, rn,
                                         instruction.signedImmediate(), sequence);
+        }
+
+        case AOT32IROp::PushDRegisters:
+        case AOT32IROp::PopDRegisters: {
+            const uint8_t count = static_cast<uint8_t>(instruction.immediate);
+            if (count == 0U || count > 16U || instruction.rd >= 32U ||
+                static_cast<uint16_t>(instruction.rd) + count > 32U) {
+                return invalid("AOT32 VFP push/pop D-register list is invalid");
+            }
+            if (!(status = resolveRegister(registers, 13U, rn))) return status;
+            const uint16_t byteCount = static_cast<uint16_t>(count * 8U);
+            const bool pop = instruction.op == AOT32IROp::PopDRegisters;
+            if (!pop) {
+                status = AArch64Encoder::subImmediate32(rn, rn, byteCount, false, word);
+                if (!(status = appendWord(status, word, sequence))) return status;
+            }
+            for (uint8_t wordIndex = 0U; wordIndex < count * 2U; ++wordIndex) {
+                const uint8_t extIndex = static_cast<uint8_t>(instruction.rd * 2U + wordIndex);
+                const uint16_t stateOffset = static_cast<uint16_t>(
+                    offsetof(Arm32State, ext) + extIndex * sizeof(uint32_t));
+                const int32_t guestOffset = static_cast<int32_t>(wordIndex) * 4;
+                if (pop) {
+                    if (!(status = appendMemoryTransfer(AOT32IROp::LoadWord,
+                                                         AOT32ExecutionABI::kScratchMask, rn,
+                                                         guestOffset, sequence))) return status;
+                    status = AArch64Encoder::storeUnsignedImmediate32(
+                        AOT32ExecutionABI::kScratchMask, AOT32ExecutionABI::kStatePointer,
+                        stateOffset, word);
+                    if (!(status = appendWord(status, word, sequence))) return status;
+                } else {
+                    status = AArch64Encoder::loadUnsignedImmediate32(
+                        AOT32ExecutionABI::kScratchMask, AOT32ExecutionABI::kStatePointer,
+                        stateOffset, word);
+                    if (!(status = appendWord(status, word, sequence))) return status;
+                    if (!(status = appendMemoryTransfer(AOT32IROp::StoreWord,
+                                                         AOT32ExecutionABI::kScratchMask, rn,
+                                                         guestOffset, sequence))) return status;
+                }
+            }
+            if (!pop) return core::Status::ok();
+            status = AArch64Encoder::addImmediate32(rn, rn, byteCount, false, word);
+            return appendWord(status, word, sequence);
+        }
+
+        case AOT32IROp::LoadDouble:
+        case AOT32IROp::StoreDouble: {
+            if (instruction.rd >= 32U)
+                return invalid("AOT32 VFP D register is out of range");
+            if (!(status = resolveRegister(registers, instruction.rn, rn))) return status;
+            const uint16_t stateOffset = static_cast<uint16_t>(
+                offsetof(Arm32State, ext) + instruction.rd * 2U * sizeof(uint32_t));
+            const int32_t guestOffset = instruction.signedImmediate();
+            const bool load = instruction.op == AOT32IROp::LoadDouble;
+            for (uint8_t wordIndex = 0U; wordIndex < 2U; ++wordIndex) {
+                const int32_t offset = guestOffset + static_cast<int32_t>(wordIndex) * 4;
+                const uint16_t extOffset = static_cast<uint16_t>(
+                    stateOffset + wordIndex * sizeof(uint32_t));
+                if (load) {
+                    if (!(status = appendMemoryTransfer(AOT32IROp::LoadWord,
+                                                         kScratchMask, rn, offset, sequence)))
+                        return status;
+                    status = AArch64Encoder::storeUnsignedImmediate32(
+                        kScratchMask, AOT32ExecutionABI::kStatePointer, extOffset, word);
+                } else {
+                    status = AArch64Encoder::loadUnsignedImmediate32(
+                        kScratchMask, AOT32ExecutionABI::kStatePointer, extOffset, word);
+                    if (!(status = appendWord(status, word, sequence))) return status;
+                    status = appendMemoryTransfer(AOT32IROp::StoreWord,
+                                                  kScratchMask, rn, offset, sequence);
+                    if (!status) return status;
+                    continue;
+                }
+                if (!(status = appendWord(status, word, sequence))) return status;
+            }
+            return core::Status::ok();
+        }
+
+        case AOT32IROp::LoadLiteralDouble: {
+            if (instruction.rd >= 32U)
+                return invalid("AOT32 VFP literal D register is out of range");
+            const uint16_t stateOffset = static_cast<uint16_t>(
+                offsetof(Arm32State, ext) + instruction.rd * 2U * sizeof(uint32_t));
+            for (uint8_t wordIndex = 0U; wordIndex < 2U; ++wordIndex) {
+                const uint32_t address = instruction.targetPC + wordIndex * 4U;
+                if (!(status = appendAbsoluteGuestPointer(address, sequence))) return status;
+                if (!(status = appendNativeTransfer(AOT32IROp::LoadWord,
+                                                     kScratchMask, sequence))) return status;
+                status = AArch64Encoder::storeUnsignedImmediate32(
+                    kScratchMask, AOT32ExecutionABI::kStatePointer,
+                    static_cast<uint16_t>(stateOffset + wordIndex * sizeof(uint32_t)), word);
+                if (!(status = appendWord(status, word, sequence))) return status;
+            }
+            return core::Status::ok();
         }
 
         case AOT32IROp::LoadDRegisters:
@@ -615,14 +894,15 @@ core::Status emitDataInstruction(const AOT32IRInstruction& instruction,
             return appendWord(status, word, sequence);
 
         case AOT32IROp::TestImmediate:
-            if (instruction.flagsWritten != kAOT32FlagsNZ)
-                return unsupported("AOT32 TST immediate requires carry-preserving NZ semantics");
+            if (instruction.flagsWritten != kAOT32FlagsNZC)
+                return unsupported("AOT32 TST immediate requires NZC semantics");
             if (!(status = resolveRegister(registers, instruction.rn, rn))) return status;
             if (!(status = appendMoveImmediate(kGuestAddressScratch, instruction.immediate, sequence))) return status;
             status = AArch64Encoder::andRegister32(kGuestAddressScratch, rn,
                                                    kGuestAddressScratch, word);
             if (!(status = appendWord(status, word, sequence))) return status;
-            return appendNZPreservingCV(kGuestAddressScratch, sequence);
+            return appendNZWithCarryPreservingV(
+                kGuestAddressScratch, instruction.carryPolicy, sequence);
 
         case AOT32IROp::AddImmediate:
         case AOT32IROp::SubImmediate: {
@@ -656,23 +936,36 @@ core::Status emitDataInstruction(const AOT32IRInstruction& instruction,
             return appendWord(status, word, sequence);
         }
 
-        case AOT32IROp::AndImmediate:
-            if (instruction.flagsWritten != 0)
-                return unsupported("AOT32 AND immediate flag behavior is not implemented");
+        case AOT32IROp::AndRegister:
+        case AOT32IROp::OrRegister: {
             if (!(status = resolveRegister(registers, instruction.rd, rd))) return status;
             if (!(status = resolveRegister(registers, instruction.rn, rn))) return status;
-            if (!(status = appendMoveImmediate(kGuestAddressScratch, instruction.immediate, sequence))) return status;
-            status = AArch64Encoder::andRegister32(rd, rn, kGuestAddressScratch, word);
-            return appendWord(status, word, sequence);
+            if (!(status = appendShiftedOperand(instruction, registers, rm, sequence))) return status;
+            status = instruction.op == AOT32IROp::AndRegister
+                ? AArch64Encoder::andRegister32(rd, rn, rm, word)
+                : AArch64Encoder::orrRegister32(rd, rn, rm, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            if (instruction.flagsWritten == 0U) return core::Status::ok();
+            if (instruction.flagsWritten == kAOT32FlagsNZ)
+                return appendNZPreservingCV(rd, sequence);
+            return unsupported("AOT32 logical register flag behavior is not implemented");
+        }
 
+        case AOT32IROp::AndImmediate:
         case AOT32IROp::OrImmediate:
-            if (instruction.flagsWritten != 0)
-                return unsupported("AOT32 ORR immediate flag behavior is not implemented");
             if (!(status = resolveRegister(registers, instruction.rd, rd))) return status;
             if (!(status = resolveRegister(registers, instruction.rn, rn))) return status;
             if (!(status = appendMoveImmediate(kGuestAddressScratch, instruction.immediate, sequence))) return status;
-            status = AArch64Encoder::orrRegister32(rd, rn, kGuestAddressScratch, word);
-            return appendWord(status, word, sequence);
+            status = instruction.op == AOT32IROp::AndImmediate
+                ? AArch64Encoder::andRegister32(rd, rn, kGuestAddressScratch, word)
+                : AArch64Encoder::orrRegister32(rd, rn, kGuestAddressScratch, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            if (instruction.flagsWritten == 0U) return core::Status::ok();
+            if (instruction.flagsWritten == kAOT32FlagsNZ)
+                return appendNZPreservingCV(rd, sequence);
+            if (instruction.flagsWritten == kAOT32FlagsNZC)
+                return appendNZWithCarryPreservingV(rd, instruction.carryPolicy, sequence);
+            return unsupported("AOT32 logical immediate flag behavior is not implemented");
 
         case AOT32IROp::BitClearImmediate:
             if (instruction.flagsWritten != 0) return unsupported("AOT32 BIC immediate flag behavior is not implemented");
@@ -681,6 +974,35 @@ core::Status emitDataInstruction(const AOT32IRInstruction& instruction,
             if (!(status = appendMoveImmediate(kGuestAddressScratch, instruction.immediate, sequence))) return status;
             status = AArch64Encoder::bicRegister32(rd, rn, kGuestAddressScratch, word);
             return appendWord(status, word, sequence);
+
+        case AOT32IROp::BitClearRegister:
+            if (!(status = resolveRegister(registers, instruction.rd, rd))) return status;
+            if (!(status = resolveRegister(registers, instruction.rn, rn))) return status;
+            if (!(status = appendShiftedOperand(instruction, registers, rm, sequence))) return status;
+            status = AArch64Encoder::bicRegister32(rd, rn, rm, word);
+            if (!(status = appendWord(status, word, sequence))) return status;
+            if (instruction.flagsWritten == 0U) return core::Status::ok();
+            if (instruction.flagsWritten == kAOT32FlagsNZ)
+                return appendNZPreservingCV(rd, sequence);
+            return unsupported("AOT32 BIC register flag behavior is not implemented");
+
+        case AOT32IROp::LoadDoubleWord:
+        case AOT32IROp::StoreDoubleWord: {
+            if (!(status = resolveRegister(registers, instruction.rd, rd))) return status;
+            if (!(status = resolveRegister(registers, instruction.rn, rn))) return status;
+            if (!(status = resolveRegister(registers, instruction.rm, rm))) return status;
+            const int32_t offset = instruction.signedImmediate();
+            const int32_t addressOffset = instruction.memoryPreIndexed ? offset : 0;
+            const AOT32IROp transfer = instruction.op == AOT32IROp::LoadDoubleWord
+                ? AOT32IROp::LoadWord : AOT32IROp::StoreWord;
+            if (!(status = appendMemoryTransfer(transfer, rd, rn, addressOffset, sequence)))
+                return status;
+            if (!(status = appendMemoryTransfer(transfer, rm, rn, addressOffset + 4, sequence)))
+                return status;
+            if (instruction.memoryWriteback)
+                return appendAddSignedImmediate(rn, rn, offset, sequence);
+            return core::Status::ok();
+        }
 
         case AOT32IROp::LoadWord:
         case AOT32IROp::StoreWord:
@@ -695,7 +1017,8 @@ core::Status emitDataInstruction(const AOT32IRInstruction& instruction,
             if (instruction.rm != kAOT32InvalidRegister) {
                 if (instruction.memoryWriteback || !instruction.memoryPreIndexed)
                     return unsupported("AOT32 register-offset memory writeback is not implemented");
-                if (!(status = resolveRegister(registers, instruction.rm, rm))) return status;
+                if (!(status = appendShiftedOperand(instruction, registers, rm, sequence)))
+                    return status;
                 return appendMemoryTransferRegister(instruction.op, rd, rn, rm, sequence);
             }
             {
@@ -710,6 +1033,31 @@ core::Status emitDataInstruction(const AOT32IRInstruction& instruction,
         case AOT32IROp::LoadLiteralWord:
             if (!(status = resolveRegister(registers, instruction.rd, rd))) return status;
             return appendLiteralWordLoad(rd, instruction.targetPC, sequence);
+
+        case AOT32IROp::StoreMultipleRegisters:
+        case AOT32IROp::LoadMultipleRegisters: {
+            const uint16_t mask = instruction.registerMask();
+            if (mask == 0U || (mask & ((1U << 13U) | (1U << 15U))) != 0U)
+                return unsupported("AOT32 multiple-register mask is unsupported");
+            if (!(status = resolveRegister(registers, instruction.rn, rn))) return status;
+            if (instruction.memoryWriteback &&
+                (mask & (static_cast<uint16_t>(1U) << instruction.rn)) != 0U)
+                return unsupported("AOT32 multiple-register writeback overlaps transfer list");
+            const bool load = instruction.op == AOT32IROp::LoadMultipleRegisters;
+            uint16_t offset = 0U;
+            for (uint8_t guest = 0U; guest <= 14U; ++guest) {
+                if ((mask & (static_cast<uint16_t>(1U) << guest)) == 0U) continue;
+                uint8_t host = 0U;
+                if (!(status = resolveRegister(registers, guest, host))) return status;
+                if (!(status = appendMemoryTransfer(
+                        load ? AOT32IROp::LoadWord : AOT32IROp::StoreWord,
+                        host, rn, offset, sequence))) return status;
+                offset = static_cast<uint16_t>(offset + 4U);
+            }
+            if (!instruction.memoryWriteback) return core::Status::ok();
+            status = AArch64Encoder::addImmediate32(rn, rn, offset, false, word);
+            return appendWord(status, word, sequence);
+        }
 
         case AOT32IROp::PushRegisters:
             return appendPushRegisters(instruction.registerMask(), registers, sequence);

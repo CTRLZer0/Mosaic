@@ -263,6 +263,65 @@ core::Status AArch64Encoder::rorImmediate32(uint8_t rd, uint8_t rn, uint8_t shif
     return core::Status::ok();
 }
 
+core::Status AArch64Encoder::reverseBytes32(uint8_t rd, uint8_t rn, uint32_t& word) {
+    if (!validRegister(rd) || !validRegister(rn))
+        return invalid("AArch64 REV register is out of range");
+    word = 0x5AC00800U | (static_cast<uint32_t>(rn) << 5U) | rd;
+    return core::Status::ok();
+}
+
+core::Status AArch64Encoder::reverseBytesHalfwords32(uint8_t rd, uint8_t rn, uint32_t& word) {
+    if (!validRegister(rd) || !validRegister(rn))
+        return invalid("AArch64 REV16 register is out of range");
+    word = 0x5AC00400U | (static_cast<uint32_t>(rn) << 5U) | rd;
+    return core::Status::ok();
+}
+
+core::Status AArch64Encoder::fmovSingleFromW(uint8_t sd, uint8_t wn, uint32_t& word) {
+    if (!validRegister(sd) || !validRegister(wn))
+        return invalid("AArch64 FMOV S,W register is out of range");
+    word = 0x1E270000U | (static_cast<uint32_t>(wn) << 5U) | sd;
+    return core::Status::ok();
+}
+
+core::Status AArch64Encoder::convertDoubleFromSingle(uint8_t dd, uint8_t sn, uint32_t& word) {
+    if (!validRegister(dd) || !validRegister(sn))
+        return invalid("AArch64 FCVT D,S register is out of range");
+    word = 0x1E22C000U | (static_cast<uint32_t>(sn) << 5U) | dd;
+    return core::Status::ok();
+}
+
+core::Status AArch64Encoder::fmovXFromDouble(uint8_t xd, uint8_t dn, uint32_t& word) {
+    if (!validRegister(xd) || !validRegister(dn))
+        return invalid("AArch64 FMOV X,D register is out of range");
+    word = 0x9E660000U | (static_cast<uint32_t>(dn) << 5U) | xd;
+    return core::Status::ok();
+}
+
+core::Status AArch64Encoder::fmovDoubleFromX(uint8_t dd, uint8_t xn, uint32_t& word) {
+    if (!validRegister(dd) || !validRegister(xn))
+        return invalid("AArch64 FMOV D,X register is out of range");
+    word = 0x9E670000U | (static_cast<uint32_t>(xn) << 5U) | dd;
+    return core::Status::ok();
+}
+
+core::Status AArch64Encoder::multiplyDouble(uint8_t dd, uint8_t dn, uint8_t dm,
+                                            uint32_t& word) {
+    if (!validRegister(dd) || !validRegister(dn) || !validRegister(dm))
+        return invalid("AArch64 FMUL D register is out of range");
+    word = 0x1E600800U | (static_cast<uint32_t>(dm) << 16U) |
+           (static_cast<uint32_t>(dn) << 5U) | dd;
+    return core::Status::ok();
+}
+
+core::Status AArch64Encoder::convertSigned32FromDouble(uint8_t wd, uint8_t dn,
+                                                       uint32_t& word) {
+    if (!validRegister(wd) || !validRegister(dn))
+        return invalid("AArch64 FCVTZS W,D register is out of range");
+    word = 0x1E780000U | (static_cast<uint32_t>(dn) << 5U) | wd;
+    return core::Status::ok();
+}
+
 core::Status AArch64Encoder::movz32(uint8_t rd, uint16_t immediate, uint8_t shift,
                                     uint32_t& word) {
     return encodeMoveWide(0x52800000U, rd, immediate, shift, word);
