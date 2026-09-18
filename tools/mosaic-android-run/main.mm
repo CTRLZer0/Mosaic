@@ -435,7 +435,8 @@ static NSView* buildSemanticView(mosaic::android::AndroidExecutionContext* execu
                                  mosaic::android::AndroidObjectHandle handle,
                                  MosaicAndroidRunDelegate* target,
                                  CGFloat parentHeight,
-                                 unsigned depth = 0) {
+                                 unsigned depth = 0,
+                                 NSColor* inheritedBackground = nil) {
     const auto* object = execution->object(handle);
     if (object == nullptr || depth > 64) return nil;
     const uint32_t visibility = viewField(*object, "android.view.View:visibility", 0);
@@ -448,16 +449,20 @@ static NSView* buildSemanticView(mosaic::android::AndroidExecutionContext* execu
     container.wantsLayer = YES;
     container.layer.masksToBounds = NO;
 
+    NSColor* backgroundColor = inheritedBackground;
     const auto backgroundField = object->instanceFields.find("android.view.View:background");
     if (backgroundField != object->instanceFields.end() && backgroundField->second.bits != 0) {
         const auto* drawable = execution->object(
             static_cast<mosaic::android::AndroidObjectHandle>(backgroundField->second.bits));
         if (drawable != nullptr) {
             const auto color = drawable->instanceFields.find("android.graphics.drawable.Drawable:color");
-            if (color != drawable->instanceFields.end())
-                container.layer.backgroundColor = androidColor(static_cast<uint32_t>(color->second.bits)).CGColor;
-            else if (drawable->classDescriptor.find("ColorDrawable") != std::string::npos)
-                container.layer.backgroundColor = androidColor(static_cast<uint32_t>(drawable->intValue)).CGColor;
+            if (color != drawable->instanceFields.end()) {
+                backgroundColor = androidColor(static_cast<uint32_t>(color->second.bits));
+                container.layer.backgroundColor = backgroundColor.CGColor;
+            } else if (drawable->classDescriptor.find("ColorDrawable") != std::string::npos) {
+                backgroundColor = androidColor(static_cast<uint32_t>(drawable->intValue));
+                container.layer.backgroundColor = backgroundColor.CGColor;
+            }
         }
     }
 
@@ -521,6 +526,16 @@ static NSView* buildSemanticView(mosaic::android::AndroidExecutionContext* execu
                    plain != object->instanceFields.end() && plain->second.bits != 0) {
             // Inflated textColor (including ?attr/... colors) reaches the label here.
             label.textColor = androidColor(static_cast<uint32_t>(plain->second.bits));
+        } else if (inheritedBackground != nil) {
+            // A widget without an explicit color inherits contrast from the surface it sits on
+            // (Material bottoms navigation labels are light on the navigation bar tint).
+            CGFloat red = 0.0, green = 0.0, blue = 0.0, alpha = 0.0;
+            NSColor* rgb = [inheritedBackground colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            if (rgb != nil) {
+                [rgb getRed:&red green:&green blue:&blue alpha:&alpha];
+                const CGFloat luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+                label.textColor = luminance < 0.5 ? NSColor.whiteColor : NSColor.labelColor;
+            }
         }
         // android:gravity decides where the text sits inside the widget; a toolbar title is
         // centered, a list row is start-aligned.
@@ -541,7 +556,8 @@ static NSView* buildSemanticView(mosaic::android::AndroidExecutionContext* execu
 
     const CGFloat childParentHeight = std::max<CGFloat>(0.0, container.bounds.size.height);
     for (const auto child : object->children) {
-        if (NSView* childView = buildSemanticView(execution, child, target, childParentHeight, depth + 1))
+        if (NSView* childView = buildSemanticView(execution, child, target, childParentHeight,
+                                                  depth + 1, backgroundColor))
             [container addSubview:childView];
     }
     // Scrolling is expressed as the container's visible origin: Android's scrollX/scrollY move
