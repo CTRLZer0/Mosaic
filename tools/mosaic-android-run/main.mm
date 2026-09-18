@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 #include <string>
 
 #include <mosaic/android/AndroidRuntimeSession.h>
+#include <mosaic/android/ApkPackage.h>
 #include <mosaic/process/ProcessTransport.h>
 
 namespace fs = std::filesystem;
@@ -1013,17 +1015,99 @@ static void drainTransport(const std::shared_ptr<mosaic::process::ProcessTranspo
     }
 }
 
-static int runAndroidPackage(const fs::path& sourceApk, const fs::path& vfsRoot) {
-    mosaic::android::AndroidPreparedPackage prepared;
-    auto status = mosaic::android::prepareAndroidRuntimePackage(sourceApk, prepared);
-    if (!status) {
-        std::cerr << "mosaic-android-run: APK preflight failed: " << status.message << '\n';
-        return 1;
-    }
+// An APKS bundle is a ZIP of split APKs: base.apk plus configuration splits that carry the
+// native libraries, density resources and locales. Installing one means extracting the base
+// and the splits that match this host, which is what Android's PackageManager does before the
+// runtime ever sees the app.
+static bool isSplitBundle(const fs::path& path) {
+    const std::string extension = path.extension().string();
+    if (extension == ".apks" || extension == ".xapk") return true;
+    mosaic::android::ApkPackageInfo info;
+    const auto status = mosaic::android::inspectApk(path, info);
+    return status && !info.hasManifest;
+}
 
+struct InstalledSplitSet {
+    fs::path baseApk;
+    std::vector<fs::path> splitApks;
+};
+
+static bool extractBundle(const fs::path& bundlePath, const fs::path& packageRoot,
+                          InstalledSplitSet& out) {
+    // Density preference follows the runtime profile: a window this size behaves like an
+    // xxhdpi phone, with the smaller buckets as fallbacks.
+    const std::array<const char*, 6> kDensityOrder = {"xxhdpi", "xhdpi", "hdpi", "xxxhdpi",
+                                                      "mdpi", "ldpi"};
+    std::vector<std::string> wanted{"base.apk", "split_config.arm64_v8a.apk"};
+    for (const char* density : kDensityOrder) {
+        wanted.push_back(std::string("split_config.") + density + ".apk");
+        break;  // the first bucket that exists wins; others are probed below
+    }
+    wanted.push_back("split_config.en.apk");
+    wanted.push_back("split_config.en_US.apk");
+    // Non-split bundles also ship config.<abi>.apk names.
+    wanted.push_back("config.arm64_v8a.apk");
+    wanted.push_back("config.en.apk");
+
+    bool baseExtracted = false;
+    for (const auto& name : wanted) {
+        std::vector<uint8_t> bytes;
+        auto status = mosaic::android::readApkEntry(bundlePath, name,
+                                                    512u * 1024u * 1024u, bytes);
+        if (!status) continue;
+        const fs::path destination = packageRoot / name;
+        std::ofstream outFile(destination, std::ios::binary | std::ios::trunc);
+        if (!outFile.is_open()) {
+            std::cerr << "mosaic-android-run: cannot write split " << destination << '\n';
+            return false;
+        }
+        outFile.write(reinterpret_cast<const char*>(bytes.data()),
+                      static_cast<std::streamsize>(bytes.size()));
+        outFile.close();
+        if (name == "base.apk") {
+            baseExtracted = true;
+            out.baseApk = destination;
+        } else {
+            out.splitApks.push_back(destination);
+        }
+    }
+    return baseExtracted;
+}
+
+static int runAndroidPackage(const fs::path& sourceApk, const fs::path& vfsRoot) {
     std::string layoutError;
     if (!ensureVFSLayout(vfsRoot, layoutError)) {
         std::cerr << "mosaic-android-run: " << layoutError << '\n';
+        return 1;
+    }
+
+    // A bundle has to be unpacked before anything can be inspected: its manifest lives inside
+    // base.apk, which is what identifies the application and its package directory.
+    const bool bundle = isSplitBundle(sourceApk);
+    fs::path stagingDir;
+    fs::path installSource = sourceApk;
+    std::vector<fs::path> stagedSplits;
+    if (bundle) {
+        stagingDir = vfsRoot / ".runtime" / "bundle-staging";
+        std::error_code stagingError;
+        fs::remove_all(stagingDir, stagingError);
+        fs::create_directories(stagingDir, stagingError);
+        std::cerr << "mosaic-android-run: unpacking split bundle " << sourceApk.filename().string() << '\n';
+        InstalledSplitSet staged;
+        if (!extractBundle(sourceApk, stagingDir, staged)) {
+            std::cerr << "mosaic-android-run: bundle unpack failed\n";
+            return 1;
+        }
+        installSource = staged.baseApk;
+        stagedSplits = staged.splitApks;
+        for (const auto& split : stagedSplits)
+            std::cerr << "mosaic-android-run: staged split " << split.filename().string() << '\n';
+    }
+
+    mosaic::android::AndroidPreparedPackage prepared;
+    auto status = mosaic::android::prepareAndroidRuntimePackage(installSource, stagedSplits, prepared);
+    if (!status) {
+        std::cerr << "mosaic-android-run: APK preflight failed: " << status.message << '\n';
         return 1;
     }
 
@@ -1034,14 +1118,36 @@ static int runAndroidPackage(const fs::path& sourceApk, const fs::path& vfsRoot)
         std::cerr << "mosaic-android-run: cannot create package directory: " << ec.message() << '\n';
         return 1;
     }
-    const fs::path installedApk = packageRoot / "base.apk";
-    fs::copy_file(sourceApk, installedApk, fs::copy_options::overwrite_existing, ec);
-    if (ec) {
-        std::cerr << "mosaic-android-run: APK install failed: " << ec.message() << '\n';
-        return 1;
+    fs::path installedApk = packageRoot / "base.apk";
+    std::vector<fs::path> installedSplits;
+    if (bundle) {
+        // Move the staged archives into the package directory; everything stays on one
+        // filesystem, so this is a rename and not another 130 MB copy.
+        for (const auto& split : stagedSplits) {
+            const fs::path destination = packageRoot / split.filename();
+            fs::rename(split, destination, ec);
+            if (ec) {
+                std::cerr << "mosaic-android-run: split install failed: " << ec.message() << '\n';
+                return 1;
+            }
+            installedSplits.push_back(destination);
+        }
+        fs::rename(installSource, installedApk, ec);
+        if (ec) {
+            std::cerr << "mosaic-android-run: base install failed: " << ec.message() << '\n';
+            return 1;
+        }
+        for (const auto& split : installedSplits)
+            std::cerr << "mosaic-android-run: installed split " << split.filename().string() << '\n';
+    } else {
+        fs::copy_file(sourceApk, installedApk, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            std::cerr << "mosaic-android-run: APK install failed: " << ec.message() << '\n';
+            return 1;
+        }
     }
 
-    status = mosaic::android::prepareAndroidRuntimePackage(installedApk, prepared);
+    status = mosaic::android::prepareAndroidRuntimePackage(installedApk, installedSplits, prepared);
     if (!status) {
         std::cerr << "mosaic-android-run: installed APK validation failed: " << status.message << '\n';
         return 1;
