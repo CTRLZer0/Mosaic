@@ -25,6 +25,8 @@ struct Legacy32ApplicationRunConfig {
     std::string sourceExecutablePath;
     std::string guestBundlePath;
     std::string guestExecutablePath;
+    // Optional host directory representing / for historical guest system images.
+    std::string guestSystemRoot;
     std::string objectiveCAbiCatalogPath;
     std::string cAbiCatalogPath;
     std::string dependencyCacheDirectory;

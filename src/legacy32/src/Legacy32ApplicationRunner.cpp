@@ -18,6 +18,7 @@
 #include <DynarmicA32Backend.h>
 #include <ImageLoader.h>
 #include <Legacy32PlatformRuntime.h>
+#include <Legacy32GuestImageLocator.h>
 #include <Legacy32DependencyPlanner.h>
 #include <mosaic/vfs/VirtualFileSystem.h>
 
@@ -41,43 +42,6 @@ namespace {
 
 core::Status invalid(std::string_view message) {
     return core::Status::error(core::StatusCode::InvalidArgument, message);
-}
-
-bool pathWithin(std::string_view path, std::string_view root) {
-    if (!path.starts_with(root))
-        return false;
-    return path.size() == root.size() || (path.size() > root.size() && path[root.size()] == '/');
-}
-
-core::Status makeLocator(const Legacy32ApplicationRunConfig& config, Dyld32ImageLocator& locator) {
-    if (config.guestBundlePath.empty() || config.guestBundlePath.front() != '/') {
-        return invalid("Legacy32 guest bundle path must be absolute");
-    }
-    if (!pathWithin(config.guestExecutablePath, config.guestBundlePath)) {
-        return invalid("Legacy32 guest executable is outside its bundle");
-    }
-
-    locator = [sourceRoot = std::filesystem::path(config.sourceBundlePath),
-               guestRoot = config.guestBundlePath](std::string_view guestPath,
-                                                   std::string& sourcePath) {
-        sourcePath.clear();
-        if (!pathWithin(guestPath, guestRoot)) {
-            return core::Status::error(core::StatusCode::NotFound,
-                                       "guest image is outside the staged application bundle");
-        }
-        std::string_view relative = guestPath.substr(guestRoot.size());
-        if (!relative.empty() && relative.front() == '/')
-            relative.remove_prefix(1);
-        std::filesystem::path candidate = sourceRoot / std::string(relative);
-        std::error_code error;
-        if (!std::filesystem::is_regular_file(candidate, error) || error) {
-            return core::Status::error(core::StatusCode::NotFound,
-                                       "guest dependency is not staged in the application bundle");
-        }
-        sourcePath = candidate.lexically_normal().string();
-        return core::Status::ok();
-    };
-    return core::Status::ok();
 }
 
 core::Status initialStateFor(const Dyld32LoadedImageSet& loaded, Arm32State& state) {
@@ -245,9 +209,19 @@ core::Status Legacy32ApplicationRunner::run(const Legacy32ApplicationRunConfig& 
     }
 
     Dyld32ImageLocator locator;
-    auto status = makeLocator(config, locator);
+    Legacy32GuestImageLocatorConfig locatorConfig;
+    locatorConfig.sourceBundlePath = config.sourceBundlePath;
+    locatorConfig.guestBundlePath = config.guestBundlePath;
+    locatorConfig.guestSystemRoot = config.guestSystemRoot;
+    auto status = makeLegacy32GuestImageLocator(locatorConfig, locator);
     if (!status)
         return status;
+
+    std::string resolvedGuestExecutable;
+    status = locator(config.guestExecutablePath, resolvedGuestExecutable);
+    if (!status) {
+        return invalid("Legacy32 guest executable is outside the configured guest roots");
+    }
 
     GuestAddressSpace preparationMemory;
     Dyld32LoadedImageSet loaded;
