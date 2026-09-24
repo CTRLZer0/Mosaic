@@ -26,6 +26,7 @@
 #include <dynarmic/interface/A32/a32.h>
 #include <dynarmic/interface/A32/config.h>
 #include <dynarmic/interface/A32/coprocessor.h>
+#include <dynarmic/interface/exclusive_monitor.h>
 #include <dynarmic/interface/halt_reason.h>
 #endif
 
@@ -360,7 +361,10 @@ core::Status DynarmicA32Backend::run(Arm32State& state,
     }
 
     Callbacks callbacks(memory, config.externalRuntime, config.tickBudget);
+    Dynarmic::ExclusiveMonitor exclusiveMonitor{1U};
     Dynarmic::A32::UserConfig userConfig{.callbacks = &callbacks};
+    userConfig.processor_id = 0U;
+    userConfig.global_monitor = &exclusiveMonitor;
     userConfig.arch_version = Dynarmic::A32::ArchVersion::v7;
     userConfig.always_little_endian = true;
     userConfig.define_unpredictable_behaviour = false;

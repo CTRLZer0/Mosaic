@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: builds, packages, signs, and installs the mobile host and extensions.
 # Changelog:
+# - 2026-09-15 — always refresh the in-repo MosaicToolchain submodule from origin/main.
 # - 2026-09-01 — refresh Qt QPA facades even when the mobile host product is reused.
 # - 2026-08-30 — stage the exact-minor Qt QPA package into the app that is actually signed.
 # - 2026-08-30 — embed catalog-verified bootstrap runtime providers in the signed host bundle.
@@ -32,7 +33,7 @@ RUNTIME_CATALOG_URL="${MOSAIC_RUNTIME_CATALOG_URL:-https://github.com/CTRLZer0/M
 RUNTIME_PROVIDER_CACHE_ROOT="${MOSAIC_RUNTIME_PROVIDER_CACHE_ROOT:-$ROOT/.build/runtime-provider-cache}"
 QT_QPA_PACKAGE_ROOT="$IOS_BUILD_DIR/qt-qpa-package/MosaicQtQPA"
 HOST_TOOLS_BUILD_DIR="${MOSAIC_HOST_TOOLS_BUILD_DIR:-$ROOT/build-host-tools}"
-MOSAIC_TOOLCHAIN_ROOT="${MOSAIC_TOOLCHAIN_ROOT:-$ROOT/third_party/MosaicToolchain}"
+MOSAIC_TOOLCHAIN_ROOT="$ROOT/third_party/MosaicToolchain"
 MOSAIC_COMPAT_AUDIT="$MOSAIC_TOOLCHAIN_ROOT/scripts/audit_guest_compatibility.py"
 MOSAIC_SHIMGEN="$MOSAIC_TOOLCHAIN_ROOT/tools/shimgen/shimgen.py"
 MOSAIC_COMPAT_BIN="$HOST_TOOLS_BUILD_DIR/tools/mosaic-compat/mosaic-compat"
@@ -51,6 +52,11 @@ if [ -n "${MOSAIC_DAWN_PROVIDER:-}" ]; then
 fi
 
 cd "$ROOT"
+
+# MosaicToolchain is an in-repository dependency and intentionally tracks the
+# latest commit on origin/main. Never fall back to an external/local checkout.
+git submodule sync -- third_party/MosaicToolchain >/dev/null
+git submodule update --init --remote --checkout third_party/MosaicToolchain
 
 # Signing/account identifiers are machine-local. Resolve them from the installed
 # provisioning profile and keychain unless the caller explicitly overrides them.
@@ -97,9 +103,11 @@ if [ ! -d "$IOS_BUILD_DIR" ]; then
         -DMOSAIC_BUILD_TESTS=OFF \
         -DMOSAIC_BUILD_EXAMPLES=OFF \
         -DMOSAIC_BUILD_HOST_TOOLS=OFF \
+        -DMOSAIC_TOOLCHAIN_SOURCE_DIR="$MOSAIC_TOOLCHAIN_ROOT" \
         -DMOSAIC_DEVELOPMENT_TEAM="$TEAM"
 else
-    cmake -B "$IOS_BUILD_DIR" > /dev/null
+    cmake -B "$IOS_BUILD_DIR" \
+        -DMOSAIC_TOOLCHAIN_SOURCE_DIR="$MOSAIC_TOOLCHAIN_ROOT" > /dev/null
 fi
 
 # The signed app always stages Qt facades from build-ios/qt-qpa-package. Keep
@@ -124,7 +132,11 @@ if [ ! -f "$HOST_TOOLS_BUILD_DIR/CMakeCache.txt" ]; then
         -DCMAKE_BUILD_TYPE=Release \
         -DMOSAIC_BUILD_TESTS=OFF \
         -DMOSAIC_BUILD_EXAMPLES=OFF \
-        -DMOSAIC_BUILD_HOST_TOOLS=ON
+        -DMOSAIC_BUILD_HOST_TOOLS=ON \
+        -DMOSAIC_TOOLCHAIN_SOURCE_DIR="$MOSAIC_TOOLCHAIN_ROOT"
+else
+    cmake -S "$ROOT" -B "$HOST_TOOLS_BUILD_DIR" \
+        -DMOSAIC_TOOLCHAIN_SOURCE_DIR="$MOSAIC_TOOLCHAIN_ROOT" >/dev/null
 fi
 cmake --build "$HOST_TOOLS_BUILD_DIR" --target mosaic_compat mosaic_objc_oracle >/dev/null
 if [ ! -x "$MOSAIC_COMPAT_BIN" ]; then
@@ -410,10 +422,61 @@ if [ "${MOSAIC_SKIP_RUNTIME_PROVIDER_STAGING:-0}" = "1" ]; then
     mkdir -p "$RUNTIME_PROVIDER_ROOT"
     echo "MOSAIC_SKIP_RUNTIME_PROVIDER_STAGING=1: runtime providers non inclusi."
 else
-    python3 "$ROOT/scripts/stage_runtime_providers.py" \
+    if ! python3 "$ROOT/scripts/stage_runtime_providers.py" \
         --host-app "$OUT_APP" \
         --catalog-url "$RUNTIME_CATALOG_URL" \
-        --cache-dir "$RUNTIME_PROVIDER_CACHE_ROOT"
+        --cache-dir "$RUNTIME_PROVIDER_CACHE_ROOT"; then
+        echo "Catalogo runtime senza archive-tools: uso il builder in-repo per il bootstrap completo." >&2
+        rm -rf "$RUNTIME_PROVIDER_ROOT"
+        python3 "$ROOT/scripts/stage_runtime_providers.py" \
+            --host-app "$OUT_APP" \
+            --catalog-url "$RUNTIME_CATALOG_URL" \
+            --cache-dir "$RUNTIME_PROVIDER_CACHE_ROOT" \
+            --package-id org.mosaic.runtime.curl \
+            --package-id org.mosaic.runtime.posix-tools \
+            --package-id org.mosaic.runtime.posix-shell
+
+        archive_package_info="$(/bin/bash "$ROOT/scripts/build_catalog_package.sh" archive-tools)"
+        archive_zip="$(printf '%s\n' "$archive_package_info" | sed -n 's/^MOSAIC_PACKAGE_FILE=//p' | tail -n 1)"
+        archive_version="$(printf '%s\n' "$archive_package_info" | sed -n 's/^MOSAIC_PACKAGE_VERSION=//p' | tail -n 1)"
+        if [ -z "$archive_zip" ] || [ -z "$archive_version" ] || [ ! -f "$archive_zip" ]; then
+            echo "Build locale archive-tools non valida." >&2
+            exit 1
+        fi
+        archive_destination="$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.archive-tools"
+        rm -rf "$archive_destination"
+        mkdir -p "$archive_destination"
+        /usr/bin/unzip -q "$archive_zip" -d "$archive_destination"
+        archive_sha256="$(shasum -a 256 "$archive_zip" | awk '{print $1}')"
+        archive_size="$(stat -f '%z' "$archive_zip")"
+        cat > "$archive_destination/manifest.txt" <<EOF
+ schema=1
+ id=org.mosaic.runtime.archive-tools
+ name=Archive Tools
+ summary=tar, unzip, gzip and gunzip for archives and downloaded packages.
+ kind=tool
+ category=utility
+ audience=all
+ channel=stable
+ version=$archive_version
+ provider_abi=1
+ minimum_mosaic_abi=1
+ bootstrap=true
+ auto_update=true
+ depends=
+ commands=tar,unzip,gzip,gunzip
+ [[artifact]]
+ platform=ios
+ arch=arm64
+ url=https://github.com/CTRLZer0/Mosaic-Packages/releases/download/runtime-catalog/$(basename "$archive_zip")
+ sha256=$archive_sha256
+ entry=lib/ArchiveToolsProvider.dylib
+ symbol=mosaic_runtime_provider_v1
+ size=$archive_size
+EOF
+        sed -i '' 's/^ //' "$archive_destination/manifest.txt"
+        echo "Provider runtime incorporato dal builder locale: org.mosaic.runtime.archive-tools $archive_version"
+    fi
 fi
 
 for slot in "${RUNNER_SLOTS[@]}"; do
@@ -465,9 +528,14 @@ if [ ! -f "$CLI_TRAMPOLINE" ]; then
     exit 1
 fi
 VFS_ARCHIVE="$IOS_BUILD_DIR/src/vfs/${CONFIGURATION}-iphoneos/libmosaic_vfs.a"
-cmake --build "$IOS_BUILD_DIR" --target mosaic_vfs --config "$CONFIGURATION" >/dev/null
+CORE_ARCHIVE="$IOS_BUILD_DIR/src/core/${CONFIGURATION}-iphoneos/libmosaic_core.a"
+cmake --build "$IOS_BUILD_DIR" --target mosaic_vfs mosaic_core --config "$CONFIGURATION" >/dev/null
 if [ ! -f "$VFS_ARCHIVE" ]; then
     echo "mosaic_vfs archive missing: $VFS_ARCHIVE" >&2
+    exit 1
+fi
+if [ ! -f "$CORE_ARCHIVE" ]; then
+    echo "mosaic_core archive missing: $CORE_ARCHIVE" >&2
     exit 1
 fi
 printf 'static int mosaic_alias_dummy;\n' > /tmp/mosaic_alias_dummy.c
@@ -821,7 +889,7 @@ prepare_runner_aliases() {
     make_reexport_alias MDI "" dev.mosaic.Mobile.Alias.MDI \
         "@rpath/MDI.framework/MDI" \
         /tmp/mosaic_disk_images_compat.o Foundation \
-        "$VFS_ARCHIVE" -lc++ -lbz2 -framework CoreFoundation
+        "$VFS_ARCHIVE" "$CORE_ARCHIVE" -lc++ -lbz2 -framework CoreFoundation
 
     make_reexport_alias ColorSync MT dev.mosaic.Mobile.Alias.ColorSync \
         /System/Library/Frameworks/ColorSync.framework/ColorSync \
@@ -1008,7 +1076,8 @@ if [ "${MOSAIC_SKIP_RUNTIME_PROVIDER_STAGING:-0}" != "1" ]; then
     for provider_entry in \
         "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.curl/lib/CurlProvider.dylib" \
         "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.posix-tools/lib/GenericDarwinCLIProvider.dylib" \
-        "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.posix-shell/lib/PosixShellProvider.dylib"; do
+        "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.posix-shell/lib/PosixShellProvider.dylib" \
+        "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.archive-tools/lib/ArchiveToolsProvider.dylib"; do
         if [ ! -f "$provider_entry" ]; then
             echo "Provider runtime bootstrap non incorporato: $provider_entry" >&2
             exit 1

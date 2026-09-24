@@ -4,8 +4,10 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: Synthetic RELATIVE, platform-symbol and undefined-weak relocation tests.
+ * Module: Synthetic RELATIVE, platform-symbol, undefined-weak relocation and
+ *         whole-namespace symbol-audit tests.
  * Changelog:
+ * - 2026-09-18: cover the missing-platform-symbol audit.
  * - 2026-09-01: initial relocation application coverage.
  */
 #include <mosaic/android/AndroidNativeRelocator.h>
@@ -23,6 +25,7 @@ constexpr size_t kDynamicOffset = 0x200;
 constexpr size_t kSymbolOffset = 0x300;
 constexpr size_t kStringOffset = 0x400;
 constexpr size_t kHashOffset = 0x500;
+constexpr size_t kRelaOffset = 0x600;
 
 void write16(std::vector<uint8_t>& bytes, size_t offset, uint16_t value) {
     bytes[offset] = static_cast<uint8_t>(value);
@@ -139,6 +142,23 @@ int main() {
     elf.dynamic.stringTableVirtualAddress = kBase + kStringOffset;
     elf.dynamic.stringTableSize = 128;
 
+    // Two GLOB_DAT references for the symbol audit below: one to the undefined
+    // global that needs a provider, one to the undefined weak that must stay exempt.
+    // A TLS descriptor relocation follows so the relocation-type audit has an entry
+    // the direct application tier cannot apply.
+    write64(source, kRelaOffset, kBase + 0x30);
+    write64(source, kRelaOffset + 8, (1ull << 32u) | kAArch64RelocationGlobDat);
+    write64(source, kRelaOffset + 16, 0);
+    write64(source, kRelaOffset + 24, kBase + 0x38);
+    write64(source, kRelaOffset + 32, (2ull << 32u) | kAArch64RelocationGlobDat);
+    write64(source, kRelaOffset + 40, 0);
+    write64(source, kRelaOffset + 48, kBase + 0x40);
+    write64(source, kRelaOffset + 56, kAArch64RelocationTlsDesc);
+    write64(source, kRelaOffset + 64, 0);
+    elf.dynamic.relocationTables.push_back(AndroidElfRelocationTable{
+        AndroidElfRelocationFormat::Rela, kBase + kRelaOffset, 72, 24, false,
+    });
+
     AndroidNativeLinkPlan plan;
     plan.abi = ApkAbi::Arm64V8a;
     plan.libraries.resize(1);
@@ -189,5 +209,25 @@ int main() {
         plan, symbolImages, target, unsupported, &platform, report);
     assert(!unsupportedStatus);
     assert(unsupportedStatus.code == mosaic::core::StatusCode::Unsupported);
+
+    // The audit names every entry point no provider satisfies, so one load failure
+    // describes the whole platform surface an install needs. Undefined weak
+    // references stay exempt exactly as ELF requires.
+    std::vector<AndroidNativeUnresolvedSymbol> unresolved;
+    assert(auditAndroidNativeSymbolRequirements(plan, symbolImages, nullptr, unresolved));
+    assert(unresolved.size() == 1);
+    assert(unresolved[0].name == "external_fn");
+    assert(unresolved[0].consumers.size() == 1);
+    assert(unresolved[0].consumers[0] == "libconsumer.so");
+
+    assert(auditAndroidNativeSymbolRequirements(plan, symbolImages, &platform, unresolved));
+    assert(unresolved.empty());
+
+    // Relocation classes outside the direct tier are reported separately, because
+    // they gate execution even once every symbol has a provider.
+    std::vector<uint32_t> unsupportedTypes;
+    assert(auditAndroidNativeRelocationTypes(plan, symbolImages, unsupportedTypes));
+    assert(unsupportedTypes.size() == 1);
+    assert(unsupportedTypes[0] == kAArch64RelocationTlsDesc);
     return 0;
 }

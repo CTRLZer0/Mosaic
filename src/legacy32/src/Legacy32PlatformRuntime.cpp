@@ -330,7 +330,19 @@ void narrowLegacy32PointerSizedInteger(const ObjC32HostType& host, BridgeType& g
 
 core::Status synthesizeGuestSignature(const ObjC32HostMethod& host, ObjCMethodSignature& guest) {
     guest = {};
-    auto status = synthesizeGuestType(host.returnType, guest.returnType);
+    core::Status status;
+    if (host.selectorName == "operatingSystemVersion" &&
+        host.returnType.kind == BridgeValueKind::Aggregate &&
+        host.returnType.size == 3U * sizeof(int64_t) &&
+        host.returnType.encoding == "{?=qqq}") {
+        guest.returnType.kind = BridgeValueKind::Aggregate;
+        guest.returnType.guestSize = 3U * sizeof(int32_t);
+        guest.returnType.guestAlignment = alignof(int32_t);
+        guest.returnType.encoding = "{NSOperatingSystemVersion=iii}";
+        status = core::Status::ok();
+    } else {
+        status = synthesizeGuestType(host.returnType, guest.returnType);
+    }
     if (!status)
         return status;
     guest.arguments.reserve(host.arguments.size());
@@ -395,6 +407,16 @@ core::Status convertAggregateGuestToHost(const BridgeType& guest, const ObjC32Ho
         }
         return core::Status::ok();
     }
+    if (aggregateName(guest.encoding) == "NSOperatingSystemVersion" &&
+        source.size() == 3U * sizeof(int32_t) && host.size == 3U * sizeof(int64_t)) {
+        for (size_t index = 0; index < 3U; ++index) {
+            int32_t guestValue = 0;
+            std::memcpy(&guestValue, source.data() + index * sizeof(int32_t), sizeof(guestValue));
+            const int64_t hostValue = guestValue;
+            std::memcpy(destination.data() + index * sizeof(int64_t), &hostValue, sizeof(hostValue));
+        }
+        return core::Status::ok();
+    }
     if ((name == "_NSRange" || name == "NSRange") && source.size() == 8 && host.size == 16) {
         const uint32_t guestLocation = static_cast<uint32_t>(decodeUnsigned(source.subspan(0, 4)));
         const uint32_t guestLength = static_cast<uint32_t>(decodeUnsigned(source.subspan(4, 4)));
@@ -427,6 +449,20 @@ core::Status convertAggregateHostToGuest(const BridgeType& guest, const ObjC32Ho
             std::memcpy(&input, source.data() + index * sizeof(double), sizeof(input));
             const float output = static_cast<float>(input);
             std::memcpy(destination.data() + index * sizeof(float), &output, sizeof(output));
+        }
+        return core::Status::ok();
+    }
+    if (aggregateName(guest.encoding) == "NSOperatingSystemVersion" &&
+        source.size() == 3U * sizeof(int64_t) && guest.guestSize == 3U * sizeof(int32_t)) {
+        for (size_t index = 0; index < 3U; ++index) {
+            int64_t hostValue = 0;
+            std::memcpy(&hostValue, source.data() + index * sizeof(int64_t), sizeof(hostValue));
+            if (hostValue < std::numeric_limits<int32_t>::min() ||
+                hostValue > std::numeric_limits<int32_t>::max()) {
+                return invalid("Legacy32 NSOperatingSystemVersion component exceeds NSInteger range");
+            }
+            const int32_t guestValue = static_cast<int32_t>(hostValue);
+            std::memcpy(destination.data() + index * sizeof(int32_t), &guestValue, sizeof(guestValue));
         }
         return core::Status::ok();
     }
@@ -497,7 +533,7 @@ Legacy32PlatformRuntime::Legacy32PlatformRuntime(
     std::string mainStoryboardName)
     : imports_(imports), memory_(memory), objcRuntime_(std::move(objcRuntime)),
       objcCatalog_(std::move(objcCatalog)), cAbiCatalog_(std::move(cAbiCatalog)), heap_(memory),
-      audio_(memory, heap_), cxxAbi_(memory, imports), stdlib_(memory),
+      audio_(memory, heap_), locale_(memory, heap_), cxxAbi_(memory, imports), stdlib_(memory),
       cAbiRecipes_(memory, heap_, files), coreGraphics_(memory), files_(files),
       guestBundlePath_(std::move(guestBundlePath)),
       mainStoryboardName_(std::move(mainStoryboardName)) {
@@ -1032,6 +1068,19 @@ core::Status Legacy32PlatformRuntime::initializePlatformData() {
         }
         if (symbol == "UIBackgroundTaskInvalid") {
             status = writeGuestU32(memory_, entry.guestAddress, 0xffffffffU);
+            if (!status)
+                return status;
+            continue;
+        }
+        if (symbol == "stdinp" || symbol == "stdoutp" || symbol == "stderrp") {
+            if (stdio_ == nullptr)
+                return unsupported("Legacy32 standard FILE globals require the guest stdio runtime");
+            const int guestFd = symbol == "stdinp" ? 0 : (symbol == "stdoutp" ? 1 : 2);
+            uint32_t streamHandle = 0U;
+            status = stdio_->ensureStandardStream(guestFd, streamHandle);
+            if (!status)
+                return status;
+            status = writeGuestU32(memory_, entry.guestAddress, streamHandle);
             if (!status)
                 return status;
             continue;
@@ -2911,6 +2960,77 @@ core::Status Legacy32PlatformRuntime::invokeMessageSend(bool structureReturn, Ar
         return invokeNSStringAppendFormat(hostReceiver, state);
     }
 
+    // Foundation's nil-terminated collection initializers are true Objective-C
+    // varargs. A 32-bit guest cannot expose that va_list directly to the 64-bit
+    // host ABI, so collect the guest object words and invoke the equivalent
+    // non-variadic pointer+count initializer instead.
+    if (!structureReturn && !classMethod && selectorName == "initWithObjects:") {
+        constexpr size_t kMaximumVariadicObjects = 4096U;
+        std::vector<uintptr_t> hostObjects;
+        hostObjects.reserve(8U);
+        for (size_t index = 0; index < kMaximumVariadicObjects; ++index) {
+            uint32_t guestObject = 0U;
+            if (index == 0U) {
+                guestObject = state.r[2];
+            } else if (index == 1U) {
+                guestObject = state.r[3];
+            } else {
+                const uint64_t stackOffset =
+                    static_cast<uint64_t>(index - 2U) * sizeof(uint32_t);
+                if (stackOffset > std::numeric_limits<uint32_t>::max())
+                    return invalid("Legacy32 variadic collection stack offset overflows");
+                status = readGuestU32(memory_,
+                                      state.sp + static_cast<uint32_t>(stackOffset),
+                                      guestObject);
+                if (!status)
+                    return status;
+            }
+            if (guestObject == 0U)
+                break;
+
+            uintptr_t hostObject = 0U;
+            ObjC32ProxyKind kind = ObjC32ProxyKind::Object;
+            status = resolveReceiver(guestObject, hostObject, kind);
+            if (!status) {
+                return core::Status::error(
+                    status.code,
+                    status.message + " while bridging initWithObjects: argument " +
+                        std::to_string(index));
+            }
+            hostObjects.push_back(hostObject);
+            if (index + 1U == kMaximumVariadicObjects) {
+                return invalid("Legacy32 initWithObjects: is missing its nil terminator");
+            }
+        }
+
+        ObjC32HostMethod countedMethod;
+        status = objcRuntime_->describeMethod(
+            hostReceiver, "initWithObjects:count:", false, countedMethod);
+        if (!status)
+            return status;
+        if (countedMethod.arguments.size() != 4U) {
+            return core::Status::error(
+                core::StatusCode::IntegrityFailure,
+                "Legacy32 initWithObjects:count: host signature is unexpected");
+        }
+
+        std::array<ObjC32HostArgument, 2> args;
+        args[0].type = countedMethod.arguments[2];
+        args[0].bytes.assign(args[0].type.size, 0U);
+        args[1].type = countedMethod.arguments[3];
+        args[1].bytes.assign(args[1].type.size, 0U);
+        encodeUnsigned(reinterpret_cast<uintptr_t>(hostObjects.data()), args[0].bytes);
+        encodeUnsigned(hostObjects.size(), args[1].bytes);
+
+        ObjC32HostResult result;
+        status = objcRuntime_->invoke(hostReceiver, countedMethod, args, result);
+        if (!status)
+            return status;
+        const uintptr_t hostValue =
+            static_cast<uintptr_t>(decodeUnsigned(result.bytes));
+        return proxyForHost(hostValue, ObjC32ProxyKind::Object, state.r[0]);
+    }
+
     // Comparator blocks are guest ARM32 closures. Until the generic host->guest
     // block callback bridge can re-enter Dynarmic safely, preserve collection
     // contents in their existing deterministic order instead of exposing a
@@ -3689,6 +3809,47 @@ void Legacy32PlatformRuntime::wakeGuestThreadWaiters(uint32_t mutex) {
     }
 }
 
+core::Status Legacy32PlatformRuntime::wakeCxxGuardWaiters(uint32_t guardAddress,
+                                                          bool initialized) {
+    if (initialized) {
+        for (size_t index = 0; index < guestThreads_.size(); ++index) {
+            auto& thread = guestThreads_[index];
+            if (thread.runState != GuestThreadRunState::WaitingCxxGuard ||
+                thread.waitObject != guardAddress) {
+                continue;
+            }
+            thread.state.r[0] = 0U;
+            thread.waitObject = 0U;
+            thread.runState = GuestThreadRunState::Ready;
+            readyGuestThreads_.push_back(index);
+        }
+        return core::Status::ok();
+    }
+
+    for (size_t index = 0; index < guestThreads_.size(); ++index) {
+        auto& thread = guestThreads_[index];
+        if (thread.runState != GuestThreadRunState::WaitingCxxGuard ||
+            thread.waitObject != guardAddress) {
+            continue;
+        }
+        Legacy32CxxAbiRuntime::GuardAcquireResult acquireResult;
+        auto status = cxxAbi_.guardAcquire(guardAddress, thread.handle, acquireResult);
+        if (!status)
+            return status;
+        if (acquireResult != Legacy32CxxAbiRuntime::GuardAcquireResult::Acquired) {
+            return core::Status::error(
+                core::StatusCode::IntegrityFailure,
+                "Legacy32 aborted C++ guard could not transfer initialization ownership");
+        }
+        thread.state.r[0] = 1U;
+        thread.waitObject = 0U;
+        thread.runState = GuestThreadRunState::Ready;
+        readyGuestThreads_.push_back(index);
+        return core::Status::ok();
+    }
+    return core::Status::ok();
+}
+
 core::Status Legacy32PlatformRuntime::scheduleStdlibComparator(
     const Legacy32StdlibRuntime::CallbackRequest& request, Arm32State& state) {
     if (!request) return core::Status::ok();
@@ -3885,6 +4046,15 @@ core::Status Legacy32PlatformRuntime::invokeScheduledPthread(std::string_view sy
         return switchToNextGuestThread(state, switched);
     }
 
+    if (symbol == "pthread_cond_init" || symbol == "pthread_cond_destroy") {
+        int32_t result = 0;
+        auto status = symbol == "pthread_cond_init"
+            ? cAbiRecipes_.pthreadRuntime().initializeCondition(state.r[0], state.r[1], result)
+            : cAbiRecipes_.pthreadRuntime().destroyCondition(state.r[0], result);
+        state.r[0] = static_cast<uint32_t>(result);
+        return status;
+    }
+
     if (symbol == "pthread_cond_signal") {
         const uint32_t condition = state.r[0];
         int32_t result = 0;
@@ -3899,6 +4069,28 @@ core::Status Legacy32PlatformRuntime::invokeScheduledPthread(std::string_view sy
                 break;
             }
         }
+        return core::Status::ok();
+    }
+
+    if (symbol == "pthread_cond_broadcast") {
+        const uint32_t condition = state.r[0];
+        int32_t result = 0;
+        auto status = cAbiRecipes_.pthreadRuntime().broadcastCondition(condition, result);
+        state.r[0] = static_cast<uint32_t>(result);
+        if (!status) return status;
+
+        std::vector<uint32_t> mutexes;
+        for (auto& thread : guestThreads_) {
+            if (thread.runState != GuestThreadRunState::WaitingCondition ||
+                thread.waitObject != condition) {
+                continue;
+            }
+            thread.conditionSignaled = true;
+            if (std::find(mutexes.begin(), mutexes.end(), thread.waitMutex) == mutexes.end())
+                mutexes.push_back(thread.waitMutex);
+        }
+        for (const uint32_t mutex : mutexes)
+            wakeGuestThreadWaiters(mutex);
         return core::Status::ok();
     }
 
@@ -3961,6 +4153,51 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
     auto pthreadStatus = invokeScheduledPthread(symbol, state, pthreadHandled);
     if (pthreadHandled)
         return pthreadStatus;
+
+    if (symbol == "cxa_guard_acquire") {
+        const uint32_t guardAddress = state.r[0];
+        const uint32_t owner = currentGuestThread_.has_value()
+            ? guestThreads_[*currentGuestThread_].handle : 1U;
+        Legacy32CxxAbiRuntime::GuardAcquireResult acquireResult;
+        auto status = cxxAbi_.guardAcquire(guardAddress, owner, acquireResult);
+        if (!status)
+            return status;
+        if (acquireResult == Legacy32CxxAbiRuntime::GuardAcquireResult::Initialized) {
+            state.r[0] = 0U;
+            return core::Status::ok();
+        }
+        if (acquireResult == Legacy32CxxAbiRuntime::GuardAcquireResult::Acquired) {
+            state.r[0] = 1U;
+            return core::Status::ok();
+        }
+        if (!currentGuestThread_.has_value() || guestThreads_.size() <= 1U) {
+            return core::Status::error(
+                core::StatusCode::IntegrityFailure,
+                "Legacy32 C++ guard is pending without another runnable guest thread");
+        }
+
+        Arm32State saved = state;
+        const uint32_t rawReturn = state.lr;
+        saved.pc = rawReturn & ~uint32_t{1U};
+        saved.setThumb((rawReturn & 1U) != 0U);
+        auto& thread = guestThreads_[*currentGuestThread_];
+        thread.state = saved;
+        thread.runState = GuestThreadRunState::WaitingCxxGuard;
+        thread.waitObject = guardAddress;
+        thread.waitMutex = 0U;
+        bool switched = false;
+        return switchToNextGuestThread(state, switched);
+    }
+    if (symbol == "cxa_guard_release" || symbol == "cxa_guard_abort") {
+        const uint32_t guardAddress = state.r[0];
+        auto status = symbol == "cxa_guard_release"
+            ? cxxAbi_.guardRelease(guardAddress)
+            : cxxAbi_.guardAbort(guardAddress);
+        if (!status)
+            return status;
+        return wakeCxxGuardWaiters(guardAddress, symbol == "cxa_guard_release");
+    }
+
     if (const auto* contract = cAbiCatalog_.find(symbol);
         contract != nullptr && !contract->recipe.empty()) {
         if (audio_.handlesRecipe(contract->recipe))
@@ -4059,6 +4296,21 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
         if (recipeStatus || recipeStatus.code != core::StatusCode::Unsupported)
             return recipeStatus;
     }
+    if (symbol == "cxa_atexit" || symbol == "atexit") {
+        const uint32_t function = state.r[0];
+        if (function == 0U) {
+            state.r[0] = static_cast<uint32_t>(EINVAL);
+            return core::Status::ok();
+        }
+        const uint32_t pc = function & ~uint32_t{1U};
+        if (!memory_.validate(pc, 2U, MemoryAccess::Execute) &&
+            !imports_.ownsCallable(pc)) {
+            return invalid("Legacy32 atexit registered a non-executable guest callback");
+        }
+        exitCallbacks_.push_back({function, symbol == "cxa_atexit" ? state.r[1] : 0U});
+        state.r[0] = 0U;
+        return core::Status::ok();
+    }
     if (coreGraphics_.handles(symbol))
         return coreGraphics_.invoke(symbol, state);
     if (audio_.handlesSymbol(symbol))
@@ -4113,21 +4365,90 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
         // are accepted here until a raster backend consumes the command stream.
         return core::Status::ok();
     }
-    if (symbol == "cosf" || symbol == "sinf" || symbol == "floorf" || symbol == "ceilf") {
-        float input = 0.0f;
-        std::memcpy(&input, &state.ext[0], sizeof(input));
-        float output = input;
-        if (symbol == "cosf")
-            output = std::cos(input);
-        else if (symbol == "sinf")
-            output = std::sin(input);
-        else if (symbol == "floorf")
-            output = std::floor(input);
-        else
-            output = std::ceil(input);
-        std::memcpy(&state.ext[0], &output, sizeof(output));
-        std::memcpy(&state.r[0], &output, sizeof(output));
+    auto finishFloatMath = [&](float value) {
+        std::memcpy(&state.ext[0], &value, sizeof(value));
+        std::memcpy(&state.r[0], &value, sizeof(value));
         return core::Status::ok();
+    };
+    auto finishDoubleMath = [&](double value) {
+        std::memcpy(state.ext.data(), &value, sizeof(value));
+        uint64_t bits = 0U;
+        std::memcpy(&bits, &value, sizeof(bits));
+        state.r[0] = static_cast<uint32_t>(bits);
+        state.r[1] = static_cast<uint32_t>(bits >> 32U);
+        return core::Status::ok();
+    };
+    auto readFloatArg = [&](size_t index) {
+        float value = 0.0f;
+        std::memcpy(&value, &state.ext[index], sizeof(value));
+        return value;
+    };
+    auto readDoubleArg = [&](size_t index) {
+        double value = 0.0;
+        std::memcpy(&value, state.ext.data() + index * 2U, sizeof(value));
+        return value;
+    };
+
+    if (symbol == "acosf" || symbol == "asinf" || symbol == "atanf" ||
+        symbol == "ceilf" || symbol == "cosf" || symbol == "expf" ||
+        symbol == "floorf" || symbol == "logf" || symbol == "roundf" ||
+        symbol == "sinf" || symbol == "sqrtf" || symbol == "tanf" ||
+        symbol == "truncf") {
+        const float input = readFloatArg(0U);
+        float output = input;
+        if (symbol == "acosf") output = std::acos(input);
+        else if (symbol == "asinf") output = std::asin(input);
+        else if (symbol == "atanf") output = std::atan(input);
+        else if (symbol == "ceilf") output = std::ceil(input);
+        else if (symbol == "cosf") output = std::cos(input);
+        else if (symbol == "expf") output = std::exp(input);
+        else if (symbol == "floorf") output = std::floor(input);
+        else if (symbol == "logf") output = std::log(input);
+        else if (symbol == "roundf") output = std::round(input);
+        else if (symbol == "sinf") output = std::sin(input);
+        else if (symbol == "sqrtf") output = std::sqrt(input);
+        else if (symbol == "tanf") output = std::tan(input);
+        else output = std::trunc(input);
+        return finishFloatMath(output);
+    }
+    if (symbol == "atan2f" || symbol == "fmodf" || symbol == "powf") {
+        const float lhs = readFloatArg(0U);
+        const float rhs = readFloatArg(1U);
+        const float output = symbol == "atan2f" ? std::atan2(lhs, rhs)
+                           : symbol == "fmodf" ? std::fmod(lhs, rhs)
+                                              : std::pow(lhs, rhs);
+        return finishFloatMath(output);
+    }
+    if (symbol == "acos" || symbol == "asin" || symbol == "atan" ||
+        symbol == "ceil" || symbol == "cos" || symbol == "exp" ||
+        symbol == "fabs" || symbol == "floor" || symbol == "log" ||
+        symbol == "round" || symbol == "sin" || symbol == "sqrt" ||
+        symbol == "tan" || symbol == "trunc") {
+        const double input = readDoubleArg(0U);
+        double output = input;
+        if (symbol == "acos") output = std::acos(input);
+        else if (symbol == "asin") output = std::asin(input);
+        else if (symbol == "atan") output = std::atan(input);
+        else if (symbol == "ceil") output = std::ceil(input);
+        else if (symbol == "cos") output = std::cos(input);
+        else if (symbol == "exp") output = std::exp(input);
+        else if (symbol == "fabs") output = std::fabs(input);
+        else if (symbol == "floor") output = std::floor(input);
+        else if (symbol == "log") output = std::log(input);
+        else if (symbol == "round") output = std::round(input);
+        else if (symbol == "sin") output = std::sin(input);
+        else if (symbol == "sqrt") output = std::sqrt(input);
+        else if (symbol == "tan") output = std::tan(input);
+        else output = std::trunc(input);
+        return finishDoubleMath(output);
+    }
+    if (symbol == "atan2" || symbol == "fmod" || symbol == "pow") {
+        const double lhs = readDoubleArg(0U);
+        const double rhs = readDoubleArg(1U);
+        const double output = symbol == "atan2" ? std::atan2(lhs, rhs)
+                            : symbol == "fmod" ? std::fmod(lhs, rhs)
+                                               : std::pow(lhs, rhs);
+        return finishDoubleMath(output);
     }
     auto beginDispatchBlock = [&](uint32_t block, uint32_t continuation) -> core::Status {
         if (block == 0)
@@ -4320,6 +4641,8 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
     }
     if (stdio_ != nullptr && stdio_->handles(symbol))
         return stdio_->invoke(symbol, state);
+    if (locale_.handles(symbol))
+        return locale_.invoke(symbol, state);
     if (symbol == "syslog") {
         std::string format;
         auto status = memory_.readCString(state.r[1], kMaximumCString, format);
@@ -4356,6 +4679,51 @@ core::Status Legacy32PlatformRuntime::invokeLibSystem(std::string_view symbol, A
     if (symbol == "Unwind_SjLj_Resume") {
         return unsupported(
             "Legacy32 SjLj exception resume is not required by the normal execution path yet");
+    }
+    if (symbol == "isalnum" || symbol == "isalpha" || symbol == "isblank" ||
+        symbol == "iscntrl" || symbol == "isdigit" || symbol == "isgraph" ||
+        symbol == "islower" || symbol == "isprint" || symbol == "ispunct" ||
+        symbol == "isspace" || symbol == "isupper" || symbol == "isxdigit" ||
+        symbol == "tolower" || symbol == "toupper") {
+        const int raw = static_cast<int32_t>(state.r[0]);
+        if (raw == EOF) {
+            state.r[0] = static_cast<uint32_t>(raw);
+            return core::Status::ok();
+        }
+        if (raw < 0 || raw > 255) {
+            state.r[0] = 0U;
+            return core::Status::ok();
+        }
+        const unsigned char ch = static_cast<unsigned char>(raw);
+        int result = 0;
+        if (symbol == "isalnum") result = std::isalnum(ch);
+        else if (symbol == "isalpha") result = std::isalpha(ch);
+        else if (symbol == "isblank") result = std::isblank(ch);
+        else if (symbol == "iscntrl") result = std::iscntrl(ch);
+        else if (symbol == "isdigit") result = std::isdigit(ch);
+        else if (symbol == "isgraph") result = std::isgraph(ch);
+        else if (symbol == "islower") result = std::islower(ch);
+        else if (symbol == "isprint") result = std::isprint(ch);
+        else if (symbol == "ispunct") result = std::ispunct(ch);
+        else if (symbol == "isspace") result = std::isspace(ch);
+        else if (symbol == "isupper") result = std::isupper(ch);
+        else if (symbol == "isxdigit") result = std::isxdigit(ch);
+        else if (symbol == "tolower") result = std::tolower(ch);
+        else result = std::toupper(ch);
+        state.r[0] = static_cast<uint32_t>(result);
+        return core::Status::ok();
+    }
+    if (symbol == "Znwm" || symbol == "Znam" ||
+        symbol == "ZnwmRKSt9nothrow_t" || symbol == "ZnamRKSt9nothrow_t") {
+        uint32_t address = 0U;
+        auto status = heap_.allocate(std::max<uint32_t>(state.r[0], 1U), address);
+        state.r[0] = status ? address : 0U;
+        return status;
+    }
+    if (symbol == "ZdlPv" || symbol == "ZdaPv" ||
+        symbol == "ZdlPvRKSt9nothrow_t" || symbol == "ZdaPvRKSt9nothrow_t" ||
+        symbol == "ZdlPvm" || symbol == "ZdaPvm") {
+        return heap_.deallocate(state.r[0]);
     }
     if (symbol == "malloc") {
         uint32_t address = 0;

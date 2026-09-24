@@ -21,6 +21,7 @@
 #include <Legacy32CxxAbiRuntime.h>
 #include <Legacy32CoreGraphicsRuntime.h>
 #include <Legacy32GuestStdio.h>
+#include <Legacy32LocaleRuntime.h>
 #include <Legacy32StdlibRuntime.h>
 #include <ObjC32ABICatalog.h>
 #include <ObjC32HostRuntime.h>
@@ -83,6 +84,7 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     core::Status switchToNextGuestThread(Arm32State& state, bool& switched);
     core::Status finishCurrentGuestThread(Arm32State& state);
     void wakeGuestThreadWaiters(uint32_t mutex);
+    core::Status wakeCxxGuardWaiters(uint32_t guardAddress, bool initialized);
 
     core::Status resolveReceiver(uint32_t guestValue, uintptr_t& hostValue, ObjC32ProxyKind& kind);
     core::Status resolveSelectorName(uint32_t guestValue, std::string& name);
@@ -126,6 +128,7 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
     ObjC32ProxyRegistry proxies_;
     Legacy32GuestHeap heap_;
     Legacy32AudioRuntime audio_;
+    Legacy32LocaleRuntime locale_;
     Legacy32CxxAbiRuntime cxxAbi_;
     Legacy32StdlibRuntime stdlib_;
     CAbi32RecipeRuntime cAbiRecipes_;
@@ -196,6 +199,7 @@ class Legacy32PlatformRuntime final : public AOT32ExternalRuntime {
         Sleeping,
         WaitingCondition,
         WaitingMutex,
+        WaitingCxxGuard,
         WaitingUIKitMain,
         Exited
     };

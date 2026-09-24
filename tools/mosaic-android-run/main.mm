@@ -11,6 +11,12 @@
 #include <memory>
 #include <string>
 
+#include <mosaic/android/AndroidBionicABI.h>
+#include <mosaic/android/AndroidNativeSyscallTrap.h>
+#include <csignal>
+#include <mach/mach.h>
+#include <mach/vm_region.h>
+#include <mosaic/android/AndroidDeferredGraphicsABI.h>
 #include <mosaic/android/AndroidRuntimeSession.h>
 #include <mosaic/android/ApkPackage.h>
 #include <mosaic/process/ProcessTransport.h>
@@ -1074,6 +1080,65 @@ static bool extractBundle(const fs::path& bundlePath, const fs::path& packageRoo
     return baseExtracted;
 }
 
+/// Reports where a guest fault landed, using the mapping the session built, then
+/// lets the default handler run so the crash stays visible to the debugger.
+static void installGuestFaultReporter(mosaic::android::AndroidRuntimeSession* session) {
+    static mosaic::android::AndroidRuntimeSession* active = session;
+    static struct sigaction action {};
+    action.sa_sigaction = [](int signal, siginfo_t* info, void* context) {
+        const uintptr_t address = info != nullptr
+                                      ? reinterpret_cast<uintptr_t>(info->si_addr)
+                                      : 0;
+        const std::string described =
+            active != nullptr ? active->describeGuestAddress(address) : std::string{};
+        // The instruction at the program counter tells a trapped guest syscall from a
+        // genuine illegal instruction, so both are reported.
+        uint32_t instruction = 0;
+        if (context != nullptr) {
+            const auto* machine = static_cast<ucontext_t*>(context);
+            const uint64_t programCounter = machine->uc_mcontext->__ss.__pc;
+            if (programCounter != 0) {
+                std::memcpy(&instruction,
+                            reinterpret_cast<const void*>(static_cast<uintptr_t>(programCounter)),
+                            sizeof(instruction));
+            }
+            std::cerr << "mosaic-android-run: trapped syscalls so far: "
+                      << mosaic::android::androidNativeTrappedSyscallCount() << '\n';
+        }
+        // The kernel's own view settles whether the page really carries the
+        // protection the runtime published for it.
+        vm_address_t regionAddress = static_cast<vm_address_t>(address);
+        vm_size_t regionSize = 0;
+        vm_region_basic_info_data_64_t regionInfo{};
+        mach_msg_type_number_t regionInfoCount = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t objectName = MACH_PORT_NULL;
+        std::string kernelProtection = "unknown";
+        if (vm_region_64(mach_task_self(), &regionAddress, &regionSize,
+                         VM_REGION_BASIC_INFO_64,
+                         reinterpret_cast<vm_region_info_t>(&regionInfo),
+                         &regionInfoCount, &objectName) == KERN_SUCCESS) {
+            const bool readable = (regionInfo.protection & VM_PROT_READ) != 0;
+            const bool writable = (regionInfo.protection & VM_PROT_WRITE) != 0;
+            const bool executable = (regionInfo.protection & VM_PROT_EXECUTE) != 0;
+            kernelProtection = executable ? (writable ? "rwx" : "rx")
+                                          : (writable ? "rw" : (readable ? "r" : "none"));
+        }
+        std::cerr << "mosaic-android-run: guest fault signal " << signal << " at "
+                  << static_cast<void*>(reinterpret_cast<void*>(address)) << ": " << described
+                  << " kernel=" << kernelProtection << '\n';
+        ::signal(signal, SIG_DFL);
+        ::raise(signal);
+    };
+    action.sa_flags = SA_SIGINFO;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGSEGV, &action, nullptr);
+    sigaction(SIGBUS, &action, nullptr);
+    sigaction(SIGILL, &action, nullptr);
+    sigaction(SIGABRT, &action, nullptr);
+    sigaction(SIGTRAP, &action, nullptr);
+    sigaction(SIGFPE, &action, nullptr);
+}
+
 static int runAndroidPackage(const fs::path& sourceApk, const fs::path& vfsRoot) {
     std::string layoutError;
     if (!ensureVFSLayout(vfsRoot, layoutError)) {
@@ -1173,6 +1238,7 @@ static int runAndroidPackage(const fs::path& sourceApk, const fs::path& vfsRoot)
         std::cerr << "mosaic-android-run: session creation failed: " << status.message << '\n';
         return 1;
     }
+    installGuestFaultReporter(&session);
     status = session.launch();
     drainTransport(transport);
     if (!status) {
@@ -1208,7 +1274,28 @@ static int runAndroidPackage(const fs::path& sourceApk, const fs::path& vfsRoot)
 }
 
 static void printUsage() {
-    std::cerr << "Usage: mosaic-android-run [--vfs-root DIR] <application.apk>\n";
+    std::cerr << "Usage: mosaic-android-run [--vfs-root DIR] [--dump-native-support FILE] <application.apk>\n";
+}
+
+/// Publishes the platform symbols the runtime can satisfy, one per line, in the
+/// format the Dependency Engine consumes as a support catalog. Planning then
+/// reports every other demanded symbol as actionable instead of reachable.
+static int dumpNativeSupport(const fs::path& destination) {
+    std::vector<std::string> names;
+    mosaic::android::appendAndroidBionicSymbolNames(names);
+    mosaic::android::appendAndroidDeferredGraphicsSymbolNames(names);
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    std::ofstream out(destination, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        std::cerr << "mosaic-android-run: cannot write native support catalog: "
+                  << destination << '\n';
+        return 73;
+    }
+    for (const auto& name : names) out << name << '\n';
+    std::cout << "Android native support symbols: " << names.size() << '\n'
+              << "Support catalog: " << destination << '\n';
+    return 0;
 }
 
 int main(int argc, char** argv) {
@@ -1221,6 +1308,13 @@ int main(int argc, char** argv) {
                 return 64;
             }
             vfsRoot = fs::absolute(argv[index++]);
+        }
+        if (index < argc && std::string_view(argv[index]) == "--dump-native-support") {
+            if (++index >= argc) {
+                printUsage();
+                return 64;
+            }
+            return dumpNativeSupport(fs::absolute(argv[index++]));
         }
         if (index + 1 != argc) {
             printUsage();

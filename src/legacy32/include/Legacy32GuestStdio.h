@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 #include <unordered_map>
@@ -26,6 +27,9 @@ public:
 
     bool handles(std::string_view symbol) const;
     core::Status invoke(std::string_view symbol, Arm32State& state);
+    core::Status writeText(uint32_t handle, std::string_view text,
+                           size_t& transferred, int& errorNumber);
+    core::Status ensureStandardStream(int guestFd, uint32_t& handle);
 
 private:
     struct Stream { int guestFd = -1; bool eof = false; bool error = false; };

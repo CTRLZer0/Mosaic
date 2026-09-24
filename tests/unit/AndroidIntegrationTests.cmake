@@ -32,6 +32,11 @@ foreach(contract IN ITEMS
     asset_manager
     resource_table
     libandroid_abi
+    bionic_abi
+    bionic_network
+    bionic_system
+    bionic_final
+    deferred_graphics
     surfaceview_session
     elf
     elf_dynamic
@@ -40,6 +45,7 @@ foreach(contract IN ITEMS
     native_image
     native_symbols
     native_relocator
+    native_call_gate
     jni_bootstrap
     native_loader
     native_initializers

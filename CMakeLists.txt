@@ -64,6 +64,11 @@ set(MOSAIC_LIBOBJC2_SOURCE_DIR
 set(MOSAIC_TOOLCHAIN_SOURCE_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/MosaicToolchain" CACHE PATH
     "Pinned MosaicToolchain checkout providing the Dependency/Compatibility Engine")
+
+# The vendored ANGLE headers are the source of truth for the guest graphics entry
+# point signatures the Android runtime defers.
+set(MOSAIC_ANGLE_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ANGLE/include"
+    CACHE PATH "ANGLE public headers used to derive Android graphics entry points")
 option(MOSAIC_BUILD_TESTS "Build test targets" ON)
 option(MOSAIC_BUILD_HOST_TOOLS "Build host-side Mosaic command-line tools" ON)
 option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)

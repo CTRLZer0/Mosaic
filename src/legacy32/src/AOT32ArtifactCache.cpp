@@ -7,6 +7,8 @@
 
 #include "host/Legacy32HostServices.h"
 
+#include <mosaic/core/AtomicFile.h>
+
 #include <cerrno>
 #include <cctype>
 #include <cstdint>
@@ -267,40 +269,27 @@ core::Status AOT32ArtifactCache::storeAtomic(
     const std::filesystem::path finalArtifact(artifactPath);
     const std::filesystem::path directory = finalArtifact.parent_path().empty()
         ? std::filesystem::path(".") : finalArtifact.parent_path();
-    std::error_code error;
-    std::filesystem::create_directories(directory, error);
-    if (error) return ioError("unable to create AOT32 cache directory");
-
-    const std::string suffix = ".tmp." + std::to_string(host::processId());
-    const std::string artifactTemp = artifactPath + suffix;
     const std::string finalManifest = manifestPath(artifactPath);
-    const std::string manifestTemp = finalManifest + suffix;
-    std::filesystem::remove(artifactTemp, error);
-    error.clear();
-    std::filesystem::remove(manifestTemp, error);
 
-    status = AOT32Image::write(artifactTemp, artifact);
+    core::AtomicFilePublisher artifactPublisher;
+    status = core::AtomicFilePublisher::prepare(finalArtifact, artifactPublisher);
     if (!status) return status;
-    if (!(status = syncFile(artifactTemp))) {
-        std::filesystem::remove(artifactTemp, error);
-        return status;
-    }
-    if (!(status = writeManifest(manifestTemp, manifest))) {
-        std::filesystem::remove(artifactTemp, error);
-        std::filesystem::remove(manifestTemp, error);
-        return status;
-    }
+    core::AtomicFilePublisher manifestPublisher;
+    status = core::AtomicFilePublisher::prepare(finalManifest, manifestPublisher);
+    if (!status) return status;
 
-    status = host::atomicReplace(artifactTemp, artifactPath);
+    status = AOT32Image::write(artifactPublisher.temporaryPath().string(), artifact);
+    if (!status) return status;
+    if (!(status = syncFile(artifactPublisher.temporaryPath().string()))) return status;
+    status = writeManifest(manifestPublisher.temporaryPath().string(), manifest);
+    if (!status) return status;
+
+    status = artifactPublisher.commit();
+    if (!status) return status;
+    status = manifestPublisher.commit();
     if (!status) {
-        std::filesystem::remove(artifactTemp, error);
-        std::filesystem::remove(manifestTemp, error);
-        return status;
-    }
-    status = host::atomicReplace(manifestTemp, finalManifest);
-    if (!status) {
-        std::filesystem::remove(artifactPath, error);
-        std::filesystem::remove(manifestTemp, error);
+        std::error_code error;
+        std::filesystem::remove(finalArtifact, error);
         return status;
     }
     return syncDirectory(directory);

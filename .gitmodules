@@ -32,3 +32,4 @@
 [submodule "third_party/MosaicToolchain"]
 	path = third_party/MosaicToolchain
 	url = https://github.com/CTRLZer0/MosaicToolchain.git
+	branch = main

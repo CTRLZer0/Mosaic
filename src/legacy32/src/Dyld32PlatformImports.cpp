@@ -30,7 +30,8 @@ bool isPlatformDataSymbol(std::string_view symbol) {
     // Data imports need real guest backing. Public Cocoa constants are addresses
     // of variables, not callable symbols, so code commonly dereferences the
     // bound address once before using the value.
-    if (symbol == "stack_chk_guard" || symbol == "CGRectZero" ||
+    if (symbol == "stack_chk_guard" || symbol == "stdinp" ||
+        symbol == "stdoutp" || symbol == "stderrp" || symbol == "CGRectZero" ||
         symbol == "CGSizeZero" || symbol == "UIEdgeInsetsZero" ||
         symbol == "UIBackgroundTaskInvalid" || symbol == "UITableViewAutomaticDimension" ||
         symbol == "UIImagePickerControllerOriginalImage" ||
@@ -38,7 +39,8 @@ bool isPlatformDataSymbol(std::string_view symbol) {
         symbol == "UITextAttributeTextShadowColor" || symbol == "UITextAttributeTextShadowOffset") {
         return true;
     }
-    return symbol.ends_with("Notification") || symbol.ends_with("Key") ||
+    return symbol.starts_with("kSec") || symbol.starts_with("kCF") ||
+           symbol.ends_with("Notification") || symbol.ends_with("Key") ||
            symbol.starts_with("ZTV") || symbol.starts_with("ZTI") ||
            symbol.starts_with("ZTS");
 }

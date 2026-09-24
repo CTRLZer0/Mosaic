@@ -11,6 +11,13 @@ enum class MemoryProtect {
     Read,
     ReadWrite,
     ReadExecute,
+
+    /// Writable and executable host pages. Guest images built for 4 KiB pages can
+    /// place a writable and an executable segment inside one larger host page, so
+    /// a direct mapping cannot represent them with host-granular protection.
+    /// Hosts may refuse it: callers treat a null allocation or a failed protect as
+    /// "this image needs a translation/emulated-page backend".
+    ReadWriteExecute,
 };
 
 size_t pageSize();

@@ -20,7 +20,11 @@ class Legacy32PthreadRuntime final {
     core::Status unlockMutex(uint32_t guestMutex, int32_t& result, uint32_t owner = 1U);
     core::Status initializeMutexAttributes(uint32_t guestAttributes, int32_t& result);
     core::Status setMutexAttributeType(uint32_t guestAttributes, int32_t type, int32_t& result);
+    core::Status initializeCondition(uint32_t guestCondition, uint32_t guestAttributes,
+                                     int32_t& result);
+    core::Status destroyCondition(uint32_t guestCondition, int32_t& result);
     core::Status signalCondition(uint32_t guestCondition, int32_t& result);
+    core::Status broadcastCondition(uint32_t guestCondition, int32_t& result);
     core::Status beginConditionWait(uint32_t guestCondition, uint32_t guestMutex, int32_t& result,
                                     uint32_t owner = 1U);
     core::Status waitCondition(uint32_t guestCondition, uint32_t guestMutex, int32_t& result,

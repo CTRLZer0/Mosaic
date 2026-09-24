@@ -157,6 +157,59 @@ bool runTLSBoundaryRestore() {
            require(state.tpidrurw == 0x22U, "saved ARM32 state must preserve TPIDRURW");
 }
 
+bool runExclusiveAccess() {
+    GuestAddressSpace sparse;
+    const auto rwx = MemoryAccess::Read | MemoryAccess::Write | MemoryAccess::Execute;
+    if (!requireStatus(sparse.map(0x6000U, GuestAddressSpace::kPageSize, rwx),
+                       "map exclusive code")) return false;
+    if (!requireStatus(sparse.map(0x7000U, GuestAddressSpace::kPageSize,
+                                  MemoryAccess::Read | MemoryAccess::Write),
+                       "map exclusive data")) return false;
+
+    // ldrex r2,[r0] ; add r2,#1 ; strex r3,r2,[r0] ; cmp r3,#0 ;
+    // bne retry ; ldr r0,[r0] ; mov r12,#1 ; svc #0x80
+    constexpr std::array<uint32_t, 8> words = {
+        0xE1902F9FU, 0xE2822001U, 0xE1803F92U, 0xE3530000U,
+        0x1AFFFFFAU, 0xE5900000U, 0xE3A0C001U, 0xEF000080U,
+    };
+    const auto bytes = std::as_bytes(std::span(words));
+    if (!requireStatus(
+            sparse.write(0x6000U, std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())),
+            "write exclusive code")) return false;
+    constexpr uint32_t initial = 41U;
+    if (!requireStatus(
+            sparse.write(0x7000U, std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(&initial), sizeof(initial))),
+            "write exclusive data")) return false;
+    if (!requireStatus(sparse.protect(0x6000U, GuestAddressSpace::kPageSize,
+                                      MemoryAccess::Read | MemoryAccess::Execute),
+                       "protect exclusive code")) return false;
+
+    AOT32MemoryArena arena;
+    if (!requireStatus(arena.populate(sparse), "populate exclusive arena")) return false;
+    mosaic::vfs::VirtualFileSystem vfs;
+    Darwin32SyscallDispatcher syscalls(arena, vfs);
+    Arm32State state;
+    state.pc = 0x6000U;
+    state.r[0] = 0x7000U;
+    DynarmicA32RunConfig config;
+    config.tickBudget = 1000U;
+    DynarmicA32RunResult result;
+    if (!requireStatus(DynarmicA32Backend::run(state, arena, syscalls, config, result),
+                       "run exclusive guest")) return false;
+
+    uint32_t stored = 0U;
+    if (!requireStatus(
+            arena.read(0x7000U, std::span<uint8_t>(
+                reinterpret_cast<uint8_t*>(&stored), sizeof(stored))),
+            "read exclusive result")) return false;
+    return require(result.exited && result.exitCode == 42,
+                   "exclusive guest must exit with incremented value") &&
+           require(stored == 42U,
+                   "LDREX/STREX must update guest memory through the exclusive monitor");
+}
+
 bool runNoBoundaryWatchdog() {
     GuestAddressSpace sparse;
     const auto rwx = MemoryAccess::Read | MemoryAccess::Write | MemoryAccess::Execute;
@@ -185,6 +238,7 @@ int main() {
     if (!runConsecutiveTokenBoundary()) return 1;
     if (!runBoundaryWatchdogRefresh()) return 1;
     if (!runTLSBoundaryRestore()) return 1;
+    if (!runExclusiveAccess()) return 1;
     if (!runNoBoundaryWatchdog()) return 1;
     return 0;
 }

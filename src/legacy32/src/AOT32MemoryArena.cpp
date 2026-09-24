@@ -104,6 +104,10 @@ core::Status AOT32MemoryArena::populate(const GuestAddressSpace& source) {
     if (base_ != nullptr) release();
     auto status = reserve();
     if (!status) return status;
+    if (base_ == nullptr || hostPageSize_ == 0) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "AOT32 arena reservation succeeded without a usable mapping");
+    }
 
     const auto regions = source.regions();
     const uint64_t hostPage = hostPageSize_;

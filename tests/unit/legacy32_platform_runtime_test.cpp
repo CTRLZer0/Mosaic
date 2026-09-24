@@ -156,6 +156,10 @@ class FakeHostRuntime final : public ObjC32HostRuntime {
                 hostType(BridgeValueKind::Aggregate, 32, "{CGRect={CGPoint=dd}{CGSize=dd}}");
             return mosaic::core::Status::ok();
         }
+        if (selector == "operatingSystemVersion" && !classMethod) {
+            out.returnType = hostType(BridgeValueKind::Aggregate, 24, "{?=qqq}");
+            return mosaic::core::Status::ok();
+        }
         if (selector == "appendString:" && !classMethod) {
             out.returnType = hostType(BridgeValueKind::Void, 0, "v");
             out.arguments.push_back(hostType(BridgeValueKind::Object, sizeof(uintptr_t), "@"));
@@ -264,6 +268,12 @@ class FakeHostRuntime final : public ObjC32HostRuntime {
             const double frame[4] = {1.0, 2.0, 3.0, 4.0};
             result.bytes.resize(sizeof(frame));
             std::memcpy(result.bytes.data(), frame, sizeof(frame));
+            return mosaic::core::Status::ok();
+        }
+        if (method.selectorName == "operatingSystemVersion") {
+            const int64_t version[3] = {14, 7, 2};
+            result.bytes.resize(sizeof(version));
+            std::memcpy(result.bytes.data(), version, sizeof(version));
             return mosaic::core::Status::ok();
         }
         if (method.selectorName == "appendString:") {
@@ -388,6 +398,7 @@ int main() {
     writeCString(sparse, 0x1730U, "bytes");
     writeCString(sparse, 0x1740U, "appendFormat:");
     writeCString(sparse, 0x1750U, "countByEnumeratingWithState:objects:count:");
+    writeCString(sparse, 0x2300U, "operatingSystemVersion");
     writeCString(sparse, 0x1d00U, "removeItemAtPath:error:");
     writeCString(sparse, 0x1c40U, "opaqueColor");
     writeCString(sparse, 0x1c60U, "acceptOpaque:");
@@ -683,6 +694,21 @@ int main() {
     float frame[4]{};
     std::memcpy(frame, frameBytes.data(), sizeof(frame));
     assert(std::fabs(frame[0] - 1.0f) < 0.001f && std::fabs(frame[3] - 4.0f) < 0.001f);
+
+    // NSOperatingSystemVersion is three NSInteger fields: 24 bytes on the
+    // arm64 host and 12 bytes on an ARMv7 guest. The selector-aware bridge must
+    // narrow each field rather than copying the anonymous host { ?=qqq } layout.
+    state = {};
+    state.r[0] = 0x2020U;
+    state.r[1] = objectProxy;
+    state.r[2] = 0x2300U;
+    assert(runtime.invoke(msgSendStret, state));
+    std::array<int32_t, 3> operatingSystemVersion{};
+    assert(arena.read(
+        0x2020U,
+        std::span<uint8_t>(reinterpret_cast<uint8_t*>(operatingSystemVersion.data()),
+                           sizeof(operatingSystemVersion))));
+    assert((operatingSystemVersion == std::array<int32_t, 3>{14, 7, 2}));
 
     // ARM32 objc_msgSendSuper2_stret carries the hidden result pointer in r0,
     // objc_super* in r1 and _cmd in r2. Once lookup reaches a platform class,

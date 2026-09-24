@@ -268,6 +268,16 @@ public:
         }
     }
 
+    void setLabelTextRGBA(void* label, double red, double green, double blue,
+                          double alpha) override {
+        if (label == nullptr || ![(__bridge id)label isKindOfClass:UILabel.class]) return;
+        ((__bridge UILabel*)label).textColor =
+            [UIColor colorWithRed:std::clamp(red, 0.0, 1.0)
+                            green:std::clamp(green, 0.0, 1.0)
+                             blue:std::clamp(blue, 0.0, 1.0)
+                            alpha:std::clamp(alpha, 0.0, 1.0)];
+    }
+
     void setTitle(void* window, void* title) override {
         if (window == nullptr || title == nullptr) {
             return;

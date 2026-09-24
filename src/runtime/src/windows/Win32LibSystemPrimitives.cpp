@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -23,6 +22,7 @@
 
 #include "Win32DarwinMath.h"
 #include "Win32GuestHeap.h"
+#include "Win32GuestSynchronization.h"
 #include "Win32LibSystemLocale.h"
 #include "Win32LibSystemStrings.h"
 #include "Win32ProviderBridge.h"
@@ -77,27 +77,9 @@ struct Win32LibSystemPrimitives::Impl {
     Win32GuestHeap heap;
     Win32LibSystemLocale locale;
     std::mutex mutex;
-    std::unordered_map<uint64_t, std::shared_ptr<std::recursive_mutex>> locks;
-    std::unordered_map<uint64_t, std::shared_ptr<std::condition_variable_any>> conditions;
+    Win32GuestSynchronization synchronization;
     std::unordered_map<std::thread::id, std::unordered_map<uint32_t, uint64_t>> threadLocals;
 
-    std::shared_ptr<std::recursive_mutex> lockFor(uint64_t address) {
-        std::lock_guard guard(mutex);
-        auto& entry = locks[address];
-        if (!entry) entry = std::make_shared<std::recursive_mutex>();
-        return entry;
-    }
-
-    void forgetLock(uint64_t address) {
-        std::lock_guard guard(mutex);
-        locks.erase(address);
-    }
-    std::shared_ptr<std::condition_variable_any> conditionFor(uint64_t address) {
-        std::lock_guard guard(mutex);
-        auto& entry = conditions[address];
-        if (!entry) entry = std::make_shared<std::condition_variable_any>();
-        return entry;
-    }
     uint64_t threadToken() {
         if (gCurrentPThreadToken == 0) {
             gCurrentPThreadToken = gNextPThreadToken.fetch_add(1, std::memory_order_relaxed);
@@ -294,39 +276,32 @@ core::Status bindLock(std::string_view identity,
     const std::string symbol(bareSymbol(identity));
     return bindWin32ProviderCall("libSystem", identity, bridge,
         [&state, symbol](auto& frame) {
+            constexpr int kEINVAL = 22;
             const uint64_t address = frame.generalPurpose[0];
-            if (address == 0) {
-                frame.generalPurpose[0] = 22;  // EINVAL
+            if (address == 0 || writableGuestBytes(frame, address, 1) == nullptr) {
+                frame.generalPurpose[0] = kEINVAL;
                 return core::Status::ok();
             }
+            int result = 0;
+            core::Status status = core::Status::ok();
             if (symbol == "pthread_mutex_init" || symbol == "pthread_rwlock_init") {
-                (void)state.lockFor(address);
-                frame.generalPurpose[0] = 0;
-                return core::Status::ok();
+                status = state.synchronization.mutexInit(address, result);
+            } else if (symbol == "pthread_mutex_destroy" || symbol == "pthread_rwlock_destroy") {
+                status = state.synchronization.mutexDestroy(address, result);
+            } else if (symbol == "pthread_mutex_lock" || symbol == "pthread_rwlock_rdlock" ||
+                       symbol == "pthread_rwlock_wrlock") {
+                status = state.synchronization.mutexLock(address, false, result);
+            } else if (symbol == "pthread_mutex_trylock") {
+                status = state.synchronization.mutexLock(address, true, result);
+            } else if (symbol == "pthread_mutex_unlock" || symbol == "pthread_rwlock_unlock") {
+                status = state.synchronization.mutexUnlock(address, result);
+            } else {
+                return core::Status::error(core::StatusCode::Unsupported,
+                                           "unsupported guest pthread lock operation");
             }
-            if (symbol == "pthread_mutex_destroy" || symbol == "pthread_rwlock_destroy") {
-                state.forgetLock(address);
-                frame.generalPurpose[0] = 0;
-                return core::Status::ok();
-            }
-            auto lock = state.lockFor(address);
-            if (symbol == "pthread_mutex_lock" || symbol == "pthread_rwlock_rdlock" ||
-                symbol == "pthread_rwlock_wrlock") {
-                lock->lock();
-                frame.generalPurpose[0] = 0;
-                return core::Status::ok();
-            }
-            if (symbol == "pthread_mutex_trylock") {
-                frame.generalPurpose[0] = lock->try_lock() ? 0 : 16;  // EBUSY
-                return core::Status::ok();
-            }
-            if (symbol == "pthread_mutex_unlock" || symbol == "pthread_rwlock_unlock") {
-                lock->unlock();
-                frame.generalPurpose[0] = 0;
-                return core::Status::ok();
-            }
-            return core::Status::error(core::StatusCode::Unsupported,
-                                       "unsupported guest pthread lock operation");
+            if (!status) return status;
+            frame.generalPurpose[0] = static_cast<uint64_t>(result);
+            return core::Status::ok();
         }, guestAddress);
 }
 
@@ -335,19 +310,43 @@ core::Status bindThreadPrimitive(std::string_view identity, exec::AArch64HostCal
                                  State& state, uint64_t& guestAddress) {
     const std::string symbol(bareSymbol(identity));
     return bindWin32ProviderCall("libSystem", identity, bridge, [&state, symbol](auto& frame) {
-        if (symbol == "pthread_self") { frame.generalPurpose[0] = state.threadToken(); return core::Status::ok(); }
-        if (symbol == "pthread_mach_thread_np") { frame.generalPurpose[0] = frame.generalPurpose[0] & 0xffffffffU; return core::Status::ok(); }
-        if (symbol == "pthread_cond_broadcast") { state.conditionFor(frame.generalPurpose[0])->notify_all(); frame.generalPurpose[0] = 0; return core::Status::ok(); }
-        if (symbol == "pthread_cond_wait") {
-            auto condition = state.conditionFor(frame.generalPurpose[0]);
-            auto mutex = state.lockFor(frame.generalPurpose[1]);
-            std::unique_lock<std::recursive_mutex> lock(*mutex, std::adopt_lock);
-            condition->wait(lock);
-            lock.release();
-            frame.generalPurpose[0] = 0;
+        constexpr int kEINVAL = 22;
+        if (symbol == "pthread_self") {
+            frame.generalPurpose[0] = state.threadToken();
             return core::Status::ok();
         }
-        return core::Status::error(core::StatusCode::Unsupported, "unsupported translated pthread primitive: " + symbol);
+        if (symbol == "pthread_mach_thread_np") {
+            frame.generalPurpose[0] &= 0xffffffffU;
+            return core::Status::ok();
+        }
+        int result = 0;
+        if (symbol == "pthread_cond_broadcast") {
+            const uint64_t condition = frame.generalPurpose[0];
+            if (condition == 0 || writableGuestBytes(frame, condition, 1) == nullptr) {
+                frame.generalPurpose[0] = kEINVAL;
+                return core::Status::ok();
+            }
+            auto status = state.synchronization.conditionBroadcast(condition, result);
+            if (!status) return status;
+            frame.generalPurpose[0] = static_cast<uint64_t>(result);
+            return core::Status::ok();
+        }
+        if (symbol == "pthread_cond_wait") {
+            const uint64_t condition = frame.generalPurpose[0];
+            const uint64_t mutex = frame.generalPurpose[1];
+            if (condition == 0 || mutex == 0 ||
+                writableGuestBytes(frame, condition, 1) == nullptr ||
+                writableGuestBytes(frame, mutex, 1) == nullptr) {
+                frame.generalPurpose[0] = kEINVAL;
+                return core::Status::ok();
+            }
+            auto status = state.synchronization.conditionWait(condition, mutex, result);
+            if (!status) return status;
+            frame.generalPurpose[0] = static_cast<uint64_t>(result);
+            return core::Status::ok();
+        }
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "unsupported translated pthread primitive: " + symbol);
     }, guestAddress);
 }
 

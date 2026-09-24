@@ -241,6 +241,8 @@ bool isStandardCxxRuntimeSymbol(std::string_view symbolName) {
            symbolName.starts_with("ZNSs") || symbolName.starts_with("ZNKSs") ||
            symbolName.starts_with("ZSt") || symbolName.starts_with("ZTISt") ||
            symbolName.starts_with("ZTVSt") ||
+           symbolName.starts_with("Znw") || symbolName.starts_with("Zna") ||
+           symbolName.starts_with("Zdl") || symbolName.starts_with("Zda") ||
            symbolName.starts_with("ZTIN10__cxxabiv1") ||
            symbolName.starts_with("ZTVN10__cxxabiv1") ||
            symbolName.starts_with("cxa_") || symbolName.starts_with("gxx_") ||

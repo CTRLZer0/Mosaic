@@ -478,6 +478,55 @@ void testCxxDynamicCast() {
     state.r[0] = 0U;
     assert(runtime.dynamicCast(state));
     assert(state.r[0] == 0U);
+
+    constexpr uint32_t guard = kDataBase + 0x900U;
+    const std::array<uint8_t, 4> emptyGuard{};
+    assert(memory.write(guard, emptyGuard));
+
+    Legacy32CxxAbiRuntime::GuardAcquireResult acquireResult;
+    assert(runtime.guardAcquire(guard, 0x100U, acquireResult));
+    assert(acquireResult == Legacy32CxxAbiRuntime::GuardAcquireResult::Acquired);
+
+    assert(runtime.guardAcquire(guard, 0x200U, acquireResult));
+    assert(acquireResult == Legacy32CxxAbiRuntime::GuardAcquireResult::Pending);
+
+    const auto recursive = runtime.guardAcquire(guard, 0x100U, acquireResult);
+    assert(!recursive && recursive.code == mosaic::core::StatusCode::IntegrityFailure);
+
+    assert(runtime.guardAbort(guard));
+    assert(runtime.guardAcquire(guard, 0x200U, acquireResult));
+    assert(acquireResult == Legacy32CxxAbiRuntime::GuardAcquireResult::Acquired);
+    assert(runtime.guardRelease(guard));
+
+    assert(runtime.guardAcquire(guard, 0x300U, acquireResult));
+    assert(acquireResult == Legacy32CxxAbiRuntime::GuardAcquireResult::Initialized);
+    std::array<uint8_t, 4> releasedGuard{};
+    assert(memory.read(guard, releasedGuard));
+    assert(releasedGuard[0] == 1U && releasedGuard[1] == 1U);
+
+    Dyld32BindRequest stdinRequest;
+    stdinRequest.symbolName = "___stdinp";
+    uint32_t stdinAddress = 0U;
+    assert(imports.resolve("/usr/lib/libSystem.B.dylib", stdinRequest, stdinAddress));
+    const auto* stdinImport = imports.find(stdinAddress);
+    assert(stdinImport != nullptr);
+    assert(stdinImport->kind == Dyld32PlatformImportKind::Data);
+    assert(stdinAddress >= Dyld32PlatformImportRegistry::kDataAddressStart &&
+           stdinAddress < Dyld32PlatformImportRegistry::kDataAddressEndExclusive);
+
+    for (const auto symbol : {"_kSecClass", "_kSecAttrAccount", "_kSecAttrService",
+                              "_kCFBooleanTrue"}) {
+        Dyld32BindRequest request;
+        request.symbolName = symbol;
+        uint32_t address = 0U;
+        assert(imports.resolve(
+            "/System/Library/Frameworks/Security.framework/Security", request, address));
+        const auto* entry = imports.find(address);
+        assert(entry != nullptr);
+        assert(entry->kind == Dyld32PlatformImportKind::Data);
+        assert(address >= Dyld32PlatformImportRegistry::kDataAddressStart &&
+               address < Dyld32PlatformImportRegistry::kDataAddressEndExclusive);
+    }
 }
 
 void testMemorySearchAndPatternRecipes() {
@@ -765,6 +814,17 @@ void testTimeAndPthreadRecipes() {
     state.r[0] = errorcheckMutex;
     assert(runtime.invoke(contract, state, {}));
     assert(static_cast<int32_t>(state.r[0]) == EPERM);
+
+    constexpr uint32_t condition = kDataBase + 0x940U;
+    int32_t conditionResult = -1;
+    assert(runtime.pthreadRuntime().initializeCondition(condition, 0U, conditionResult));
+    assert(conditionResult == 0);
+    assert(runtime.pthreadRuntime().signalCondition(condition, conditionResult));
+    assert(conditionResult == 0);
+    assert(runtime.pthreadRuntime().broadcastCondition(condition, conditionResult));
+    assert(conditionResult == 0);
+    assert(runtime.pthreadRuntime().destroyCondition(condition, conditionResult));
+    assert(conditionResult == 0);
 }
 
 void testStdlibComparatorAlgorithms() {

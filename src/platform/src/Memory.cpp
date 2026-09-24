@@ -43,6 +43,8 @@ DWORD winProtect(MemoryProtect protect) {
             return PAGE_READWRITE;
         case MemoryProtect::ReadExecute:
             return PAGE_EXECUTE_READ;
+        case MemoryProtect::ReadWriteExecute:
+            return PAGE_EXECUTE_READWRITE;
     }
     return PAGE_NOACCESS;
 }
@@ -57,6 +59,8 @@ int posixProtect(MemoryProtect protect) {
             return PROT_READ | PROT_WRITE;
         case MemoryProtect::ReadExecute:
             return PROT_READ | PROT_EXEC;
+        case MemoryProtect::ReadWriteExecute:
+            return PROT_READ | PROT_WRITE | PROT_EXEC;
     }
     return PROT_NONE;
 }

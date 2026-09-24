@@ -156,6 +156,31 @@ core::Status Legacy32PthreadRuntime::setMutexAttributeType(uint32_t guestAttribu
     return core::Status::ok();
 }
 
+core::Status Legacy32PthreadRuntime::initializeCondition(uint32_t guestCondition,
+                                                         uint32_t guestAttributes,
+                                                         int32_t& result) {
+    result = EINVAL;
+    auto status = validateWritable(memory_, guestCondition, "pthread_cond_init");
+    if (!status) return status;
+    if (guestAttributes != 0U) {
+        status = validateWritable(memory_, guestAttributes, "pthread_cond_init attributes");
+        if (!status) return status;
+    }
+    observedConditions_.insert(guestCondition);
+    result = 0;
+    return core::Status::ok();
+}
+
+core::Status Legacy32PthreadRuntime::destroyCondition(uint32_t guestCondition,
+                                                      int32_t& result) {
+    result = EINVAL;
+    auto status = validateWritable(memory_, guestCondition, "pthread_cond_destroy");
+    if (!status) return status;
+    observedConditions_.erase(guestCondition);
+    result = 0;
+    return core::Status::ok();
+}
+
 core::Status Legacy32PthreadRuntime::signalCondition(uint32_t guestCondition, int32_t& result) {
     result = EINVAL;
     auto status = validateWritable(memory_, guestCondition, "pthread_cond_signal");
@@ -163,6 +188,16 @@ core::Status Legacy32PthreadRuntime::signalCondition(uint32_t guestCondition, in
     observedConditions_.insert(guestCondition);
     // With no suspended guest thread a POSIX signal has no persistent state;
     // successfully dropping it is therefore the exact no-waiter behavior.
+    result = 0;
+    return core::Status::ok();
+}
+
+core::Status Legacy32PthreadRuntime::broadcastCondition(uint32_t guestCondition,
+                                                        int32_t& result) {
+    result = EINVAL;
+    auto status = validateWritable(memory_, guestCondition, "pthread_cond_broadcast");
+    if (!status) return status;
+    observedConditions_.insert(guestCondition);
     result = 0;
     return core::Status::ok();
 }

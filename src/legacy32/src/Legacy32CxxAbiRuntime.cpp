@@ -64,6 +64,80 @@ std::string_view canonical(std::string_view symbol) {
 
 } // namespace
 
+core::Status Legacy32CxxAbiRuntime::guardAcquire(
+    uint32_t guardAddress, uint32_t owner, GuardAcquireResult& result) {
+    result = GuardAcquireResult::Initialized;
+    if (guardAddress == 0U || (guardAddress & 0x3U) != 0U)
+        return invalid("Legacy32 __cxa_guard_acquire received an invalid ARM guard address");
+
+    std::array<uint8_t, 4> bytes{};
+    auto status = memory_.read(guardAddress, bytes);
+    if (!status)
+        return status;
+
+    constexpr uint8_t kPending = 1U << 1U;
+
+    if (bytes[0] != 0U) {
+        guardOwners_.erase(guardAddress);
+        result = GuardAcquireResult::Initialized;
+        return core::Status::ok();
+    }
+
+    if ((bytes[1] & kPending) != 0U) {
+        const auto found = guardOwners_.find(guardAddress);
+        if (found != guardOwners_.end() && found->second == owner) {
+            return core::Status::error(
+                core::StatusCode::IntegrityFailure,
+                "Legacy32 __cxa_guard_acquire detected recursive static initialization");
+        }
+        result = GuardAcquireResult::Pending;
+        return core::Status::ok();
+    }
+
+    bytes[1] = kPending;
+    status = memory_.write(guardAddress, bytes);
+    if (!status)
+        return status;
+    guardOwners_[guardAddress] = owner;
+    result = GuardAcquireResult::Acquired;
+    return core::Status::ok();
+}
+
+core::Status Legacy32CxxAbiRuntime::guardRelease(uint32_t guardAddress) {
+    if (guardAddress == 0U || (guardAddress & 0x3U) != 0U)
+        return invalid("Legacy32 __cxa_guard_release received an invalid ARM guard address");
+
+    std::array<uint8_t, 4> bytes{};
+    auto status = memory_.read(guardAddress, bytes);
+    if (!status)
+        return status;
+
+    constexpr uint8_t kComplete = 1U << 0U;
+    bytes[0] = kComplete;
+    bytes[1] = kComplete;
+    status = memory_.write(guardAddress, bytes);
+    if (!status)
+        return status;
+    guardOwners_.erase(guardAddress);
+    return core::Status::ok();
+}
+
+core::Status Legacy32CxxAbiRuntime::guardAbort(uint32_t guardAddress) {
+    if (guardAddress == 0U || (guardAddress & 0x3U) != 0U)
+        return invalid("Legacy32 __cxa_guard_abort received an invalid ARM guard address");
+
+    std::array<uint8_t, 4> bytes{};
+    auto status = memory_.read(guardAddress, bytes);
+    if (!status)
+        return status;
+    bytes[1] = 0U;
+    status = memory_.write(guardAddress, bytes);
+    if (!status)
+        return status;
+    guardOwners_.erase(guardAddress);
+    return core::Status::ok();
+}
+
 core::Status Legacy32CxxAbiRuntime::dynamicCast(Arm32State& state) {
     const uint32_t sourceObject = state.r[0];
     const uint32_t sourceType = state.r[1];

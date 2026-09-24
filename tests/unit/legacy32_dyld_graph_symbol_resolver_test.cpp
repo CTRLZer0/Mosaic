@@ -171,6 +171,20 @@ int main() {
         graph, layouts, 0U, request("__ZTISt9exception", -3), address, platformResolver));
     assert(sawCxxPlatform && address == 0xf0000040U);
 
+    // Global operator new/delete manglings are also part of the C++ runtime
+    // namespace and old ARMv7 binaries frequently weak-bind them.
+    bool sawCxxDelete = false;
+    const Dyld32ExternalSymbolResolver deleteResolver =
+        [&](std::string_view installName, const Dyld32BindRequest& bind, uint32_t& out) {
+            sawCxxDelete = installName == "/usr/lib/libstdc++.6.dylib" &&
+                           bind.symbolName == "__ZdaPv";
+            out = 0xf0000044U;
+            return mosaic::core::Status::ok();
+        };
+    assert(Dyld32GraphSymbolResolver::resolve(
+        graph, layouts, 0U, request("__ZdaPv", -3), address, deleteResolver));
+    assert(sawCxxDelete && address == 0xf0000044U);
+
     // Application-defined C++ manglings must not be stolen by libstdc++.
     assert(!Dyld32GraphSymbolResolver::resolve(
         graph, layouts, 0U, request("__Z10fatalerrorPKcz", -3), address, platformResolver));

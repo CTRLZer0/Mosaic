@@ -49,6 +49,13 @@ int main() {
     text.virtualAddress = 0x1000U;
     text.virtualSize = GuestAddressSpace::kPageSize;
     text.initialProtection = 0x05;
+    mosaic::loader::SectionInfo code;
+    code.name = "__text";
+    code.segmentName = "__TEXT";
+    code.virtualAddress = 0x1200U;
+    code.size = 0x100U;
+    code.flags = 0x80000400U; // S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS
+    text.sections.push_back(code);
     image.segments.push_back(text);
 
     mosaic::loader::SegmentInfo data;
@@ -73,6 +80,12 @@ int main() {
     image.segments.push_back(data);
 
     image.functionStarts.push_back({.address = 0x1200U, .thumb = true});
+
+    mosaic::loader::ExportedSymbol headerExport;
+    headerExport.name = "__mh_execute_header";
+    headerExport.imageOffset = 0U; // __TEXT base, deliberately outside __text
+    headerExport.flags = 0U;
+    image.exports.push_back(headerExport);
 
     mosaic::loader::ExportedSymbol exported;
     exported.name = "_target";

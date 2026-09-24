@@ -62,6 +62,51 @@ Legacy32GuestStdio::Stream* Legacy32GuestStdio::stream(uint32_t handle) {
     return it == streams_.end() ? nullptr : &it->second;
 }
 
+core::Status Legacy32GuestStdio::writeText(uint32_t handle, std::string_view text,
+                                            size_t& transferred, int& errorNumber) {
+    transferred = 0U;
+    errorNumber = 0;
+    Stream* current = stream(handle);
+    if (current == nullptr) {
+        errorNumber = EBADF;
+        return core::Status::ok();
+    }
+    if (text.size() > kMaxIO)
+        return invalid("Legacy32 formatted stream write exceeds limit");
+    const auto bytes = std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    auto status = files_.writeFile(current->guestFd, bytes, transferred, errorNumber);
+    if (!status) return status;
+    if (errorNumber != 0) current->error = true;
+    return core::Status::ok();
+}
+
+core::Status Legacy32GuestStdio::ensureStandardStream(int guestFd, uint32_t& handle) {
+    handle = 0U;
+    if (guestFd < 0 || guestFd > 2)
+        return invalid("Legacy32 standard stream requires guest fd 0, 1, or 2");
+
+    for (const auto& [existingHandle, current] : streams_) {
+        if (current.guestFd == guestFd) {
+            handle = existingHandle;
+            return core::Status::ok();
+        }
+    }
+
+    auto status = heap_.allocate(16U, handle);
+    if (!status)
+        return status;
+    std::array<uint8_t, 16> zero{};
+    status = memory_.write(handle, zero);
+    if (!status) {
+        (void)heap_.deallocate(handle);
+        handle = 0U;
+        return status;
+    }
+    streams_.emplace(handle, Stream{guestFd, false, false});
+    return core::Status::ok();
+}
+
 core::Status Legacy32GuestStdio::open(Arm32State& state) {
     std::string path, mode;
     auto status = memory_.readCString(state.r[0], kMaxPath, path);
