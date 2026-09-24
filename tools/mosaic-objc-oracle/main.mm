@@ -6,6 +6,7 @@
  * Module: resolve AppKit ABIs and infer non-executable semantic candidates from
  * a real macOS runtime. Observations never become executable contracts here.
  * Changelog:
+ * - 2026-09-24 — ingest Silicon Cocoa wrapper surfaces as host-exact ABI corpus seeds.
  * - 2026-08-30 — infer ABI-consistent getter/setter state pairs as Observed candidates.
  * - 2026-08-30 — consume structured MosaicSemantic faults in log-driven analysis.
  * - 2026-08-30 — initial log-driven selector resolver and class dumper.
@@ -44,6 +45,16 @@ struct Query {
     }
 };
 
+struct SurfaceMethod {
+    std::string className;
+    std::string selector;
+
+    bool operator<(const SurfaceMethod& other) const noexcept {
+        return std::tie(className, selector) <
+               std::tie(other.className, other.selector);
+    }
+};
+
 struct ResolvedMethod {
     Query query;
     std::string encoding;
@@ -69,6 +80,7 @@ void usage() {
         << "mosaic-objc-oracle — resolve macOS Objective-C contracts\n\n"
         << "Usage:\n"
         << "  mosaic-objc-oracle from-log <runtime.log> -o <catalog.mosaicabi> [--strict]\n"
+        << "  mosaic-objc-oracle from-silicon <silicon.h> -o <catalog.mosaicabi> [--strict]\n"
         << "  mosaic-objc-oracle semantic-from-log <runtime.log> -o <catalog.mosaicsem> [--strict]\n"
         << "  mosaic-objc-oracle resolve <Class> <selector> [--class]\n"
         << "  mosaic-objc-oracle resolve-data <symbol> --kind nsstring [--framework NAME|PATH]\n"
@@ -231,6 +243,98 @@ std::set<Query> parseLog(const std::filesystem::path& path) {
         }
     }
     return queries;
+}
+
+std::optional<std::string> readTextFileBounded(const std::filesystem::path& path,
+                                               size_t maximumBytes) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return std::nullopt;
+    const std::streamoff size = in.tellg();
+    if (size <= 0 || static_cast<uint64_t>(size) > maximumBytes) return std::nullopt;
+    std::string text(static_cast<size_t>(size), '\0');
+    in.seekg(0, std::ios::beg);
+    in.read(text.data(), size);
+    if (!in) return std::nullopt;
+    return text;
+}
+
+std::set<SurfaceMethod> parseSiliconSurface(const std::filesystem::path& path) {
+    constexpr size_t kMaximumSiliconBytes = 8 * 1024 * 1024;
+    constexpr size_t kMaximumSurfaceMethods = 4096;
+    const auto source = readTextFileBounded(path, kMaximumSiliconBytes);
+    if (!source.has_value()) return {};
+
+    const std::regex classPattern(
+        R"REGEX(SI_NS_CLASSES\[([A-Z0-9_]+)\]\s*=\s*objc_getClass\("([^"]+)"\);)REGEX");
+    const std::regex selectorPattern(
+        R"REGEX(SI_NS_FUNCTIONS\[([A-Z0-9_]+)\]\s*=\s*sel_registerName\("([^"]+)"\);)REGEX");
+    const std::regex macroPattern(
+        R"REGEX(si_declare_(single|double)\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*[^,\n]+,\s*([A-Z0-9_]+))REGEX");
+    const std::regex functionPattern(
+        R"REGEX((^|\n)[A-Za-z_][A-Za-z0-9_ \t\*]*\b([A-Z][A-Za-z0-9_]+)\s*\([^;\n{}]*\)\s*\{)REGEX");
+    const std::regex selectorUsePattern(
+        R"REGEX(SI_NS_FUNCTIONS\[([A-Z0-9_]+)\])REGEX");
+
+    std::map<std::string, std::string> selectorCodes;
+    std::set<std::string> classes;
+    for (std::sregex_iterator it(source->begin(), source->end(), classPattern), end;
+         it != end; ++it) {
+        classes.insert((*it)[2].str());
+    }
+    for (std::sregex_iterator it(source->begin(), source->end(), selectorPattern), end;
+         it != end; ++it) {
+        selectorCodes.insert_or_assign((*it)[1].str(), (*it)[2].str());
+    }
+
+    std::set<SurfaceMethod> surface;
+    auto add = [&](const std::string& className, const std::string& selectorCode) {
+        const auto selector = selectorCodes.find(selectorCode);
+        if (!classes.contains(className) || selector == selectorCodes.end()) return;
+        if (surface.size() < kMaximumSurfaceMethods) {
+            surface.insert(SurfaceMethod{className, selector->second});
+        }
+    };
+
+    for (std::sregex_iterator it(source->begin(), source->end(), macroPattern), end;
+         it != end; ++it) {
+        add((*it)[2].str(), (*it)[3].str());
+    }
+
+    for (std::sregex_iterator it(source->begin(), source->end(), functionPattern), end;
+         it != end && surface.size() < kMaximumSurfaceMethods; ++it) {
+        const std::string functionName = (*it)[2].str();
+        std::string className;
+        for (const auto& candidate : classes) {
+            if (functionName.starts_with(candidate + "_") &&
+                candidate.size() > className.size()) {
+                className = candidate;
+            }
+        }
+        if (className.empty()) continue;
+
+        const size_t open = static_cast<size_t>(it->position(0) + it->length(0) - 1);
+        size_t close = std::string::npos;
+        int depth = 0;
+        for (size_t cursor = open; cursor < source->size(); ++cursor) {
+            if ((*source)[cursor] == '{') ++depth;
+            else if ((*source)[cursor] == '}' && --depth == 0) {
+                close = cursor;
+                break;
+            }
+        }
+        if (close == std::string::npos) continue;
+
+        const std::string body = source->substr(open, close - open + 1);
+        std::set<std::string> selectorUses;
+        for (std::sregex_iterator use(body.begin(), body.end(), selectorUsePattern), useEnd;
+             use != useEnd; ++use) {
+            if (selectorCodes.contains((*use)[1].str())) {
+                selectorUses.insert((*use)[1].str());
+            }
+        }
+        if (selectorUses.size() == 1) add(className, *selectorUses.begin());
+    }
+    return surface;
 }
 
 void collectClassHierarchyMethods(Class cls, bool classMethods,
@@ -408,6 +512,66 @@ int commandFromLog(const std::vector<std::string>& args) {
     for (const auto& query : unresolved) {
         std::cerr << "unresolved: " << (query.classMethod ? '+' : '-')
                   << '[' << query.className << ' ' << query.selector << "]\n";
+    }
+    return hasFlag(args, "--strict") && !unresolved.empty() ? 1 : 0;
+}
+
+int commandFromSilicon(const std::vector<std::string>& args) {
+    if (args.size() < 3) {
+        usage();
+        return 2;
+    }
+    const auto output = optionValue(args, "-o");
+    if (!output.has_value()) {
+        std::cerr << "error: from-silicon requires -o <catalog.mosaicabi>\n";
+        return 2;
+    }
+
+    const auto surface = parseSiliconSurface(args[2]);
+    if (surface.empty()) {
+        std::cerr << "error: no Silicon Objective-C surface found in " << args[2] << '\n';
+        return 1;
+    }
+
+    std::map<Query, ResolvedMethod> unique;
+    std::vector<SurfaceMethod> unresolved;
+    size_t ambiguous = 0;
+    for (const auto& method : surface) {
+        bool found = false;
+        size_t matches = 0;
+        for (const bool classMethod : {false, true}) {
+            Query query{classMethod, method.className, method.selector};
+            auto resolved = resolve(query);
+            if (!resolved.has_value()) continue;
+            found = true;
+            ++matches;
+            unique.insert_or_assign(query, std::move(*resolved));
+        }
+        if (!found) unresolved.push_back(method);
+        if (matches > 1) ++ambiguous;
+    }
+
+    std::vector<ResolvedMethod> resolved;
+    resolved.reserve(unique.size());
+    for (auto& [query, method] : unique) {
+        (void)query;
+        resolved.push_back(std::move(method));
+    }
+    if (!writeCatalog(*output, resolved)) {
+        std::cerr << "error: could not write catalog: " << *output << '\n';
+        return 1;
+    }
+
+    std::cout << "surface=" << surface.size()
+              << " resolved=" << resolved.size()
+              << " unresolved=" << unresolved.size()
+              << " ambiguous=" << ambiguous
+              << " source=silicon"
+              << " trust=host-exact"
+              << " output=" << *output << '\n';
+    for (const auto& method : unresolved) {
+        std::cerr << "unresolved: [" << method.className << ' '
+                  << method.selector << "]\n";
     }
     return hasFlag(args, "--strict") && !unresolved.empty() ? 1 : 0;
 }
@@ -662,6 +826,7 @@ int main(int argc, char** argv) {
         return args.size() < 2 ? 2 : 0;
     }
     if (args[1] == "from-log") return commandFromLog(args);
+    if (args[1] == "from-silicon") return commandFromSilicon(args);
     if (args[1] == "semantic-from-log") return commandSemanticFromLog(args);
     if (args[1] == "resolve") return commandResolve(args);
     if (args[1] == "resolve-data") return commandResolveData(args);
