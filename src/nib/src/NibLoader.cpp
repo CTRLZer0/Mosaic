@@ -183,7 +183,7 @@ core::Status parseArchive(std::span<const std::uint8_t> bytes, NibArchive& out) 
                     return invalid("truncated or oversized NIB data value");
                 value.storage = NibValue::Data(data.begin(), data.end()); break;
             }
-            case NibValueType::Nil: value.storage = std::monostate{}; break;
+            case NibValueType::Null: value.storage = std::monostate{}; break;
             case NibValueType::ObjectReference: {
                 std::uint32_t reference = 0;
                 if (!values.readLittle(reference) || reference >= objectCount)

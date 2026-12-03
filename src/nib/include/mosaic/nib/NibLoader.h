@@ -23,7 +23,7 @@ enum class NibValueType : std::uint8_t {
     Float = 6,
     Double = 7,
     Data = 8,
-    Nil = 9,
+    Null = 9,
     ObjectReference = 10,
 };
 
@@ -32,7 +32,7 @@ struct NibValue {
     using Storage = std::variant<std::monostate, std::int64_t, double, bool, Data, std::uint32_t>;
 
     std::uint32_t keyIndex = 0;
-    NibValueType type = NibValueType::Nil;
+    NibValueType type = NibValueType::Null;
     Storage storage;
 
     [[nodiscard]] std::optional<std::uint32_t> objectReference() const noexcept;
