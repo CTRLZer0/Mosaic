@@ -14,6 +14,10 @@
 		00EFF20C42FA5FA5BA0A8506 /* MosaicCoreFoundationShim.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 8CFBDA4720ED9A5FB18A0603 /* MosaicCoreFoundationShim.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		00F09B366418F51F487FA014 /* CommandBuiltinsRead.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F7098FF1E15F26F013BAFB13 /* CommandBuiltinsRead.cpp */; };
 		0166262CEA57C6F3DD20978B /* Status.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 86085B6D4D6FC1ED00A0500E /* Status.cpp */; };
+		CB99A723E72B460F9CEE4A13 /* AtomicFile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C952DB48199C441C81D58DB6 /* AtomicFile.cpp */; };
+		E4EC6264B7BF49FFBAA20391 /* AtomicFile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C952DB48199C441C81D58DB6 /* AtomicFile.cpp */; };
+		0C9453A469834696BA693686 /* AtomicFile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C952DB48199C441C81D58DB6 /* AtomicFile.cpp */; };
+		30EECABDDAB94D2A90FBD7A8 /* AtomicFile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C952DB48199C441C81D58DB6 /* AtomicFile.cpp */; };
 		0177D794F8A3AE171853AF0C /* ObjC32ProxyRegistry.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C47ED4212FA03FBE98782323 /* ObjC32ProxyRegistry.cpp */; };
 		025301AA00427A24A2EE09FA /* MosaicPackageKitCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = EBC0909AD5D9C8266129FE6C /* MosaicPackageKitCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		02682451085E5EA75D78E13A /* MosaicServiceManagementCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C0A097EB49B12088003FD100 /* MosaicServiceManagementCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -402,6 +406,46 @@
 		8D59D8E3D4199DB5234F2A5C /* Dyld32PathResolver.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 91EB9A9F3037F940EB2C789E /* Dyld32PathResolver.cpp */; };
 		8D9E33A4D5B0F94EE48AE81D /* MosaicCFNetworkCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0C74320891FE2E773F764745 /* MosaicCFNetworkCompat.framework */; };
 		8DA57D3E56BF5BB9E41019D6 /* Legacy32PlatformRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BD24EA2611FA3DCC5F54ACBE /* Legacy32PlatformRuntime.cpp */; };
+		192650E5EAEC4CFCAF69128D /* AOT32NativeInvoker.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5D7061CF5C5A465D970F2BA9 /* AOT32NativeInvoker.cpp */; };
+		51FA3BA7269447D2A5CBEBE0 /* AOT32NativeInvoker.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5D7061CF5C5A465D970F2BA9 /* AOT32NativeInvoker.cpp */; };
+		7290525CA4634C9DB3B36BEE /* AOT32NativeInvoker.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5D7061CF5C5A465D970F2BA9 /* AOT32NativeInvoker.cpp */; };
+		059FB3A75B1649A4B4AA2D0C /* AOT32NativeInvoker.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5D7061CF5C5A465D970F2BA9 /* AOT32NativeInvoker.cpp */; };
+		9192C9839A984C91860737C1 /* Legacy32AudioQueueRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 40BCF4C859064D45B81ACEE8 /* Legacy32AudioQueueRuntime.cpp */; };
+		91F41A7CDD39492D9B62D3AE /* Legacy32AudioQueueRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 40BCF4C859064D45B81ACEE8 /* Legacy32AudioQueueRuntime.cpp */; };
+		2479FFBA5FBD4D9D8540492C /* Legacy32AudioQueueRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 40BCF4C859064D45B81ACEE8 /* Legacy32AudioQueueRuntime.cpp */; };
+		CD0AD74EF79345D3874AA5FC /* Legacy32AudioQueueRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 40BCF4C859064D45B81ACEE8 /* Legacy32AudioQueueRuntime.cpp */; };
+		9A691FC27DE5440BA9349011 /* Legacy32AudioRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6F224DD63ABC4BFA8B01818F /* Legacy32AudioRuntime.cpp */; };
+		A8E4D38D1F154BFDA2A4C7D2 /* Legacy32AudioRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6F224DD63ABC4BFA8B01818F /* Legacy32AudioRuntime.cpp */; };
+		412C9E92C73949259C9D2C4F /* Legacy32AudioRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6F224DD63ABC4BFA8B01818F /* Legacy32AudioRuntime.cpp */; };
+		37E4149257E4470F8908953F /* Legacy32AudioRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6F224DD63ABC4BFA8B01818F /* Legacy32AudioRuntime.cpp */; };
+		63A161047DD74720A48A7E95 /* Legacy32CoreGraphicsRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0378CBC62C854F6EA58490D9 /* Legacy32CoreGraphicsRuntime.cpp */; };
+		CFEEECAFC498416C80DA853D /* Legacy32CoreGraphicsRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0378CBC62C854F6EA58490D9 /* Legacy32CoreGraphicsRuntime.cpp */; };
+		D3FA90A1782E4E7A94068D14 /* Legacy32CoreGraphicsRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0378CBC62C854F6EA58490D9 /* Legacy32CoreGraphicsRuntime.cpp */; };
+		A6D3C687376C433DB7D754F4 /* Legacy32CoreGraphicsRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0378CBC62C854F6EA58490D9 /* Legacy32CoreGraphicsRuntime.cpp */; };
+		23294DCC774A49698E2FF45B /* Legacy32DependencyPlanner.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 156F35CBFE6F43F580F2EDE7 /* Legacy32DependencyPlanner.cpp */; };
+		DC4B74B6499143FB9DE37BB6 /* Legacy32DependencyPlanner.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 156F35CBFE6F43F580F2EDE7 /* Legacy32DependencyPlanner.cpp */; };
+		7C080FDA869041688C72993D /* Legacy32DependencyPlanner.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 156F35CBFE6F43F580F2EDE7 /* Legacy32DependencyPlanner.cpp */; };
+		BB20D6917F4C40BEA3C5C2E8 /* Legacy32DependencyPlanner.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 156F35CBFE6F43F580F2EDE7 /* Legacy32DependencyPlanner.cpp */; };
+		7F44625D7DC9425A9EE22D9F /* Legacy32GuestImageLocator.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9F9A6E6B1B8541FFA33DFEB6 /* Legacy32GuestImageLocator.cpp */; };
+		9F0C478335F34F5B8FB8A3F0 /* Legacy32GuestImageLocator.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9F9A6E6B1B8541FFA33DFEB6 /* Legacy32GuestImageLocator.cpp */; };
+		9602318F215E40CEB09F05E4 /* Legacy32GuestImageLocator.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9F9A6E6B1B8541FFA33DFEB6 /* Legacy32GuestImageLocator.cpp */; };
+		C2CDBE02A84B47B386336A6B /* Legacy32GuestImageLocator.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9F9A6E6B1B8541FFA33DFEB6 /* Legacy32GuestImageLocator.cpp */; };
+		DDCBA6AF1FE84DC387EC7D32 /* Legacy32LocaleRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AAC7A860DC96460FA6C2CA1B /* Legacy32LocaleRuntime.cpp */; };
+		282C9F1871AD40F5AD60512F /* Legacy32LocaleRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AAC7A860DC96460FA6C2CA1B /* Legacy32LocaleRuntime.cpp */; };
+		35F334A8985B49AAB9BB83BC /* Legacy32LocaleRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AAC7A860DC96460FA6C2CA1B /* Legacy32LocaleRuntime.cpp */; };
+		F117472FEBD944BFAC88AB99 /* Legacy32LocaleRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AAC7A860DC96460FA6C2CA1B /* Legacy32LocaleRuntime.cpp */; };
+		DCD34133422841D79D972E8C /* Legacy32SecurityRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 24A25671DD9A4A598E7BC9D6 /* Legacy32SecurityRuntime.cpp */; };
+		FD8890690EC84C9BB8329D76 /* Legacy32SecurityRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 24A25671DD9A4A598E7BC9D6 /* Legacy32SecurityRuntime.cpp */; };
+		A7DDAE6D439343E0B2F7F655 /* Legacy32SecurityRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 24A25671DD9A4A598E7BC9D6 /* Legacy32SecurityRuntime.cpp */; };
+		1922A71A8B99423FBD94AF15 /* Legacy32SecurityRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 24A25671DD9A4A598E7BC9D6 /* Legacy32SecurityRuntime.cpp */; };
+		EE19562A799F4615A12229DB /* Legacy32StdlibRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D3F85E1AF4F240DD929F626A /* Legacy32StdlibRuntime.cpp */; };
+		1C1FF523C0AD4BFE9E596B0F /* Legacy32StdlibRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D3F85E1AF4F240DD929F626A /* Legacy32StdlibRuntime.cpp */; };
+		2B4C45A381FE4C41BAA66485 /* Legacy32StdlibRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D3F85E1AF4F240DD929F626A /* Legacy32StdlibRuntime.cpp */; };
+		33B00236051A4790835C6928 /* Legacy32StdlibRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D3F85E1AF4F240DD929F626A /* Legacy32StdlibRuntime.cpp */; };
+		A7882B07221844CF8E7174A7 /* Legacy32StoryboardBootstrap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0DF69FF73B9645C6B3931958 /* Legacy32StoryboardBootstrap.cpp */; };
+		A30C5034FFFC4C4F977FE21B /* Legacy32StoryboardBootstrap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0DF69FF73B9645C6B3931958 /* Legacy32StoryboardBootstrap.cpp */; };
+		5726195D90CF4471A6CB558C /* Legacy32StoryboardBootstrap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0DF69FF73B9645C6B3931958 /* Legacy32StoryboardBootstrap.cpp */; };
+		D281AE9A5240439989B663D2 /* Legacy32StoryboardBootstrap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0DF69FF73B9645C6B3931958 /* Legacy32StoryboardBootstrap.cpp */; };
 		8DBB924CD62495C7FF913A29 /* MosaicSignpostSupportCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5479801068253FF2B34FDF4C /* MosaicSignpostSupportCompat.framework */; };
 		8DD048FF2504202578762A2B /* DynarmicA32Backend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 741F536402595453A94431FF /* DynarmicA32Backend.cpp */; };
 		8E8330C55C3EA3A807C55C31 /* MosaicCoreVideoCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = EEC371CFF060737E7A8FB895 /* MosaicCoreVideoCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -2097,6 +2141,7 @@
 		8399C9CE3E6D980913F991FD /* MS.generated.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MS.generated.m; sourceTree = "<group>"; };
 		84FF4B0755DD17AC43516C5B /* MosaicHIToolboxShim.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicHIToolboxShim.m; sourceTree = "<group>"; };
 		86085B6D4D6FC1ED00A0500E /* Status.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Status.cpp; sourceTree = "<group>"; };
+		C952DB48199C441C81D58DB6 /* AtomicFile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AtomicFile.cpp; sourceTree = "<group>"; };
 		8A5116284434DF810C30987B /* CommandRuntimeParser.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CommandRuntimeParser.cpp; sourceTree = "<group>"; };
 		8CB55C03ABDCE782AD4E6320 /* MosaicAOTRunner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "MosaicAOTRunner-Bridging-Header.h"; sourceTree = "<group>"; };
 		8CFBDA4720ED9A5FB18A0603 /* MosaicCoreFoundationShim.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MosaicCoreFoundationShim.framework; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -2141,6 +2186,16 @@
 		B9C985C14529920D4F9320FF /* MSP.generated.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSP.generated.m; sourceTree = "<group>"; };
 		BCBAF7B20CBEE99BF9E7B967 /* Legacy32FoundationFileBridge.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32FoundationFileBridge.cpp; sourceTree = "<group>"; };
 		BD24EA2611FA3DCC5F54ACBE /* Legacy32PlatformRuntime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32PlatformRuntime.cpp; sourceTree = "<group>"; };
+		5D7061CF5C5A465D970F2BA9 /* AOT32NativeInvoker.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AOT32NativeInvoker.cpp; sourceTree = "<group>"; };
+		40BCF4C859064D45B81ACEE8 /* Legacy32AudioQueueRuntime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32AudioQueueRuntime.cpp; sourceTree = "<group>"; };
+		6F224DD63ABC4BFA8B01818F /* Legacy32AudioRuntime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32AudioRuntime.cpp; sourceTree = "<group>"; };
+		0378CBC62C854F6EA58490D9 /* Legacy32CoreGraphicsRuntime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32CoreGraphicsRuntime.cpp; sourceTree = "<group>"; };
+		156F35CBFE6F43F580F2EDE7 /* Legacy32DependencyPlanner.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32DependencyPlanner.cpp; sourceTree = "<group>"; };
+		9F9A6E6B1B8541FFA33DFEB6 /* Legacy32GuestImageLocator.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32GuestImageLocator.cpp; sourceTree = "<group>"; };
+		AAC7A860DC96460FA6C2CA1B /* Legacy32LocaleRuntime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32LocaleRuntime.cpp; sourceTree = "<group>"; };
+		24A25671DD9A4A598E7BC9D6 /* Legacy32SecurityRuntime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32SecurityRuntime.cpp; sourceTree = "<group>"; };
+		D3F85E1AF4F240DD929F626A /* Legacy32StdlibRuntime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32StdlibRuntime.cpp; sourceTree = "<group>"; };
+		0DF69FF73B9645C6B3931958 /* Legacy32StoryboardBootstrap.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32StoryboardBootstrap.cpp; sourceTree = "<group>"; };
 		BD30B1FBC6CF763107D1D44D /* Legacy32GuestStdio.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32GuestStdio.cpp; sourceTree = "<group>"; };
 		BD9AA4D39C5FA867CBF7967A /* LegacyIOSProfile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = LegacyIOSProfile.cpp; sourceTree = "<group>"; };
 		BF8326F1B6D133D7329F1D59 /* CommandBuiltinsText.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CommandBuiltinsText.cpp; sourceTree = "<group>"; };
@@ -2445,6 +2500,7 @@
 			children = (
 				13D62C7FAD2BC8271AC726B5 /* Log.cpp */,
 				86085B6D4D6FC1ED00A0500E /* Status.cpp */,
+				C952DB48199C441C81D58DB6 /* AtomicFile.cpp */,
 			);
 			path = src;
 			sourceTree = "<group>";
@@ -2497,6 +2553,16 @@
 				778E208AF4D95E4A2C85108F /* Legacy32GuestHeap.cpp */,
 				BD30B1FBC6CF763107D1D44D /* Legacy32GuestStdio.cpp */,
 				BD24EA2611FA3DCC5F54ACBE /* Legacy32PlatformRuntime.cpp */,
+				5D7061CF5C5A465D970F2BA9 /* AOT32NativeInvoker.cpp */,
+				40BCF4C859064D45B81ACEE8 /* Legacy32AudioQueueRuntime.cpp */,
+				6F224DD63ABC4BFA8B01818F /* Legacy32AudioRuntime.cpp */,
+				0378CBC62C854F6EA58490D9 /* Legacy32CoreGraphicsRuntime.cpp */,
+				156F35CBFE6F43F580F2EDE7 /* Legacy32DependencyPlanner.cpp */,
+				9F9A6E6B1B8541FFA33DFEB6 /* Legacy32GuestImageLocator.cpp */,
+				AAC7A860DC96460FA6C2CA1B /* Legacy32LocaleRuntime.cpp */,
+				24A25671DD9A4A598E7BC9D6 /* Legacy32SecurityRuntime.cpp */,
+				D3F85E1AF4F240DD929F626A /* Legacy32StdlibRuntime.cpp */,
+				0DF69FF73B9645C6B3931958 /* Legacy32StoryboardBootstrap.cpp */,
 				67F2AE9B850C9B13BBE582E2 /* Legacy32PthreadRuntime.cpp */,
 				F01D571A5E9C840FB64BF43A /* Legacy32SocketTable.cpp */,
 				A8C483DB50EC48F47CDAE2F7 /* Legacy32SQLiteRuntime.cpp */,
@@ -4441,6 +4507,16 @@
 				C2731B735EEF10C56AFCEF77 /* Legacy32GuestStdio.cpp in Sources */,
 				177C6B8EAB51D00F6D1B10C4 /* Legacy32HostServices.cpp in Sources */,
 				EAA2B7B0C68905A2E2ABBF00 /* Legacy32PlatformRuntime.cpp in Sources */,
+				192650E5EAEC4CFCAF69128D /* AOT32NativeInvoker.cpp in Sources */,
+				9192C9839A984C91860737C1 /* Legacy32AudioQueueRuntime.cpp in Sources */,
+				9A691FC27DE5440BA9349011 /* Legacy32AudioRuntime.cpp in Sources */,
+				63A161047DD74720A48A7E95 /* Legacy32CoreGraphicsRuntime.cpp in Sources */,
+				23294DCC774A49698E2FF45B /* Legacy32DependencyPlanner.cpp in Sources */,
+				7F44625D7DC9425A9EE22D9F /* Legacy32GuestImageLocator.cpp in Sources */,
+				DDCBA6AF1FE84DC387EC7D32 /* Legacy32LocaleRuntime.cpp in Sources */,
+				DCD34133422841D79D972E8C /* Legacy32SecurityRuntime.cpp in Sources */,
+				EE19562A799F4615A12229DB /* Legacy32StdlibRuntime.cpp in Sources */,
+				A7882B07221844CF8E7174A7 /* Legacy32StoryboardBootstrap.cpp in Sources */,
 				789EC35F1C38E09512FF6E6E /* Legacy32PthreadRuntime.cpp in Sources */,
 				07B532E1365FA0782214830A /* Legacy32SQLiteRuntime.cpp in Sources */,
 				A5015E4E391DAD3F3AB600AC /* Legacy32SocketTable.cpp in Sources */,
@@ -4466,6 +4542,7 @@
 				E39AA9EAF481F14E658A7629 /* ObjCABICatalogCodec.cpp in Sources */,
 				9EC31BD292016576BEF9C4C1 /* ObjCTypeEncoding.cpp in Sources */,
 				7464D5FA97D6F511BD25790D /* Status.cpp in Sources */,
+				CB99A723E72B460F9CEE4A13 /* AtomicFile.cpp in Sources */,
 				0B0316743C7C6F407F385729 /* VirtualFileSystem.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -4520,6 +4597,16 @@
 				FBFC1ACF7F350CAC930390FC /* Legacy32GuestStdio.cpp in Sources */,
 				073C8B6BE1433D23A9E122C4 /* Legacy32HostServices.cpp in Sources */,
 				8DA57D3E56BF5BB9E41019D6 /* Legacy32PlatformRuntime.cpp in Sources */,
+				51FA3BA7269447D2A5CBEBE0 /* AOT32NativeInvoker.cpp in Sources */,
+				91F41A7CDD39492D9B62D3AE /* Legacy32AudioQueueRuntime.cpp in Sources */,
+				A8E4D38D1F154BFDA2A4C7D2 /* Legacy32AudioRuntime.cpp in Sources */,
+				CFEEECAFC498416C80DA853D /* Legacy32CoreGraphicsRuntime.cpp in Sources */,
+				DC4B74B6499143FB9DE37BB6 /* Legacy32DependencyPlanner.cpp in Sources */,
+				9F0C478335F34F5B8FB8A3F0 /* Legacy32GuestImageLocator.cpp in Sources */,
+				282C9F1871AD40F5AD60512F /* Legacy32LocaleRuntime.cpp in Sources */,
+				FD8890690EC84C9BB8329D76 /* Legacy32SecurityRuntime.cpp in Sources */,
+				1C1FF523C0AD4BFE9E596B0F /* Legacy32StdlibRuntime.cpp in Sources */,
+				A30C5034FFFC4C4F977FE21B /* Legacy32StoryboardBootstrap.cpp in Sources */,
 				2C642985A78EE9D3002B07C4 /* Legacy32PthreadRuntime.cpp in Sources */,
 				1202E1FC58EA8604B0E9F3A0 /* Legacy32SQLiteRuntime.cpp in Sources */,
 				9FF861D9E98C3A4270B1989A /* Legacy32SocketTable.cpp in Sources */,
@@ -4545,6 +4632,7 @@
 				44FFA4F1212AF0616551722E /* ObjCABICatalogCodec.cpp in Sources */,
 				740ABAE02B0F185FB7628F27 /* ObjCTypeEncoding.cpp in Sources */,
 				E16D507388AF9DBC68BB3439 /* Status.cpp in Sources */,
+				E4EC6264B7BF49FFBAA20391 /* AtomicFile.cpp in Sources */,
 				5BAF10C205E4ACC5ADE32DF9 /* VirtualFileSystem.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -4670,6 +4758,16 @@
 				6FDDF017DA21560D36FE8E30 /* Legacy32GuestStdio.cpp in Sources */,
 				69406275CDB01A22F4156510 /* Legacy32HostServices.cpp in Sources */,
 				C07585802F69D4C781A69517 /* Legacy32PlatformRuntime.cpp in Sources */,
+				7290525CA4634C9DB3B36BEE /* AOT32NativeInvoker.cpp in Sources */,
+				2479FFBA5FBD4D9D8540492C /* Legacy32AudioQueueRuntime.cpp in Sources */,
+				412C9E92C73949259C9D2C4F /* Legacy32AudioRuntime.cpp in Sources */,
+				D3FA90A1782E4E7A94068D14 /* Legacy32CoreGraphicsRuntime.cpp in Sources */,
+				7C080FDA869041688C72993D /* Legacy32DependencyPlanner.cpp in Sources */,
+				9602318F215E40CEB09F05E4 /* Legacy32GuestImageLocator.cpp in Sources */,
+				35F334A8985B49AAB9BB83BC /* Legacy32LocaleRuntime.cpp in Sources */,
+				A7DDAE6D439343E0B2F7F655 /* Legacy32SecurityRuntime.cpp in Sources */,
+				2B4C45A381FE4C41BAA66485 /* Legacy32StdlibRuntime.cpp in Sources */,
+				5726195D90CF4471A6CB558C /* Legacy32StoryboardBootstrap.cpp in Sources */,
 				C34F5D3B5E038E807308CD72 /* Legacy32PthreadRuntime.cpp in Sources */,
 				2AC696C74E4BFBA740C2A58D /* Legacy32SQLiteRuntime.cpp in Sources */,
 				8796E510F8624B89E8D653EC /* Legacy32SocketTable.cpp in Sources */,
@@ -4695,6 +4793,7 @@
 				FA9181140532DBFCE7837823 /* ObjCABICatalogCodec.cpp in Sources */,
 				88A001FFDE6580F4559C4B54 /* ObjCTypeEncoding.cpp in Sources */,
 				0166262CEA57C6F3DD20978B /* Status.cpp in Sources */,
+				0C9453A469834696BA693686 /* AtomicFile.cpp in Sources */,
 				4E29F8258543D8DD9219B78D /* VirtualFileSystem.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -4768,6 +4867,16 @@
 				1B0B8131FA8DFC3B0A077F4A /* Legacy32GuestStdio.cpp in Sources */,
 				B53AA5AA40D1C4D24D200B8C /* Legacy32HostServices.cpp in Sources */,
 				F8F45D16458D48B3594719E7 /* Legacy32PlatformRuntime.cpp in Sources */,
+				059FB3A75B1649A4B4AA2D0C /* AOT32NativeInvoker.cpp in Sources */,
+				CD0AD74EF79345D3874AA5FC /* Legacy32AudioQueueRuntime.cpp in Sources */,
+				37E4149257E4470F8908953F /* Legacy32AudioRuntime.cpp in Sources */,
+				A6D3C687376C433DB7D754F4 /* Legacy32CoreGraphicsRuntime.cpp in Sources */,
+				BB20D6917F4C40BEA3C5C2E8 /* Legacy32DependencyPlanner.cpp in Sources */,
+				C2CDBE02A84B47B386336A6B /* Legacy32GuestImageLocator.cpp in Sources */,
+				F117472FEBD944BFAC88AB99 /* Legacy32LocaleRuntime.cpp in Sources */,
+				1922A71A8B99423FBD94AF15 /* Legacy32SecurityRuntime.cpp in Sources */,
+				33B00236051A4790835C6928 /* Legacy32StdlibRuntime.cpp in Sources */,
+				D281AE9A5240439989B663D2 /* Legacy32StoryboardBootstrap.cpp in Sources */,
 				41292E96B8DF046EAA785A52 /* Legacy32PthreadRuntime.cpp in Sources */,
 				3F654BC41A173BBB4D81A896 /* Legacy32SQLiteRuntime.cpp in Sources */,
 				02EC21E6196D95261791E0EA /* Legacy32SocketTable.cpp in Sources */,
@@ -4793,6 +4902,7 @@
 				2509271D6DBD068A316B1091 /* ObjCABICatalogCodec.cpp in Sources */,
 				8883779AEEC34E96950F3000 /* ObjCTypeEncoding.cpp in Sources */,
 				300258188DC9180FEF995F0B /* Status.cpp in Sources */,
+				30EECABDDAB94D2A90FBD7A8 /* AtomicFile.cpp in Sources */,
 				907516E03E6E930D79D9DEF7 /* VirtualFileSystem.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

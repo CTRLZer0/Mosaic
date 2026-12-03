@@ -23,6 +23,7 @@ targetTemplates:
       - path: ../../src/objc/src/ObjCABICatalogCodec.cpp
       - path: ../../src/core/src/Status.cpp
       - path: ../../src/core/src/Log.cpp
+      - path: ../../src/core/src/AtomicFile.cpp
       - path: ../../src/vfs/src/VirtualFileSystem.cpp
       - path: ../../src/loader/src/MachO32Inspector.cpp
       - path: ../../src/loader/src/MachO32BindDecoder.cpp
