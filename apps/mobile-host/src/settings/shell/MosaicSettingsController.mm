@@ -344,14 +344,20 @@ typedef NS_ENUM(NSInteger, MOSAICSigningPickerStage) {
             break;
         }
         case MOSAICSigningSetupRowAdd: {
-            BOOL ready = [self pendingSigningConfigurationIsComplete];
+            NSArray<NSString*>* missing = [self missingSigningConfigurationItems];
+            BOOL ready = missing.count == 0;
             cell.textLabel.text = MOSAICL(@"settings.core.signing_add_configuration");
             cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold];
             cell.textLabel.textColor = ready ? self.view.tintColor : UIColor.tertiaryLabelColor;
+            cell.detailTextLabel.text = ready
+                ? nil : [missing componentsJoinedByString:@", "];
+            cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+            cell.detailTextLabel.numberOfLines = 2;
             cell.imageView.image = MOSAICLegacySettingsTile(@"plus.circle.fill",
                 ready ? UIColor.systemGreenColor : UIColor.systemGrayColor);
-            cell.selectionStyle = ready
-                ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
+            // Keep the row tappable even while incomplete so tapping explains
+            // exactly which file or field is still missing.
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             break;
         }
         case MOSAICSigningSetupRowCount:
@@ -417,9 +423,7 @@ typedef NS_ENUM(NSInteger, MOSAICSigningPickerStage) {
                 break;
             }
             case MOSAICSigningSetupRowAdd:
-                if ([self pendingSigningConfigurationIsComplete]) {
-                    [self addPendingSigningConfiguration];
-                }
+                [self addPendingSigningConfiguration];
                 break;
             case MOSAICSigningSetupRowCount:
                 break;
@@ -505,10 +509,22 @@ typedef NS_ENUM(NSInteger, MOSAICSigningPickerStage) {
     self.pendingCertificatePassword = nil;
 }
 
+- (NSArray<NSString*>*)missingSigningConfigurationItems {
+    NSMutableArray<NSString*>* missing = [NSMutableArray array];
+    if (self.pendingCertificateData.length == 0) {
+        [missing addObject:MOSAICL(@"settings.core.signing_p12_file")];
+    }
+    if (self.pendingProvisioningData.length == 0) {
+        [missing addObject:MOSAICL(@"settings.core.provisioning_profile")];
+    }
+    if (self.pendingCertificatePassword == nil) {
+        [missing addObject:MOSAICL(@"settings.core.password")];
+    }
+    return missing;
+}
+
 - (BOOL)pendingSigningConfigurationIsComplete {
-    return self.pendingCertificateData.length > 0 &&
-           self.pendingProvisioningData.length > 0 &&
-           self.pendingCertificatePassword != nil;
+    return [self missingSigningConfigurationItems].count == 0;
 }
 
 - (void)reloadSigningSetupSection {
@@ -595,10 +611,27 @@ typedef NS_ENUM(NSInteger, MOSAICSigningPickerStage) {
 }
 
 - (void)addPendingSigningConfiguration {
+    // Read the live field as well as the cached value. This keeps the import
+    // correct even when the keyboard session has not emitted the final
+    // editingChanged event (for example after a one-character password).
+    NSIndexPath* passwordPath = [NSIndexPath indexPathForRow:MOSAICSigningSetupRowPassword
+                                                     inSection:MOSAICSigningSectionNewConfiguration];
+    UITableViewCell* passwordCell = [self.tableView cellForRowAtIndexPath:passwordPath];
+    if ([passwordCell.accessoryView isKindOfClass:UITextField.class]) {
+        self.pendingCertificatePassword =
+            ((UITextField*)passwordCell.accessoryView).text ?: @"";
+    }
+
+    NSArray<NSString*>* missing = [self missingSigningConfigurationItems];
+    if (missing.count > 0) {
+        [self showAlertWithTitle:MOSAICL(@"settings.core.signing_add_configuration")
+                         message:[missing componentsJoinedByString:@", "]];
+        return;
+    }
+
     NSData* p12 = self.pendingCertificateData;
     NSData* provisioning = self.pendingProvisioningData;
     NSString* password = self.pendingCertificatePassword;
-    if (p12.length == 0 || provisioning.length == 0 || password == nil) return;
 
     self.view.userInteractionEnabled = NO;
     __weak __typeof__(self) weakSelf = self;

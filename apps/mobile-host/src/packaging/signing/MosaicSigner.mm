@@ -425,6 +425,19 @@ static NSError* SignerError(NSString* message) {
     }];
 }
 
+static NSString* PKCS12FailureReason(OSStatus status) {
+    switch (status) {
+        case errSecAuthFailed:
+            return @"la password non corrisponde al file .p12.";
+        case errSecDecode:
+            return @"il formato PKCS#12 non è riconosciuto o il file è corrotto. "
+                   @"Ri-esporta il certificato con crittografia legacy "
+                   @"(PBE-SHA1-3DES / MAC SHA-1) e riprova.";
+        default:
+            return [NSString stringWithFormat:@"errore Security %d.", (int)status];
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Runner entitlements
 // ---------------------------------------------------------------------------
@@ -1153,8 +1166,9 @@ MOSAICSigningIdentity* MOSAICLoadSigningIdentity(NSData* p12Data, NSString* pass
                                       (__bridge CFDictionaryRef)options, &items);
     if (status != errSecSuccess) {
         if (error != nullptr) {
-            *error = SignerError(@"Certificato non valido: password errata o file .p12 "
-                                 @"corrotto.");
+            *error = SignerError([NSString stringWithFormat:
+                @"Certificato non valido: %@ (OSStatus %d)",
+                PKCS12FailureReason(status), (int)status]);
         }
         return nil;
     }
