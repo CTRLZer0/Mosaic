@@ -31,7 +31,10 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
-          git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update --init --recursive --depth=1
+          # Only the host-build submodules are public. MosaicX86-64 is private
+          # and is not needed for this cache validation (DBT is disabled).
+          git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
+            --init --depth=1 third_party/MosaicToolchain third_party/xz
 
       - name: Toolchain
         run: |
@@ -56,7 +59,10 @@ jobs:
           set -euo pipefail
           cmake -S . -B build -G Ninja \
             -DMOSAIC_BUILD_TESTS=ON \
-            -DMOSAIC_BUILD_DBT=ON \
+            -DMOSAIC_BUILD_DBT=OFF \
+            -DMOSAIC_BUILD_LEGACY32=OFF \
+            -DMOSAIC_ENABLE_LEGACY32_DBT=OFF \
+            -DMOSAIC_ENABLE_ARM64_DBT=OFF \
             -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF \
             -DMOSAIC_WARNINGS_AS_ERRORS=ON \
             -DMOSAIC_USE_FASTCI=ON \
