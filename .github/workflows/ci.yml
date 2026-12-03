@@ -31,7 +31,7 @@ jobs:
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
-            --init --depth=1 \
+            --init --recursive --depth=1 \
             third_party/MosaicToolchain third_party/MosaicX86-64 \
             third_party/dynarmic third_party/xz
       - name: Toolchain
@@ -296,12 +296,14 @@ jobs:
               ;;
             audit)
               python3 scripts/audit_guest_compatibility.py --help
-              python3 -m unittest scripts/test_audit_guest_compatibility.py
+              python3 -m unittest \
+                third_party/MosaicToolchain/scripts/test_audit_guest_compatibility.py
               ;;
             shimgen)
               python3 tools/shimgen/shimgen.py --empty \
                 --out-dir "$RUNNER_TEMP/shimgen-smoke"
-              python3 -m unittest tools/shimgen/test_shimgen.py
+              python3 -m unittest \
+                third_party/MosaicToolchain/tools/shimgen/test_shimgen.py
               ;;
             difftest)
               python3 tools/difftest/difftest.py --help

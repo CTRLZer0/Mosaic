@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 
 
-MODULE_PATH = Path(__file__).with_name("shimgen.py")
+MODULE_PATH = (Path(__file__).resolve().parents[2] /
+               "third_party/MosaicToolchain/tools/shimgen/shimgen.py")
 SPEC = importlib.util.spec_from_file_location("mosaic_shimgen", MODULE_PATH)
 assert SPEC is not None and SPEC.loader is not None
 shimgen = importlib.util.module_from_spec(SPEC)

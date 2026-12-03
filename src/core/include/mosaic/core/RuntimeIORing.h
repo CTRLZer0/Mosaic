@@ -14,7 +14,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include <mosaic/core/AtomicCompat.h>
+#include "AtomicCompat.h"
 
 #ifdef __cplusplus
 extern "C" {

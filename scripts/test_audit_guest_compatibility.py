@@ -12,7 +12,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-MODULE_PATH = Path(__file__).with_name("audit_guest_compatibility.py")
+MODULE_PATH = (Path(__file__).resolve().parents[1] /
+               "third_party/MosaicToolchain/scripts/audit_guest_compatibility.py")
 SPEC = importlib.util.spec_from_file_location("mosaic_guest_audit", MODULE_PATH)
 assert SPEC is not None and SPEC.loader is not None
 audit = importlib.util.module_from_spec(SPEC)
