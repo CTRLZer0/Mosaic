@@ -23,14 +23,13 @@ fastci wrap [--cache-dir DIR] [--verify-inputs MODE] [--remote-cache URL] -- <co
 
 No target, source, Xcode project or provider configuration changes are
 required. The same build graph is used with or without the cache. External
-The AOT runner uses `scripts/setup_fastci_xcode.sh` to create the same
-launchers and pass them as `C_COMPILER_LAUNCHER`/`CXX_COMPILER_LAUNCHER` build
-settings. The launchers also clear the deployment-target variables Xcode 26
-exports to build phases, which would otherwise abort clang with
-`conflicting deployment targets`. The standalone Qt QPA validation job runs
-without FastCi: Xcode refuses compiler launchers for explicit-module targets
-unless the launcher understands module outputs, and FastCi deliberately falls
-back to a direct compile for them.
+The mobile host passes the generated launchers through Xcode's
+`C_COMPILER_LAUNCHER`/`CXX_COMPILER_LAUNCHER` build settings. The launchers also
+clear the deployment-target variables Xcode 26 exports to build phases, which
+would otherwise abort clang with `conflicting deployment targets`. The standalone
+AOT runner and Qt QPA validation jobs run natively: Xcode refuses compiler
+launchers for explicit-module targets unless the launcher understands module
+outputs, and FastCi deliberately falls back to a direct compile for them.
 
 ## Enabling it
 

@@ -120,9 +120,9 @@ jobs:
         working-directory: swift/MosaicKit
 
   mobile-extension-syntax:
-    # The macos-15 arm64 pool queues and cancels this job before it ever
-    # reaches a runner; macos-26 has capacity and publishes a FastCi arm64 build.
-    runs-on: macos-26
+    # Keep only two jobs on the arm64 pool; Intel runners start immediately.
+    # FastCi cannot cache this explicit-modules Xcode build, so run it natively.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - name: Checkout
@@ -176,25 +176,6 @@ jobs:
             -miphoneos-version-min=17.4 \
             -Isrc/compatibility/shims/ios/appkit \
             src/compatibility/shims/ios/appkit/MosaicAppKitRuntime.m
-      - name: Setup FastCi
-        id: fastci
-        uses: seregonwar/FastCi@v0.2.0
-        with:
-          version: v0.2.0
-          cache-enable: 'true'
-          cache-key-prefix: mosaic-aot
-          enable-cmake-launcher: 'false'
-          verify-inputs: sample
-          remote-cache: ${{ vars.FASTCI_REMOTE_CACHE }}
-          remote-token: ${{ secrets.FASTCI_REMOTE_TOKEN }}
-      - name: Setup FastCi Xcode wrappers
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash scripts/setup_fastci_xcode.sh \
-            "${{ steps.fastci.outputs.fastci-path }}" \
-            "${{ steps.fastci.outputs.cache-dir }}" \
-            "$RUNNER_TEMP/fastci-xcode"
       - name: Prepare generated graphics facades
         shell: bash
         run: |
@@ -214,16 +195,7 @@ jobs:
             -configuration Debug \
             -sdk iphoneos \
             CODE_SIGNING_ALLOWED=NO \
-            CLANG_ENABLE_EXPLICIT_MODULES_WITH_COMPILER_LAUNCHER=YES \
-            C_COMPILER_LAUNCHER="$RUNNER_TEMP/fastci-xcode/clang" \
-            CXX_COMPILER_LAUNCHER="$RUNNER_TEMP/fastci-xcode/clang++" \
             build
-      - name: FastCi cache stats
-        if: always()
-        shell: bash
-        run: |
-          "${{ steps.fastci.outputs.fastci-path }}" cache stats \
-            --cache-dir "${{ steps.fastci.outputs.cache-dir }}"
 
   mobile-host-build:
     # SwiftTerm's pinned checkout needs the Swift 6.2+ toolchain from Xcode 26.
