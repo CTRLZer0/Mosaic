@@ -26,9 +26,11 @@
 #import "MosaicSandboxPermissionBroker.h"
 #import "MosaicSandboxPermissions.h"
 
+#if MOSAIC_ENABLE_STIKJIT
 extern "C" int32_t mosaic_stikjit_enable_for_process(
     int32_t targetPID, const char* pairingPath,
     const char* armedMarkerPath, const char* resultMarkerPath);
+#endif
 
 #if TARGET_OS_IOS
 
@@ -521,6 +523,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                     NSURL* jitResultURL = [requestDirectory URLByAppendingPathComponent:@"jit-result"];
                     [fileManager removeItemAtURL:armedURL error:nil];
                     [fileManager removeItemAtURL:jitResultURL error:nil];
+#if MOSAIC_ENABLE_STIKJIT
                     NSString* pairingPath = [NSHomeDirectory()
                         stringByAppendingPathComponent:@"Documents/StikJIT/pairingFile.plist"];
                     if (![fileManager fileExistsAtPath:pairingPath]) {
@@ -543,6 +546,11 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                             }
                         });
                     }
+#else
+                    [@"error: StikJIT support is disabled in this build\n"
+                        writeToURL:jitResultURL atomically:YES
+                        encoding:NSUTF8StringEncoding error:nil];
+#endif
                 }
             }
             if (![phase isEqualToString:lastPhase]) {

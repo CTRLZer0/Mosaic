@@ -46,6 +46,11 @@ add_executable(mosaic_mobile_host MACOSX_BUNDLE
     ${MOSAIC_MOBILE_HOST_HEADERS})
 target_include_directories(mosaic_mobile_host PRIVATE
     ${MOSAIC_MOBILE_HOST_INCLUDE_DIRS})
+if(MOSAIC_ENABLE_STIKJIT)
+    target_compile_definitions(mosaic_mobile_host PRIVATE MOSAIC_ENABLE_STIKJIT=1)
+else()
+    target_compile_definitions(mosaic_mobile_host PRIVATE MOSAIC_ENABLE_STIKJIT=0)
+endif()
 if(MOSAIC_ENABLE_SWIFTTERM)
     target_link_libraries(mosaic_mobile_host PRIVATE mosaic_swiftterm)
 endif()

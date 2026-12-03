@@ -38,6 +38,7 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
         src/runtime/android/MosaicAndroidGuestSession.mm)
 endif()
 
-list(APPEND MOSAIC_MOBILE_HOST_SWIFT_SOURCES
-    src/runtime/jit/MosaicStikJITBridge.swift
-)
+if(MOSAIC_ENABLE_STIKJIT)
+    list(APPEND MOSAIC_MOBILE_HOST_SWIFT_SOURCES
+        src/runtime/jit/MosaicStikJITBridge.swift)
+endif()
