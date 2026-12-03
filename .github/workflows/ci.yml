@@ -256,6 +256,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build-ios-ci
+          # Covers every Mosaic source and CMake input used by this app. Bump
+          # the trailing version when SwiftTerm or the build settings change.
           key: mobile-host-build-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'apps/mobile-host/**', 'src/**', 'tools/mosaic-qt-qpa/**', 'third_party/MosaicToolchain/**') }}
           restore-keys: |
             mobile-host-build-${{ runner.os }}-
@@ -277,6 +279,7 @@ jobs:
           remote-cache: ${{ vars.FASTCI_REMOTE_CACHE }}
           remote-token: ${{ secrets.FASTCI_REMOTE_TOKEN }}
       - name: Configure iPhoneOS host
+        if: steps.mobile-host-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -296,6 +299,7 @@ jobs:
             -DMOSAIC_FASTCI_CACHE_DIR="${{ steps.fastci.outputs.cache-dir }}" \
             -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
       - name: Build mobile host without signing
+        if: steps.mobile-host-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -308,6 +312,14 @@ jobs:
             SWIFT_OPTIMIZATION_LEVEL=-Onone \
             COMPILER_INDEX_STORE_ENABLE=NO \
             build
+      - name: Verify cached mobile host binary
+        if: steps.mobile-host-cache.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="build-ios-ci/apps/mobile-host/Debug-iphoneos/MosaicMobile.app/MosaicMobile"
+          test -f "$APP"
+          lipo -archs "$APP" | grep -qw arm64
       - name: FastCi cache stats
         if: always()
         shell: bash
