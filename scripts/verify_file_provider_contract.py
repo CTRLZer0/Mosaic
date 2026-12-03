@@ -111,7 +111,7 @@ def verify_shared_storage(root: Path) -> None:
     require(vfs, vfs_body, "MOSAICSharedVFSFilesURL")
     require(vfs, vfs_body, "MOSAICSharedVFSSharedURL")
 
-    cmake = root / "apps/mobile-host/CMakeLists.txt"
+    cmake = root / "apps/mobile-host/cmake/sources/Application.cmake"
     require(cmake, text(cmake), "../../src/platform/ios/MosaicSharedVFSStorage.m")
 
 

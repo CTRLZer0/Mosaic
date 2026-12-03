@@ -100,6 +100,8 @@ option(MOSAIC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(MOSAIC_TEST_NATIVE_UI "Run native AppKit tests that require WindowServer" OFF)
 option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
     "Build the archived experimental device-JIT coordinator/provider path" OFF)
+option(MOSAIC_ENABLE_STIKJIT
+    "Embed the StikJIT runner activation framework in the iOS host" ON)
 option(MOSAIC_ENABLE_XEC
     "Enable the external MosaicXEC execution backend contract" OFF)
 option(MOSAIC_ENABLE_XEC_METAL

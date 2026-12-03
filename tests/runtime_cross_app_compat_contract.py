@@ -57,7 +57,7 @@ class CrossAppCompatibilityContracts(unittest.TestCase):
         facade = source("src/compatibility/shims/ios/system/MosaicDlopenCompat.c")
         self.assertIn("static _Thread_local char MosaicSyntheticDlerror", facade)
         self.assertIn("char* dlerror(void)", facade)
-        self.assertIn("MosaicSetPolicyLoaderError(loadPath)", facade)
+        self.assertIn("MosaicSetPolicyLoaderError(policyLoadPath)", facade)
         self.assertIn("MosaicSetLoaderErrorText(reason)", facade)
 
     def test_guest_platform_rewrite_covers_every_load_command(self) -> None:

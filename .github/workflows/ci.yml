@@ -40,11 +40,16 @@ jobs:
           ninja --version
           clang --version
           swift --version
+      - name: Dependencies
+        run: |
+          brew install boost
+          echo "BOOST_ROOT=$(brew --prefix boost)" >> "$GITHUB_ENV"
       - name: Configure
         run: >-
           cmake -B build -G Ninja
           -DMOSAIC_BUILD_TESTS=ON
           -DMOSAIC_BUILD_DBT=ON
+          -DBOOST_ROOT="$BOOST_ROOT"
           -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
           -DMOSAIC_WARNINGS_AS_ERRORS=ON
       - name: Build
@@ -89,6 +94,8 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
+          git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
+            --init --depth=1 third_party/MosaicToolchain
       - name: Validate extension plists
         run: |
           plutil -lint apps/mobile-host/config/MosaicMobile.entitlements
@@ -134,6 +141,8 @@ jobs:
           python3 tools/bootstrap_graphics_dependencies.py \
             --reset --only webgpu_headers
           python3 tools/prepare_graphics_facades.py --webgpu
+          python3 tools/shimgen/shimgen.py --empty \
+            --out-dir ios/MosaicAOT/.build/generated-shims
 
       - name: AOT runner iPhoneOS build
         shell: bash
@@ -178,6 +187,7 @@ jobs:
             -DMOSAIC_BUILD_HOST_TOOLS=OFF \
             -DMOSAIC_BUILD_LEGACY32=OFF \
             -DMOSAIC_ENABLE_LEGACY32_DBT=OFF \
+            -DMOSAIC_ENABLE_STIKJIT=OFF \
             -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
       - name: Build mobile host without signing
         shell: bash
@@ -254,7 +264,9 @@ jobs:
           otool -L "$QPA"
 
   tooling:
-    runs-on: ubuntu-latest
+    # The compatibility audit shells out to xcrun; the remaining contracts are
+    # portable Python checks and stay on the cheaper Linux runner.
+    runs-on: ${{ matrix.tool == 'audit' && 'macos-15' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -268,7 +280,7 @@ jobs:
           set -euo pipefail
           git init .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
@@ -287,7 +299,8 @@ jobs:
               python3 -m unittest scripts/test_audit_guest_compatibility.py
               ;;
             shimgen)
-              python3 tools/shimgen/shimgen.py --help
+              python3 tools/shimgen/shimgen.py --empty \
+                --out-dir "$RUNNER_TEMP/shimgen-smoke"
               python3 -m unittest tools/shimgen/test_shimgen.py
               ;;
             difftest)

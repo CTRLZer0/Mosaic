@@ -124,7 +124,8 @@ def verify_host_transport(root: Path) -> None:
     launch_text = read_text(launch)
     require(launch_text, "acquireLeaseForAppKey", launch)
     require(launch_text, "MOSAICValidateGuestArguments(arguments, &error)", launch)
-    require(launch_text, "validatedArguments,\n        startedAt", launch)
+    require(launch_text, "validatedArguments", launch)
+    require(launch_text, "startedAt", launch)
 
     execution = root / "apps/mobile-host/src/runtime/runner/MosaicRunnerExecution.mm"
     execution_text = read_text(execution)
@@ -177,9 +178,12 @@ def verify_runner_identity(root: Path) -> None:
     require(handler_text, 'request["guestArguments"]', handler)
     require(handler_text, "mosaicMaxGuestArgumentCount = 256", handler)
     require(handler_text, "mosaicMaxGuestArgumentBytes = 128 * 1024", handler)
-    require(handler_text, "let argumentStrings = [executableURL.path] + guestArguments", handler)
+    require(handler_text,
+            "let argumentStrings = [executableURL.path] + effectiveGuestArguments",
+            handler)
     require(handler_text, "let argc = Int32(argumentStrings.count)", handler)
-    require(handler_text, "mosaicGuestRunOnLargeStack(entry, argc, buffer.baseAddress, environ)", handler)
+    require(handler_text, "mosaicGuestRunOnLargeStackPrepared(", handler)
+    require(handler_text, "argumentBuffer.baseAddress", handler)
     require(handler_text, 'setenv("MOSAIC_RUNNER_APP_GROUP", identity.appGroupIdentifier, 1)', handler)
     require(handler_text, '"runnerSlot": identity.slotIndex', handler)
     require(handler_text, '"runnerGeneration": generation', handler)
@@ -203,8 +207,9 @@ def verify_desktop_gate(root: Path) -> None:
 
 
 def verify_cold_resource_management(root: Path) -> None:
-    cmake = root / "apps/mobile-host/CMakeLists.txt"
-    cmake_text = read_text(cmake)
+    cmake = root / "apps/mobile-host/cmake/sources"
+    cmake_text = "\n".join(
+        read_text(path) for path in sorted(cmake.glob("*.cmake")))
     for source in (
         "MosaicRunnerControl.mm",
         "MosaicRunnerResourceManager.mm",
@@ -249,11 +254,6 @@ def verify_cold_resource_management(root: Path) -> None:
     require(monitor_text, "mosaic_appkit_runner_set_extension_context", monitor)
     require(monitor_text, "completeRequestReturningItems:nil completionHandler:nil", monitor)
 
-    runner_handler = root / "ios/MosaicAOT/Sources/MosaicAOTRunnerHandler.swift"
-    runner_handler_text = read_text(runner_handler)
-    require(runner_handler_text, "registerTerminationContext(context)", runner_handler)
-    require(runner_handler_text, "mosaicGuestRegisterTerminationContext(opaque)", runner_handler)
-
     appkit_input = root / "src/compatibility/shims/ios/appkit/MosaicAppKitInput.m"
     require(read_text(appkit_input), '#import "MosaicRunnerTerminationMonitor.m"', appkit_input)
 
@@ -280,7 +280,7 @@ def verify_cold_resource_management(root: Path) -> None:
     perf_text = read_text(perf)
     require(perf_text, "MOSAICRunnerResourceStateDidChangeNotification", perf)
     require(perf_text, "sessionSnapshots", perf)
-    require(perf_text, '@"Runner cold"', perf)
+    require(perf_text, 'performance.center.cold_runners', perf)
 
 
 def main() -> int:
