@@ -74,20 +74,38 @@ fastci cache gc --max-mb 4096 --cache-dir <MOSAIC_FASTCI_CACHE_DIR>
 
 ## GitHub Actions
 
-The main macOS CMake job uses the FastCi action before configuring:
+The main macOS CMake job and the manual `FastCi` workflow both install the
+FastCi action, restore the local CAS through `actions/cache`, and feed the
+installed binary/cache into Mosaic's CMake module:
 
 ```yaml
 - uses: seregonwar/FastCi@v0.2.0
+  id: fastci
   with:
-    enable-cmake-launcher: 'true'
-    verify-inputs: sample
+    version: v0.2.0
+    cache-enable: 'true'
     cache-key-prefix: mosaic-cmake
+    enable-cmake-launcher: 'false'
+    verify-inputs: sample
+    remote-cache: ${{ vars.FASTCI_REMOTE_CACHE }}
+    remote-token: ${{ secrets.FASTCI_REMOTE_TOKEN }}
+
+- run: >-
+    cmake -B build -G Ninja
+    -DMOSAIC_USE_FASTCI=ON
+    -DMOSAIC_FASTCI_EXECUTABLE="${{ steps.fastci.outputs.fastci-path }}"
+    -DMOSAIC_FASTCI_CACHE_DIR="${{ steps.fastci.outputs.cache-dir }}"
 ```
 
-The action exports the launcher variables, restores the local CAS through
-`actions/cache`, and optionally forwards `FASTCI_REMOTE_CACHE` and
-`FASTCI_REMOTE_TOKEN`. Because the variables are already set when CMake runs,
-`MOSAIC_USE_FASTCI=AUTO` leaves the action's configuration untouched.
+The action's cache key is scoped per runner OS/architecture and commit SHA,
+with a restore-key prefix, so the first run after a change is cold and later
+runs restore the previous CAS. `FASTCI_REMOTE_CACHE` and
+`FASTCI_REMOTE_TOKEN` are optional repository variables/secrets; when present
+they enable a shared Remote CAS (read-only automatically on pull requests).
+
+FastCi applies to CMake/Ninja C, C++ and Objective-C compilation. Xcode
+(`xcodebuild`, the iOS host, Qt QPA) and SwiftPM jobs do not use compiler
+launchers and therefore keep their native build paths.
 
 ## Known limits
 

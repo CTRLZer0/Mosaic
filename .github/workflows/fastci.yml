@@ -46,9 +46,12 @@ jobs:
         uses: seregonwar/FastCi@v0.2.0
         with:
           version: v0.2.0
-          cache-enable: 'false'
+          cache-enable: 'true'
+          cache-key-prefix: mosaic-fastci-validation
           enable-cmake-launcher: 'false'
           verify-inputs: sample
+          remote-cache: ${{ vars.FASTCI_REMOTE_CACHE }}
+          remote-token: ${{ secrets.FASTCI_REMOTE_TOKEN }}
           run-doctor: 'true'
 
       - name: Configure
