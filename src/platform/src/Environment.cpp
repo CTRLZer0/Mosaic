@@ -23,6 +23,7 @@ extern char** environ;
 namespace mosaic::platform {
 namespace {
 
+#if defined(_WIN32)
 std::mutex& environmentMutex() {
     static std::mutex mutex;
     return mutex;
@@ -46,6 +47,7 @@ void rebuildCacheLocked() {
     }
     cache.push_back(nullptr);
 }
+#endif  // _WIN32
 
 }  // namespace
 
