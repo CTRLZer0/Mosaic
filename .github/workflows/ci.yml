@@ -210,6 +210,7 @@ jobs:
             -configuration Debug \
             -sdk iphoneos \
             CODE_SIGNING_ALLOWED=NO \
+            CLANG_ENABLE_EXPLICIT_MODULES_WITH_COMPILER_LAUNCHER=YES \
             C_COMPILER_LAUNCHER="$RUNNER_TEMP/fastci-xcode/clang" \
             CXX_COMPILER_LAUNCHER="$RUNNER_TEMP/fastci-xcode/clang++" \
             build
@@ -401,6 +402,7 @@ jobs:
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
+            CLANG_ENABLE_EXPLICIT_MODULES_WITH_COMPILER_LAUNCHER=YES \
             C_COMPILER_LAUNCHER="$RUNNER_TEMP/fastci-xcode/clang" \
             CXX_COMPILER_LAUNCHER="$RUNNER_TEMP/fastci-xcode/clang++" \
             build

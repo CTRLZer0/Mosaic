@@ -125,8 +125,12 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(NSString* bundlePath,
 
     const BOOL nativeMobileGuest = IsNativeMobileGuest(bundlePath);
     NSString* legacyArchitecture = nil;
+#if MOSAIC_BUILD_LEGACY32
     const BOOL legacy32Guest = nativeMobileGuest &&
         MOSAICBundleUsesLegacyARM32(bundlePath, &legacyArchitecture, nil);
+#else
+    const BOOL legacy32Guest = NO;
+#endif
     NSString* architecture = legacy32Guest
         ? legacyArchitecture
         : MOSAICDetectArchitecture(bundlePath);
@@ -210,6 +214,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(NSString* bundlePath,
         [MOSAICLibraryManager.sharedManager entryForBundlePath:bundlePath];
     if (libraryEntry.entryID.length > 0) trustedOptions[@"sandboxEntryID"] = libraryEntry.entryID;
 
+#if MOSAIC_BUILD_LEGACY32
     if (legacy32Guest) {
         MOSAICLegacy32PreparedArtifact* legacyArtifact = MOSAICPrepareLegacy32Artifact(
             bundlePath,
@@ -250,6 +255,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(NSString* bundlePath,
             outputHandler,
             terminationHandler);
     }
+#endif
 
     NSString* cacheTag = [NSString stringWithFormat:@"slot%lu", (unsigned long)lease.slotIndex];
     NSString* dylibPath = MOSAICPrepareSignedGuestDylib(

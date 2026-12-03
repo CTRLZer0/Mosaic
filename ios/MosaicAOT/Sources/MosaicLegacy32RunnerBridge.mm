@@ -9,6 +9,8 @@
  */
 #import <Foundation/Foundation.h>
 
+#include <mosaic/appkit/UIKitPresenter.h>
+
 #include <algorithm>
 #include <climits>
 #include <cstdint>
@@ -373,3 +375,8 @@ extern "C" int32_t MosaicLegacy32RunPreparedGuest(
     if (errorBuffer != nullptr && errorCapacity > 0U) errorBuffer[0] = '\0';
     return result.exitCode;
 }
+
+// The AOT runner is an app extension and has no UIApplication scene of its
+// own. The legacy32 platform runtime calls this hook from its cooperative main
+// loop; presentation is owned by the host app, so pumping is a no-op here.
+extern "C" void MosaicUIKitPresenterPumpEvents(void) {}

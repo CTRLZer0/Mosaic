@@ -26,7 +26,8 @@ function(_mosaic_disable_fastci_launchers)
             CMAKE_C_LINKER_LAUNCHER
             CMAKE_CXX_LINKER_LAUNCHER
             CMAKE_XCODE_ATTRIBUTE_C_COMPILER_LAUNCHER
-            CMAKE_XCODE_ATTRIBUTE_CXX_COMPILER_LAUNCHER)
+            CMAKE_XCODE_ATTRIBUTE_CXX_COMPILER_LAUNCHER
+            CMAKE_XCODE_ATTRIBUTE_CLANG_ENABLE_EXPLICIT_MODULES_WITH_COMPILER_LAUNCHER)
         unset(${_variable} CACHE)
     endforeach()
     unset(MOSAIC_FASTCI_LAUNCHER_ACTIVE CACHE)
@@ -176,6 +177,10 @@ function(mosaic_configure_fastci)
             set(CMAKE_XCODE_ATTRIBUTE_CXX_COMPILER_LAUNCHER
                 "${_mosaic_fastci_xcode_dir}/clang++" CACHE STRING "" FORCE)
         endif()
+        # Xcode 26 refuses to combine a compiler launcher with explicit module
+        # builds unless this is explicitly acknowledged.
+        set(CMAKE_XCODE_ATTRIBUTE_CLANG_ENABLE_EXPLICIT_MODULES_WITH_COMPILER_LAUNCHER
+            YES CACHE STRING "" FORCE)
     endif()
 
     set(CMAKE_C_COMPILER_LAUNCHER "${_mosaic_fastci_launcher}" CACHE STRING
