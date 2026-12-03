@@ -2,8 +2,10 @@
 
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
-#import <AppKit/AppKit.h>
 #import <TargetConditionals.h>
+#if TARGET_OS_OSX
+#import <AppKit/AppKit.h>
+#endif
 #import <objc/message.h>
 #import <objc/runtime.h>
 

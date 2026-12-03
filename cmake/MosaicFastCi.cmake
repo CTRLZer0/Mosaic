@@ -165,9 +165,6 @@ function(mosaic_configure_fastci)
         file(MAKE_DIRECTORY "${_mosaic_fastci_xcode_dir}")
         _mosaic_fastci_write_xcode_wrapper(clang "${CMAKE_C_COMPILER}")
         _mosaic_fastci_write_xcode_wrapper(clang++ "${CMAKE_CXX_COMPILER}")
-        if(CMAKE_Swift_COMPILER)
-            _mosaic_fastci_write_xcode_wrapper(swiftc "${CMAKE_Swift_COMPILER}")
-        endif()
         if(EXISTS "${_mosaic_fastci_xcode_dir}/clang")
             set(CMAKE_XCODE_ATTRIBUTE_CC
                 "${_mosaic_fastci_xcode_dir}/clang" CACHE STRING "" FORCE)
@@ -175,10 +172,6 @@ function(mosaic_configure_fastci)
         if(EXISTS "${_mosaic_fastci_xcode_dir}/clang++")
             set(CMAKE_XCODE_ATTRIBUTE_CXX
                 "${_mosaic_fastci_xcode_dir}/clang++" CACHE STRING "" FORCE)
-        endif()
-        if(EXISTS "${_mosaic_fastci_xcode_dir}/swiftc")
-            set(CMAKE_XCODE_ATTRIBUTE_SWIFT_EXEC
-                "${_mosaic_fastci_xcode_dir}/swiftc" CACHE STRING "" FORCE)
         endif()
     endif()
 

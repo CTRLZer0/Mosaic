@@ -212,7 +212,6 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CC="$RUNNER_TEMP/fastci-xcode/clang" \
             CXX="$RUNNER_TEMP/fastci-xcode/clang++" \
-            SWIFT_EXEC="$RUNNER_TEMP/fastci-xcode/swiftc" \
             build
       - name: FastCi cache stats
         if: always()
