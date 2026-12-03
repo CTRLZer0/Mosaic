@@ -1,0 +1,112 @@
+name: Crash or hang
+description: Report a host crash, guest crash, hang, or unsafe runtime behavior.
+title: "[Crash]: "
+labels: ["crash", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for host crashes, guest crashes, hangs, force-quits,
+        AOT/Legacy32 failures, or a launch flow that makes the host unstable.
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - iPadOS / iOS host
+        - macOS host
+        - Windows host
+        - CLI runtime
+        - AOT runner
+        - Legacy32 runner
+    validations:
+      required: true
+
+  - type: input
+    id: build
+    attributes:
+      label: Mosaic build
+      description: Nightly tag, release tag, commit SHA, and whether it is a local or CI build.
+      placeholder: "nightly-20261203-gabcdef0, main@abcdef0, local Release"
+    validations:
+      required: true
+
+  - type: textarea
+    id: guest
+    attributes:
+      label: Guest application
+      description: Include bundle identifier, architecture, guest OS version, and the entry point you used.
+      placeholder: |
+        Bundle / app:
+        Guest architecture: arm64 / arm64e / armv7 / CLI
+        Guest OS version:
+        Entry point: launch / CLI / AOT / Legacy32
+    validations:
+      required: true
+
+  - type: dropdown
+    id: operation
+    attributes:
+      label: Operation that triggered the crash
+      options:
+        - Install / stage bundle
+        - Launch / first frame
+        - Loader / Mach-O import
+        - UI / window presentation
+        - Graphics / Metal / OpenGL / Vulkan / WebGPU
+        - Input / keyboard / pointer
+        - Filesystem / VFS
+        - Networking / XPC / services
+        - AOT compilation
+        - Legacy32 translation
+        - Audio
+        - Shutdown / relaunch
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Exact reproduction path
+      description: Start from installation or build and include every action before the crash.
+      placeholder: |
+        1. Install ...
+        2. Launch ...
+        3. Select ...
+        4. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: crash_behavior
+    attributes:
+      label: Crash behavior
+      description: Describe the visible state, whether the host or guest exits, and how often it happens.
+      placeholder: |
+        Host state:
+        Guest state:
+        Force quit required:
+        Frequency:
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Paste crash reports, Console/lldb output, terminal logs, screenshots, or CI links.
+      render: text
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety checks
+      options:
+        - label: I can reproduce this on a local or offline setup.
+          required: true
+        - label: I did not use this against online services or accounts I do not own.
+          required: true
+        - label: I am willing to retest with a smaller workload or diagnostic build if requested.
+          required: true

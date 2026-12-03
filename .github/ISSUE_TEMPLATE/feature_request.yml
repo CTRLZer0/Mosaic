@@ -1,0 +1,75 @@
+name: Feature request
+description: Propose a Mosaic capability or workflow improvement.
+title: "[Feature]: "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Feature requests should describe a concrete interoperability, runtime,
+        tooling, or developer workflow. Explain which host and guest paths are
+        involved.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Mobile host (iPadOS / iOS)
+        - macOS host
+        - Windows host backend
+        - Runtime core / loader
+        - Legacy32 / AOT execution
+        - Graphics backend
+        - Qt QPA
+        - VFS / filesystem
+        - Networking / XPC / services
+        - Sandbox / permissions
+        - CLI runtime / toolchain packages
+        - Build / release / CI
+        - Documentation
+        - Localization
+    validations:
+      required: true
+
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Workflow or problem
+      description: What are you trying to do, and where does the current runtime or tooling slow you down?
+      placeholder: "I want to ... because ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the user-facing behavior, runtime contract, or build/release change.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Mention existing workarounds, related components, or why the current path is not enough.
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: How should it be verified?
+      description: List expected tests, manual host/guest checks, or documentation updates.
+      placeholder: |
+        - Unit or integration test:
+        - Host check:
+        - Guest workload:
+        - Documentation:
+
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Use scope
+      options:
+        - label: This request is about software I am legally allowed to run and does not ask for piracy, DRM circumvention, or unauthorized access.
+          required: true

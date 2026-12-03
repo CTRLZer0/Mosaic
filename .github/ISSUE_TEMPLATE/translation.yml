@@ -1,0 +1,54 @@
+name: Translation or localization
+description: Report missing, broken, or incomplete localization.
+title: "[i18n]: "
+labels: ["localization", "needs-triage"]
+body:
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language
+      options:
+        - English (en)
+        - Arabic (ar)
+        - German (de)
+        - Spanish (es)
+        - French (fr)
+        - Italian (it)
+        - Japanese (ja)
+        - Korean (ko)
+        - Dutch (nl)
+        - Polish (pl)
+        - Portuguese, Brazil (pt-BR)
+        - Russian (ru)
+        - Turkish (tr)
+        - Chinese, Simplified (zh-Hans)
+        - Chinese, Traditional (zh-Hant)
+        - New language
+    validations:
+      required: true
+
+  - type: textarea
+    id: issue
+    attributes:
+      label: Localization issue
+      description: Describe missing keys, incorrect wording, stale manifest data, broken formatting, or font/glyph problems.
+      placeholder: "Screen, key, current text, expected text"
+    validations:
+      required: true
+
+  - type: textarea
+    id: files
+    attributes:
+      label: Affected files or keys
+      placeholder: |
+        locales/it.json
+        settings.runtime.example_key
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification
+      value: |
+        - [ ] `python3 scripts/validate_locales.py`
+        - [ ] Locale manifest updated if languages or embedding changed
+        - [ ] Language switch checked on the host

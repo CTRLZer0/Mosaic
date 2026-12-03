@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Build and test guide
+    url: https://github.com/CTRLZer0/Mosaic/blob/main/README.md#build
+    about: Review the host build, test, and iOS packaging commands.
+  - name: Compatibility workflow
+    url: https://github.com/CTRLZer0/Mosaic/blob/main/docs/compatibility-workflow.md
+    about: Check how compatibility evidence and guest validation are collected.
+  - name: Testing strategy
+    url: https://github.com/CTRLZer0/Mosaic/blob/main/docs/testing-strategy.md
+    about: Review the expected test layers before reporting a regression.

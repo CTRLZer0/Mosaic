@@ -1,0 +1,332 @@
+name: Nightly
+
+on:
+  schedule:
+    # GitHub cron is UTC. Preflight runs at 22:00 Europe/Rome and skips the
+    # other entry, so DST changes do not move the nightly.
+    - cron: "0 20 * * *"
+    - cron: "0 21 * * *"
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Create the nightly release as a draft
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: Mark the nightly release as a prerelease
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mosaic-nightly
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Resolve nightly identity
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.identity.outputs.should_run }}
+      tag: ${{ steps.identity.outputs.tag }}
+      title: ${{ steps.identity.outputs.title }}
+      date: ${{ steps.identity.outputs.date }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve nightly tag
+        id: identity
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
+            hour="$(TZ=Europe/Rome date +%H)"
+            if [ "${hour}" != "22" ]; then
+              echo "Skipping scheduled run: Europe/Rome hour is ${hour}, expected 22."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          date="$(TZ=Europe/Rome date +%Y%m%d)"
+          short="$(git rev-parse --short=7 HEAD)"
+          tag="nightly-${date}-g${short}"
+
+          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
+            echo "Nightly tag ${tag} already exists."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          same_commit="$(
+            git ls-remote --tags origin |
+              awk '{print $2}' |
+              sed 's#^refs/tags/##' |
+              grep -E "^nightly-[0-9]{8}-g${short}$" |
+              head -n 1 || true
+          )"
+          if [ -n "${same_commit}" ]; then
+            echo "Commit ${short} is already published as ${same_commit}."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "date=${date}" >> "$GITHUB_OUTPUT"
+          echo "title=Mosaic Nightly ${date} (g${short})" >> "$GITHUB_OUTPUT"
+
+  ios-ipa:
+    name: Build unsigned iOS/iPadOS IPA
+    needs: preflight
+    if: needs.preflight.outputs.should_run == 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      MOSAIC_QT_SMOKE_VERSION: 6.8.3
+      TAG: ${{ needs.preflight.outputs.tag }}
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
+            --init --depth=1 third_party/MosaicToolchain third_party/SwiftTerm third_party/xz
+
+      - name: Select newest Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          XCODE_APP="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort | tail -1)"
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Cache Qt SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: qt-nightly-${{ runner.os }}-${{ runner.arch }}-${{ env.MOSAIC_QT_SMOKE_VERSION }}
+
+      - name: Install exact Qt SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$(find "$RUNNER_TEMP/Qt" -path '*/lib/cmake/Qt6/Qt6Config.cmake' -print -quit 2>/dev/null)" ]; then
+            python3 -m venv "$RUNNER_TEMP/aqt-venv"
+            "$RUNNER_TEMP/aqt-venv/bin/python" -m pip install \
+              --disable-pip-version-check aqtinstall
+            "$RUNNER_TEMP/aqt-venv/bin/aqt" install-qt mac desktop \
+              "$MOSAIC_QT_SMOKE_VERSION" clang_64 --outputdir "$RUNNER_TEMP/Qt"
+          fi
+          QT_CONFIG="$(find "$RUNNER_TEMP/Qt" -path '*/lib/cmake/Qt6/Qt6Config.cmake' -print -quit)"
+          test -n "$QT_CONFIG"
+          QT_PREFIX="${QT_CONFIG%/lib/cmake/Qt6/Qt6Config.cmake}"
+          echo "MOSAIC_QT_SDK_ROOTS=$RUNNER_TEMP/Qt" >> "$GITHUB_ENV"
+
+      - name: Configure iPhoneOS host
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-ios -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.4 \
+            -DMOSAIC_BUILD_TESTS=OFF \
+            -DMOSAIC_BUILD_EXAMPLES=OFF \
+            -DMOSAIC_BUILD_HOST_TOOLS=OFF \
+            -DMOSAIC_BUILD_LEGACY32=OFF \
+            -DMOSAIC_ENABLE_LEGACY32_DBT=OFF \
+            -DMOSAIC_ENABLE_STIKJIT=OFF \
+            -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
+
+      - name: Build mobile host
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project build-ios/Mosaic.xcodeproj \
+            -target mosaic_mobile_host \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="build-ios/apps/mobile-host/Release-iphoneos/MosaicMobile.app"
+          test -d "$APP"
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          IPA="Mosaic-ios-arm64-${TAG}.ipa"
+          zip -qry "$IPA" Payload
+          shasum -a 256 "$IPA" > "$IPA.sha256"
+          ls -lh "$IPA"
+
+      - name: Upload iOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: |
+            Mosaic-ios-arm64-*.ipa
+            Mosaic-ios-arm64-*.ipa.sha256
+          if-no-files-found: error
+
+  macos-tools:
+    name: Build macOS host tools
+    needs: preflight
+    if: needs.preflight.outputs.should_run == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.preflight.outputs.tag }}
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
+            --init --depth=1 third_party/MosaicToolchain third_party/xz
+
+      - name: Select newest Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          XCODE_APP="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort | tail -1)"
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP"
+          fi
+          xcodebuild -version
+
+      - name: Configure host tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-tools -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMOSAIC_BUILD_TESTS=OFF \
+            -DMOSAIC_BUILD_EXAMPLES=OFF \
+            -DMOSAIC_BUILD_HOST_TOOLS=ON \
+            -DMOSAIC_BUILD_LEGACY32=OFF \
+            -DMOSAIC_BUILD_DBT=OFF \
+            -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
+
+      - name: Build host tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build-tools --parallel \
+            --target mosaic_run mosaic_compat mosaic_macho_patch
+
+      - name: Package host tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist/bin
+          for name in mosaic-run mosaic-compat mosaic-macho-patch; do
+            path="$(find build-tools -type f -name "$name" | head -n 1)"
+            test -n "$path"
+            test -x "$path"
+            cp "$path" "dist/bin/$name"
+          done
+          cp README.md dist/README.md
+          tar -czf "Mosaic-macos-arm64-${TAG}.tar.gz" -C dist .
+          shasum -a 256 "Mosaic-macos-arm64-${TAG}.tar.gz" > "Mosaic-macos-arm64-${TAG}.tar.gz.sha256"
+          ls -lh Mosaic-macos-arm64-*.tar.gz
+
+      - name: Upload macOS tools artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-tools
+          path: |
+            Mosaic-macos-arm64-*.tar.gz
+            Mosaic-macos-arm64-*.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Publish nightly release
+    needs: [preflight, ios-ipa, macos-tools]
+    if: |
+      needs.preflight.outputs.should_run == 'true' &&
+      needs.ios-ipa.result == 'success' &&
+      needs.macos-tools.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Prepare release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - name: Write release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          Automated nightly build from \`main\`.
+
+          - Commit: \`${GITHUB_SHA}\`
+          - Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          - iOS/iPadOS IPA: unsigned development build (arm64)
+          - macOS host tools: unsigned development build (arm64)
+
+          Nightly artifacts are immutable snapshots for testing. They are not
+          signed distribution builds.
+          EOF
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          TITLE: ${{ needs.preflight.outputs.title }}
+          DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
+          PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags=()
+          if [ "${DRAFT}" = "true" ]; then flags+=(--draft); fi
+          if [ "${PRERELEASE}" = "true" ]; then flags+=(--prerelease); fi
+          gh release create "${TAG}" release-assets/* \
+            --target "${GITHUB_SHA}" \
+            --title "${TITLE}" \
+            --notes-file release-notes.md \
+            "${flags[@]}"

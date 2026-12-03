@@ -1,0 +1,116 @@
+name: Bug report
+description: Report a reproducible Mosaic problem.
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Mosaic is an experimental
+        compatibility runtime: include the host, the guest workload, and the
+        exact build you tested so the report can be reproduced.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which area is affected?
+      options:
+        - Mobile host (iPadOS / iOS)
+        - macOS host
+        - Windows host backend
+        - Runtime core / loader
+        - Legacy32 / AOT execution
+        - Graphics (Metal / OpenGL / Vulkan / WebGPU)
+        - Qt QPA
+        - VFS / filesystem
+        - Networking / XPC / services
+        - Sandbox / permissions
+        - CLI runtime / toolchain packages
+        - Build / CI
+        - Documentation
+        - Localization
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Nightly tag, release tag, commit SHA, or branch name.
+      placeholder: "nightly-20261203-gabcdef0, main@abcdef0, or local branch name"
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include host OS/device, toolchain, guest details, and whether this is a nightly, release, or local build.
+      placeholder: |
+        Host: iPadOS 26.2 / macOS 26.6 / Windows 11
+        Device / CPU:
+        Xcode / Swift:
+        Mosaic build: nightly or local
+        Guest app / bundle:
+        Guest architecture:
+        Graphics backend:
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: List the shortest reliable path that triggers the issue.
+      placeholder: |
+        1. Build or install ...
+        2. Launch ...
+        3. Open ...
+        4. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should Mosaic have done instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened? Include exact errors, screenshots, logs, or terminal output if available.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and diagnostics
+      description: Paste host logs, guest logs, crash reports, screenshots, or CI links.
+      render: text
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: Checks already tried
+      description: Mark or describe anything you already ran.
+      value: |
+        - [ ] `cmake -S . -B build -DMOSAIC_BUILD_TESTS=ON`
+        - [ ] `cmake --build build --parallel`
+        - [ ] `ctest --test-dir build --output-on-failure`
+        - [ ] Reproduced on a clean checkout
+        - [ ] Attached a CI run or log bundle
+
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Use scope
+      description: Mosaic is intended for interoperability, research, preservation, and software you are allowed to run.
+      options:
+        - label: This report is about software I am legally allowed to run and does not request piracy, DRM circumvention, or unauthorized access.
+          required: true
