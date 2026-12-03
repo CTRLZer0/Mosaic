@@ -5,9 +5,6 @@ name: FastCi
 # while this job proves cold and warm cache behavior on a real runner.
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - ci/fastci-validation
 
 permissions:
   contents: read
