@@ -1,7 +1,9 @@
 #include <iostream>
 
+#if defined(__APPLE__)
 #include <objc/message.h>
 #include <objc/runtime.h>
+#endif
 
 #include <mosaic/appkit/AppKitCompat.h>
 #include <mosaic/core/Log.h>
@@ -76,6 +78,7 @@ int main() {
     require(compat.presentationBackend() == appkit::PresentationBackend::Headless,
             "macOS tests select the headless window presenter");
 
+#if defined(__APPLE__)
     struct GuestPoint {
         double x;
         double y;
@@ -120,6 +123,7 @@ int main() {
             "NSTextField preserves its guest string value");
     require(compat.attachedViewCount() == 1,
             "NSView.addSubview reaches the selected backend");
+#endif
 
     input::InputSubsystem input;
     input.postEvent({input::EventType::PointerDown, input::PointerType::Mouse, 10.0, 12.0});

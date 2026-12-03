@@ -1,4 +1,4 @@
-mosaic_add_module(mosaic_process DEPS core vfs)
+mosaic_add_module(mosaic_process DEPS core platform vfs)
 
 if(APPLE)
     find_library(MOSAIC_COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)

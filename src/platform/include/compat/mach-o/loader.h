@@ -105,8 +105,12 @@ struct entry_point_command {
     uint64_t stacksize;
 };
 
+union lc_str {
+    uint32_t offset;
+};
+
 struct dylib {
-    uint32_t name;
+    union lc_str name;
     uint32_t timestamp;
     uint32_t current_version;
     uint32_t compatibility_version;

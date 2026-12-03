@@ -151,6 +151,21 @@ ctest --test-dir build --output-on-failure
 
 Multi-config generators such as Visual Studio may additionally require `--config RelWithDebInfo` and `ctest -C RelWithDebInfo`.
 
+### FastCi compiler cache
+
+Host builds can use [FastCi](https://github.com/seregonwar/FastCi) as a
+drop-in compiler cache. CMake picks it up automatically when `fastci` is on
+`PATH`, or it can be selected explicitly:
+
+```bash
+cmake -S . -B build -G Ninja \
+  -DMOSAIC_USE_FASTCI=ON \
+  -DMOSAIC_FASTCI_EXECUTABLE=/path/to/fastci
+```
+
+FastCi is optional and never changes targets or source files. See
+[docs/fastci.md](docs/fastci.md) for cache, Remote CAS, CI and MSVC limits.
+
 ### iOS / iPadOS host
 
 A signed device build can be produced from macOS with:

@@ -1,7 +1,8 @@
 find_package(ZLIB REQUIRED)
 find_package(SQLite3 REQUIRED)
 mosaic_add_module(mosaic_legacy32 DEPS core loader vfs appkit objc platform nib)
-target_link_libraries(mosaic_legacy32 PUBLIC ZLIB::ZLIB SQLite::SQLite3)
+target_link_libraries(mosaic_legacy32 PUBLIC
+    ZLIB::ZLIB SQLite::SQLite3 Mosaic::DependencyEngine)
 
 if(APPLE)
     find_library(MOSAIC_LEGACY32_FOUNDATION_FRAMEWORK Foundation REQUIRED)

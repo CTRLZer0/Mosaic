@@ -1,0 +1,94 @@
+name: FastCi
+
+# Dedicated validation for the FastCi compiler-cache integration. It is kept
+# separate from ci.yml so the repository's default CI can stay tool-minimal
+# while this job proves cold and warm cache behavior on a real runner.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ci/fastci-validation
+
+permissions:
+  contents: read
+
+env:
+  CMAKE_GENERATOR: Ninja
+
+jobs:
+  cmake-fastci:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update --init --recursive --depth=1
+
+      - name: Toolchain
+        run: |
+          cmake --version
+          ninja --version
+          clang --version
+          swift --version
+
+      - name: Setup FastCi
+        id: fastci
+        uses: seregonwar/FastCi@v0.2.0
+        with:
+          version: v0.2.0
+          cache-enable: 'false'
+          enable-cmake-launcher: 'false'
+          verify-inputs: sample
+          run-doctor: 'true'
+
+      - name: Configure
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -G Ninja \
+            -DMOSAIC_BUILD_TESTS=ON \
+            -DMOSAIC_BUILD_DBT=ON \
+            -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF \
+            -DMOSAIC_WARNINGS_AS_ERRORS=ON \
+            -DMOSAIC_USE_FASTCI=ON \
+            -DMOSAIC_FASTCI_EXECUTABLE="${{ steps.fastci.outputs.fastci-path }}" \
+            -DMOSAIC_FASTCI_CACHE_DIR="${{ steps.fastci.outputs.cache-dir }}"
+          grep -E 'FastCi|CMAKE_CXX_COMPILER_LAUNCHER' build/CMakeCache.txt | head -5
+
+      - name: Build (cold cache)
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Cache stats (cold)
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${{ steps.fastci.outputs.fastci-path }}" cache stats \
+            --cache-dir "${{ steps.fastci.outputs.cache-dir }}"
+
+      - name: Warm rebuild (mosaic_core)
+        shell: bash
+        run: |
+          set -euo pipefail
+          find build -path '*mosaic_core.dir*' -name '*.o' -delete
+          cmake --build build --target mosaic_core --parallel
+          stats="$("${{ steps.fastci.outputs.fastci-path }}" cache stats \
+            --cache-dir "${{ steps.fastci.outputs.cache-dir }}")"
+          printf '%s\n' "$stats"
+          hits="$(printf '%s\n' "$stats" | awk '/^[[:space:]]*hits[[:space:]]/ {print $2; exit}')"
+          if [ -z "${hits:-}" ] || [ "$hits" -eq 0 ]; then
+            echo "::error::FastCi reported no cache hits during the warm rebuild"
+            exit 1
+          fi
+          echo "FastCi warm cache hits: $hits"

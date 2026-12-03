@@ -8,8 +8,8 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <GL/gl.h>
 #include <Windows.h>
+#include <GL/gl.h>
 #else
 #include <OpenGL/gl.h>
 #endif

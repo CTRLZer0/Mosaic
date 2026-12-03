@@ -69,7 +69,7 @@ int main() {
                 "consumer readiness is published cross-process");
         require(mosaic_input_ring_prepare_consumer_sleep(ring.get()) == 1,
                 "empty ready consumer arms for sleep");
-        require(__atomic_load_n(&ring->consumer_waiting, __ATOMIC_ACQUIRE) ==
+        require(MOSAIC_ATOMIC_LOAD(&ring->consumer_waiting, MOSAIC_ORDER_ACQUIRE) ==
                     MOSAIC_INPUT_RING_WAKE_ARMED,
                 "sleep handshake publishes ARMED");
 
@@ -78,20 +78,20 @@ int main() {
                 "producer publishes after consumer arms");
         require(mosaic_input_ring_claim_consumer_wakeup(ring.get()) == 1,
                 "first producer claims the idle-period doorbell");
-        require(__atomic_load_n(&ring->consumer_waiting, __ATOMIC_ACQUIRE) ==
+        require(MOSAIC_ATOMIC_LOAD(&ring->consumer_waiting, MOSAIC_ORDER_ACQUIRE) ==
                     MOSAIC_INPUT_RING_WAKE_POSTED,
                 "claimed doorbell transitions to POSTED");
         require(mosaic_input_ring_claim_consumer_wakeup(ring.get()) == 0,
                 "additional records cannot duplicate an in-flight doorbell");
 
         mosaic_input_ring_retry_consumer_wakeup(ring.get());
-        require(__atomic_load_n(&ring->consumer_waiting, __ATOMIC_ACQUIRE) ==
+        require(MOSAIC_ATOMIC_LOAD(&ring->consumer_waiting, MOSAIC_ORDER_ACQUIRE) ==
                     MOSAIC_INPUT_RING_WAKE_ARMED,
                 "failed notification can re-arm the next producer attempt");
         require(mosaic_input_ring_claim_consumer_wakeup(ring.get()) == 1,
                 "re-armed notification can be claimed again");
         mosaic_input_ring_consumer_did_wake(ring.get());
-        require(__atomic_load_n(&ring->consumer_waiting, __ATOMIC_ACQUIRE) ==
+        require(MOSAIC_ATOMIC_LOAD(&ring->consumer_waiting, MOSAIC_ORDER_ACQUIRE) ==
                     MOSAIC_INPUT_RING_WAKE_ACTIVE,
                 "consumer callback returns the handshake to ACTIVE");
     }
@@ -104,7 +104,7 @@ int main() {
                 "race test has pending work before sleep arm");
         require(mosaic_input_ring_prepare_consumer_sleep(ring.get()) == 0,
                 "consumer refuses sleep when the arm/recheck observes work");
-        require(__atomic_load_n(&ring->consumer_waiting, __ATOMIC_ACQUIRE) ==
+        require(MOSAIC_ATOMIC_LOAD(&ring->consumer_waiting, MOSAIC_ORDER_ACQUIRE) ==
                     MOSAIC_INPUT_RING_WAKE_ACTIVE,
                 "failed sleep arm clears the doorbell state");
         mosaic_input_ring_set_consumer_ready(ring.get(), 0);
@@ -158,7 +158,7 @@ int main() {
                 "critical reserve can fill the ring exactly");
         require(mosaic_input_ring_push(ring.get(), &critical) == 0,
                 "full ring never overwrites unread input");
-        require(__atomic_load_n(&ring->dropped_records, __ATOMIC_RELAXED) == 2,
+        require(MOSAIC_ATOMIC_LOAD(&ring->dropped_records, MOSAIC_ORDER_RELAXED) == 2,
                 "overflow diagnostics count rejected records");
     }
 

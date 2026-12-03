@@ -75,7 +75,7 @@ size_t writeDylibCommand(std::vector<uint8_t>& bytes, size_t offset,
     std::memset(dylib, 0, commandSize);
     dylib->cmd = command;
     dylib->cmdsize = static_cast<uint32_t>(commandSize);
-    dylib->dylib.name = sizeof(dylib_command);
+    dylib->dylib.name.offset = sizeof(dylib_command);
     std::memcpy(bytes.data() + offset + sizeof(dylib_command), name.data(), name.size());
     return commandSize;
 }

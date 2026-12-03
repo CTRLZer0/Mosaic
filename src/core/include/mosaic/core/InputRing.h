@@ -20,6 +20,8 @@
 #include <stddef.h>
 #include <string.h>
 
+#include <mosaic/core/AtomicCompat.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -92,6 +94,11 @@ typedef struct MosaicInputRing {
 #if defined(__cplusplus)
 static_assert(sizeof(MosaicInputRingRecord) == 168,
               "MosaicInputRingRecord ABI must remain fixed");
+#elif defined(_MSC_VER)
+/* MSVC C only exposes _Static_assert with /std:c11. The negative array size
+ * provides the same compile-time ABI check on the default C dialect. */
+typedef char mosaic_input_ring_record_size_must_be_168[
+    sizeof(MosaicInputRingRecord) == 168 ? 1 : -1];
 #else
 _Static_assert(sizeof(MosaicInputRingRecord) == 168,
                "MosaicInputRingRecord ABI must remain fixed");
@@ -103,7 +110,7 @@ static inline size_t mosaic_input_ring_bytes(void) {
 
 static inline int mosaic_input_ring_is_valid(const MosaicInputRing* ring) {
     if (ring == NULL) return 0;
-    const uint32_t magic = __atomic_load_n(&ring->magic, __ATOMIC_ACQUIRE);
+    const uint32_t magic = MOSAIC_ATOMIC_LOAD(&ring->magic, MOSAIC_ORDER_ACQUIRE);
     return magic == MOSAIC_INPUT_RING_MAGIC &&
            ring->version == MOSAIC_INPUT_RING_VERSION &&
            ring->capacity == MOSAIC_INPUT_RING_CAPACITY &&
@@ -116,15 +123,15 @@ static inline void mosaic_input_ring_initialize(MosaicInputRing* ring) {
     ring->version = MOSAIC_INPUT_RING_VERSION;
     ring->capacity = MOSAIC_INPUT_RING_CAPACITY;
     ring->record_size = (uint32_t)sizeof(MosaicInputRingRecord);
-    __atomic_store_n(&ring->write_index, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&ring->read_index, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&ring->dropped_records, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&ring->consumer_ready, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ACTIVE,
-                     __ATOMIC_RELAXED);
+    MOSAIC_ATOMIC_STORE(&ring->write_index, 0u, MOSAIC_ORDER_RELAXED);
+    MOSAIC_ATOMIC_STORE(&ring->read_index, 0u, MOSAIC_ORDER_RELAXED);
+    MOSAIC_ATOMIC_STORE(&ring->dropped_records, 0u, MOSAIC_ORDER_RELAXED);
+    MOSAIC_ATOMIC_STORE(&ring->consumer_ready, 0u, MOSAIC_ORDER_RELAXED);
+    MOSAIC_ATOMIC_STORE(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ACTIVE,
+                     MOSAIC_ORDER_RELAXED);
     // Commit metadata last. A consumer that observes the magic with acquire
     // semantics also observes the fully initialized header and zeroed slots.
-    __atomic_store_n(&ring->magic, MOSAIC_INPUT_RING_MAGIC, __ATOMIC_RELEASE);
+    MOSAIC_ATOMIC_STORE(&ring->magic, MOSAIC_INPUT_RING_MAGIC, MOSAIC_ORDER_RELEASE);
 }
 
 static inline int mosaic_input_ring_kind_is_coalescible(uint32_t kind) {
@@ -134,16 +141,16 @@ static inline int mosaic_input_ring_kind_is_coalescible(uint32_t kind) {
 
 static inline int mosaic_input_ring_consumer_is_ready(const MosaicInputRing* ring) {
     if (!mosaic_input_ring_is_valid(ring)) return 0;
-    return __atomic_load_n(&ring->consumer_ready, __ATOMIC_ACQUIRE) != 0u;
+    return MOSAIC_ATOMIC_LOAD(&ring->consumer_ready, MOSAIC_ORDER_ACQUIRE) != 0u;
 }
 
 static inline void mosaic_input_ring_set_consumer_ready(MosaicInputRing* ring, int ready) {
     if (!mosaic_input_ring_is_valid(ring)) return;
     if (!ready) {
-        __atomic_store_n(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ACTIVE,
-                         __ATOMIC_RELEASE);
+        MOSAIC_ATOMIC_STORE(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ACTIVE,
+                         MOSAIC_ORDER_RELEASE);
     }
-    __atomic_store_n(&ring->consumer_ready, ready ? 1u : 0u, __ATOMIC_RELEASE);
+    MOSAIC_ATOMIC_STORE(&ring->consumer_ready, ready ? 1u : 0u, MOSAIC_ORDER_RELEASE);
 }
 
 /* Returns 1 when the record was published. Coalescible events are deliberately
@@ -153,22 +160,22 @@ static inline int mosaic_input_ring_push(MosaicInputRing* ring,
                                          const MosaicInputRingRecord* record) {
     if (!mosaic_input_ring_is_valid(ring) || record == NULL) return 0;
 
-    const uint64_t write_index = __atomic_load_n(&ring->write_index, __ATOMIC_RELAXED);
-    const uint64_t read_index = __atomic_load_n(&ring->read_index, __ATOMIC_ACQUIRE);
+    const uint64_t write_index = MOSAIC_ATOMIC_LOAD(&ring->write_index, MOSAIC_ORDER_RELAXED);
+    const uint64_t read_index = MOSAIC_ATOMIC_LOAD(&ring->read_index, MOSAIC_ORDER_ACQUIRE);
     const uint64_t occupancy = write_index - read_index;
     const uint64_t soft_limit =
         (uint64_t)MOSAIC_INPUT_RING_CAPACITY - MOSAIC_INPUT_RING_CRITICAL_RESERVE;
 
     if (occupancy >= MOSAIC_INPUT_RING_CAPACITY ||
         (mosaic_input_ring_kind_is_coalescible(record->kind) && occupancy >= soft_limit)) {
-        __atomic_fetch_add(&ring->dropped_records, 1u, __ATOMIC_RELAXED);
+        MOSAIC_ATOMIC_FETCH_ADD(&ring->dropped_records, 1u, MOSAIC_ORDER_RELAXED);
         return 0;
     }
 
     MosaicInputRingRecord published = *record;
     published.sequence = write_index + 1u;
     ring->records[write_index % MOSAIC_INPUT_RING_CAPACITY] = published;
-    __atomic_store_n(&ring->write_index, write_index + 1u, __ATOMIC_RELEASE);
+    MOSAIC_ATOMIC_STORE(&ring->write_index, write_index + 1u, MOSAIC_ORDER_RELEASE);
     return 1;
 }
 
@@ -176,19 +183,19 @@ static inline int mosaic_input_ring_pop(MosaicInputRing* ring,
                                         MosaicInputRingRecord* record) {
     if (!mosaic_input_ring_is_valid(ring) || record == NULL) return 0;
 
-    const uint64_t read_index = __atomic_load_n(&ring->read_index, __ATOMIC_RELAXED);
-    const uint64_t write_index = __atomic_load_n(&ring->write_index, __ATOMIC_ACQUIRE);
+    const uint64_t read_index = MOSAIC_ATOMIC_LOAD(&ring->read_index, MOSAIC_ORDER_RELAXED);
+    const uint64_t write_index = MOSAIC_ATOMIC_LOAD(&ring->write_index, MOSAIC_ORDER_ACQUIRE);
     if (read_index == write_index) return 0;
 
     *record = ring->records[read_index % MOSAIC_INPUT_RING_CAPACITY];
-    __atomic_store_n(&ring->read_index, read_index + 1u, __ATOMIC_RELEASE);
+    MOSAIC_ATOMIC_STORE(&ring->read_index, read_index + 1u, MOSAIC_ORDER_RELEASE);
     return 1;
 }
 
 static inline uint64_t mosaic_input_ring_pending(const MosaicInputRing* ring) {
     if (!mosaic_input_ring_is_valid(ring)) return 0u;
-    const uint64_t write_index = __atomic_load_n(&ring->write_index, __ATOMIC_ACQUIRE);
-    const uint64_t read_index = __atomic_load_n(&ring->read_index, __ATOMIC_ACQUIRE);
+    const uint64_t write_index = MOSAIC_ATOMIC_LOAD(&ring->write_index, MOSAIC_ORDER_ACQUIRE);
+    const uint64_t read_index = MOSAIC_ATOMIC_LOAD(&ring->read_index, MOSAIC_ORDER_ACQUIRE);
     return write_index - read_index;
 }
 
@@ -199,11 +206,11 @@ static inline uint64_t mosaic_input_ring_pending(const MosaicInputRing* ring) {
 static inline int mosaic_input_ring_prepare_consumer_sleep(MosaicInputRing* ring) {
     if (!mosaic_input_ring_is_valid(ring) ||
         !mosaic_input_ring_consumer_is_ready(ring)) return 0;
-    __atomic_store_n(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ARMED,
-                     __ATOMIC_RELEASE);
+    MOSAIC_ATOMIC_STORE(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ARMED,
+                     MOSAIC_ORDER_RELEASE);
     if (mosaic_input_ring_pending(ring) != 0u) {
-        __atomic_store_n(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ACTIVE,
-                         __ATOMIC_RELEASE);
+        MOSAIC_ATOMIC_STORE(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ACTIVE,
+                         MOSAIC_ORDER_RELEASE);
         return 0;
     }
     return 1;
@@ -215,9 +222,9 @@ static inline int mosaic_input_ring_prepare_consumer_sleep(MosaicInputRing* ring
 static inline int mosaic_input_ring_claim_consumer_wakeup(MosaicInputRing* ring) {
     if (!mosaic_input_ring_is_valid(ring)) return 0;
     uint32_t expected = MOSAIC_INPUT_RING_WAKE_ARMED;
-    return __atomic_compare_exchange_n(
+    return MOSAIC_ATOMIC_CAS(
         &ring->consumer_waiting, &expected, MOSAIC_INPUT_RING_WAKE_POSTED,
-        0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        0, MOSAIC_ORDER_ACQ_REL, MOSAIC_ORDER_ACQUIRE);
 }
 
 /* If notify_post itself fails, return POSTED to ARMED so a later input record
@@ -225,15 +232,15 @@ static inline int mosaic_input_ring_claim_consumer_wakeup(MosaicInputRing* ring)
 static inline void mosaic_input_ring_retry_consumer_wakeup(MosaicInputRing* ring) {
     if (!mosaic_input_ring_is_valid(ring)) return;
     uint32_t expected = MOSAIC_INPUT_RING_WAKE_POSTED;
-    (void)__atomic_compare_exchange_n(
+    (void)MOSAIC_ATOMIC_CAS(
         &ring->consumer_waiting, &expected, MOSAIC_INPUT_RING_WAKE_ARMED,
-        0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        0, MOSAIC_ORDER_ACQ_REL, MOSAIC_ORDER_ACQUIRE);
 }
 
 static inline void mosaic_input_ring_consumer_did_wake(MosaicInputRing* ring) {
     if (!mosaic_input_ring_is_valid(ring)) return;
-    __atomic_store_n(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ACTIVE,
-                     __ATOMIC_RELEASE);
+    MOSAIC_ATOMIC_STORE(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ACTIVE,
+                     MOSAIC_ORDER_RELEASE);
 }
 
 #ifdef __cplusplus

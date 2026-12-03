@@ -1,0 +1,106 @@
+# FastCi build acceleration
+
+Mosaic can use [FastCi](https://github.com/seregonwar/FastCi) as a drop-in
+compiler and linker cache. FastCi is not required to build Mosaic: when the
+`fastci` executable is absent, CMake configures exactly as before.
+
+## How it is wired
+
+`cmake/MosaicFastCi.cmake` configures CMake's native launcher hooks:
+
+- `CMAKE_<LANG>_COMPILER_LAUNCHER` for C, C++ and, on Apple hosts, Objective-C
+  and Objective-C++.
+- `CMAKE_<LANG>_LINKER_LAUNCHER` for non-MSVC toolchains.
+
+Each compile or link becomes:
+
+```text
+fastci wrap [--cache-dir DIR] [--verify-inputs MODE] [--remote-cache URL] -- <compiler> <args>
+```
+
+No target, source, Xcode project or provider configuration changes are
+required. The same build graph is used with or without the cache.
+
+## Enabling it
+
+`MOSAIC_USE_FASTCI` defaults to `AUTO`: FastCi is used when it is found on
+`PATH`, in the `FASTCI` environment variable, or through
+`MOSAIC_FASTCI_EXECUTABLE`.
+
+```bash
+# Try it without touching the environment
+cmake -S . -B build -G Ninja \
+  -DMOSAIC_USE_FASTCI=ON \
+  -DMOSAIC_FASTCI_EXECUTABLE=/path/to/fastci
+
+# Or let AUTO pick it up from PATH
+cmake -S . -B build -G Ninja
+```
+
+On Windows, run the configure command from a Visual Studio developer shell so
+the same `cl.exe`, `ninja.exe` and Windows SDK are used by CMake and FastCi:
+
+```powershell
+cmake -S . -B build -G Ninja `
+  -DMOSAIC_USE_FASTCI=ON `
+  -DMOSAIC_FASTCI_EXECUTABLE="C:/Tools/fastci/fastci.exe"
+cmake --build build --parallel
+fastci cache stats --cache-dir build/.fastci-cache
+```
+
+## Options
+
+| CMake option | Default | Purpose |
+|---|---|---|
+| `MOSAIC_USE_FASTCI` | `AUTO` | `AUTO`, `ON` (fail when missing) or `OFF`. |
+| `MOSAIC_FASTCI_EXECUTABLE` | empty | Explicit path to `fastci`; empty uses `PATH`, `FASTCI` or `FASTCI_EXECUTABLE`. |
+| `MOSAIC_FASTCI_CACHE_DIR` | empty | Local CAS/statcache directory. Empty uses FastCi's default. |
+| `MOSAIC_FASTCI_VERIFY_INPUTS` | `sample` | Statcache verification: `fast`, `sample` or `strict`. |
+| `MOSAIC_FASTCI_REMOTE_CACHE` | empty | Optional `http://`, `https://` or `file://` Remote CAS URL. |
+| `MOSAIC_FASTCI_REMOTE_READ_ONLY` | `OFF` | Read-only Remote CAS, recommended for pull requests. |
+| `MOSAIC_FASTCI_LINK_CACHE` | `ON` | Cache link steps on GCC/Clang toolchains. |
+| `MOSAIC_FASTCI_PP_CACHE` | `OFF` | Let FastCi attempt its preprocessor cache for macro-computed includes. |
+
+A launcher configured externally (for example by the FastCi GitHub Action or by
+setting `CMAKE_C_COMPILER_LAUNCHER` in the environment) is never overwritten.
+
+## Local cache statistics
+
+```bash
+fastci cache stats --cache-dir <MOSAIC_FASTCI_CACHE_DIR>
+fastci doctor --cache-dir <MOSAIC_FASTCI_CACHE_DIR>
+fastci cache gc --max-mb 4096 --cache-dir <MOSAIC_FASTCI_CACHE_DIR>
+```
+
+## GitHub Actions
+
+The main macOS CMake job uses the FastCi action before configuring:
+
+```yaml
+- uses: seregonwar/FastCi@v0.2.0
+  with:
+    enable-cmake-launcher: 'true'
+    verify-inputs: sample
+    cache-key-prefix: mosaic-cmake
+```
+
+The action exports the launcher variables, restores the local CAS through
+`actions/cache`, and optionally forwards `FASTCI_REMOTE_CACHE` and
+`FASTCI_REMOTE_TOKEN`. Because the variables are already set when CMake runs,
+`MOSAIC_USE_FASTCI=AUTO` leaves the action's configuration untouched.
+
+## Known limits
+
+- **MSVC debug information.** FastCi currently treats `/Zi`/`/ZI` MSVC
+  compilations as uncacheable because they emit sidecar PDB state. `Release`
+  builds without debug info are the intended cache target; `Debug` and
+  `RelWithDebInfo` remain pass-throughs on Windows.
+- **MSVC links.** FastCi passes MSVC link steps through, so Mosaic links at
+  normal speed on Windows. GCC, Clang and MinGW link steps can be cached.
+- **Working directory.** Debug-info builds embed the working directory, so a
+  cache hit requires the same checkout path. This is inherent to the compiler
+  output, not specific to FastCi.
+- **Remote CAS tokens.** `MOSAIC_FASTCI_REMOTE_CACHE` is part of the generated
+  launcher command. Keep `FASTCI_REMOTE_TOKEN` in the environment or in a
+  GitHub secret instead of a CMake cache entry so it does not land in build
+  files.

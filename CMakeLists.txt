@@ -72,10 +72,18 @@ set(MOSAIC_ANGLE_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ANGLE/incl
 option(MOSAIC_BUILD_TESTS "Build test targets" ON)
 option(MOSAIC_BUILD_HOST_TOOLS "Build host-side Mosaic command-line tools" ON)
 option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)
+set(_mosaic_legacy32_default OFF)
 if(APPLE OR WIN32)
-    set(_mosaic_legacy32_default ON)
-else()
-    set(_mosaic_legacy32_default OFF)
+    find_package(ZLIB QUIET)
+    find_package(SQLite3 QUIET)
+    if(ZLIB_FOUND AND SQLite3_FOUND)
+        set(_mosaic_legacy32_default ON)
+    elseif(WIN32)
+        message(STATUS
+            "Legacy32 disabled by default: zlib and sqlite3 were not found. "
+            "Install them (for example: vcpkg install zlib:x64-windows sqlite3:x64-windows) "
+            "or pass -DMOSAIC_BUILD_LEGACY32=ON to require them.")
+    endif()
 endif()
 option(MOSAIC_BUILD_LEGACY32
     "Build the ARMv7/ARMv7s Legacy32 compatibility runtime" ${_mosaic_legacy32_default})
@@ -98,7 +106,8 @@ option(MOSAIC_ENABLE_XEC_METAL
     "Enable MosaicXEC's optional Metal execution target" ${APPLE})
 option(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID
     "Build the experimental external MosaicAndroid runtime" OFF)
-if(WIN32 OR (UNIX AND NOT APPLE))
+if((WIN32 OR (UNIX AND NOT APPLE)) AND
+   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/desktop-host/CMakeLists.txt")
     option(MOSAIC_DESKTOP_HOST "Build the SDL3 desktop host for Windows/Linux" ON)
 else()
     option(MOSAIC_DESKTOP_HOST "Build the SDL3 desktop host for Windows/Linux" OFF)
@@ -111,6 +120,29 @@ set(MOSAIC_ANDROID_SOURCE_DIR
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
 
+# FastCi compiler/link cache. AUTO keeps ordinary builds unchanged when the
+# tool is absent and accelerates them as soon as fastci is on PATH.
+set(MOSAIC_USE_FASTCI "AUTO" CACHE STRING
+    "Enable the FastCi compiler cache (AUTO, ON or OFF)")
+set_property(CACHE MOSAIC_USE_FASTCI PROPERTY STRINGS AUTO ON OFF)
+set(MOSAIC_FASTCI_EXECUTABLE "" CACHE FILEPATH
+    "Explicit path to the fastci executable; empty uses PATH or FASTCI")
+set(MOSAIC_FASTCI_CACHE_DIR "" CACHE PATH
+    "FastCi local CAS/statcache directory; empty uses the FastCi default")
+set(MOSAIC_FASTCI_VERIFY_INPUTS "sample" CACHE STRING
+    "FastCi statcache verification mode (fast, sample or strict)")
+set_property(CACHE MOSAIC_FASTCI_VERIFY_INPUTS PROPERTY STRINGS fast sample strict)
+set(MOSAIC_FASTCI_REMOTE_CACHE "" CACHE STRING
+    "Optional FastCi Remote CAS URL (http://, https:// or file://)")
+option(MOSAIC_FASTCI_REMOTE_READ_ONLY
+    "Use the FastCi Remote CAS in read-only mode (recommended for PR builds)" OFF)
+option(MOSAIC_FASTCI_LINK_CACHE
+    "Cache linker steps through FastCi on GCC/Clang toolchains" ON)
+option(MOSAIC_FASTCI_PP_CACHE
+    "Allow FastCi to cache compilations with macro-computed includes" OFF)
+include(MosaicFastCi)
+mosaic_configure_fastci()
+
 if(MOSAIC_ENABLE_XEC)
     include(MosaicXECDependency)
     mosaic_resolve_xec_dependency()
@@ -122,6 +154,14 @@ endif()
 
 if(MSVC)
     add_link_options(/GUARD:NO)
+endif()
+
+# Windows host builds use the POSIX compatibility headers that ship with the
+# platform module (unistd.h, pwd.h, grp.h, sys/*, ...). Keep them available to
+# every target so host tools and contract tests do not each have to depend on
+# the full platform library just to include a header.
+if(WIN32)
+    include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/platform/include/compat-win")
 endif()
 
 add_subdirectory(src/platform)
@@ -155,6 +195,23 @@ if(MOSAIC_ENABLE_ARM64_DBT OR MOSAIC_ENABLE_LEGACY32_DBT)
     endif()
     if(MOSAIC_DYNARMIC_BOOST_ROOT)
         set(Boost_INCLUDE_DIR "${MOSAIC_DYNARMIC_BOOST_ROOT}" CACHE PATH "" FORCE)
+    endif()
+    # Developer checkouts keep Boost under .deps (ignored by git). Use it when
+    # the caller did not provide an explicit Boost root so Dynarmic configure
+    # works on a fresh Windows tree.
+    if(NOT BOOST_ROOT AND NOT DEFINED ENV{BOOST_ROOT})
+        file(GLOB _mosaic_local_boost_dirs
+            LIST_DIRECTORIES true "${CMAKE_CURRENT_SOURCE_DIR}/.deps/boost_*")
+        if(_mosaic_local_boost_dirs)
+            list(SORT _mosaic_local_boost_dirs COMPARE NATURAL ORDER DESCENDING)
+            list(GET _mosaic_local_boost_dirs 0 _mosaic_local_boost_root)
+            if(EXISTS "${_mosaic_local_boost_root}/boost/version.hpp")
+                set(BOOST_ROOT "${_mosaic_local_boost_root}" CACHE PATH
+                    "Boost headers used by the Dynarmic subproject")
+            endif()
+        endif()
+        unset(_mosaic_local_boost_dirs)
+        unset(_mosaic_local_boost_root)
     endif()
     set(_mosaic_dynarmic_frontends)
     if(MOSAIC_ENABLE_LEGACY32_DBT)
@@ -258,7 +315,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 endif()
 
 if(MOSAIC_DESKTOP_HOST)
-    add_subdirectory(apps/desktop-host)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/desktop-host/CMakeLists.txt")
+        add_subdirectory(apps/desktop-host)
+    else()
+        message(WARNING
+            "MOSAIC_DESKTOP_HOST is ON but apps/desktop-host is not present; "
+            "skipping the SDL3 desktop host")
+    endif()
 endif()
 
 if(MOSAIC_BUILD_HOST_TOOLS)

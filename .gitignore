@@ -4,6 +4,9 @@ build-*/
 out/
 cmake-build-*/
 
+# FastCi local CAS/statcache
+.fastci-cache/
+
 # SwiftPM
 .build/
 .swiftpm/

@@ -472,8 +472,15 @@ void fillMetadataFromHostStat(const struct stat& st, DarwinFileMetadata& out) {
     out.gid = static_cast<uint32_t>(st.st_gid);
     out.rdevice = static_cast<uint64_t>(st.st_rdev);
     out.size = st.st_size < 0 ? 0U : static_cast<uint64_t>(st.st_size);
+#if defined(_WIN32)
+    // MSVC's struct stat has no allocation-unit fields. Report the Darwin
+    // 512-byte accounting unit derived from the file size instead.
+    out.blocks = (out.size + 511U) / 512U;
+    out.blockSize = 512U;
+#else
     out.blocks = st.st_blocks < 0 ? 0U : static_cast<uint64_t>(st.st_blocks);
     out.blockSize = static_cast<uint32_t>(st.st_blksize);
+#endif
 #if defined(__APPLE__)
     out.accessSeconds = st.st_atimespec.tv_sec; out.accessNanos = static_cast<int32_t>(st.st_atimespec.tv_nsec);
     out.modifySeconds = st.st_mtimespec.tv_sec; out.modifyNanos = static_cast<int32_t>(st.st_mtimespec.tv_nsec);
