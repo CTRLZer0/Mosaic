@@ -54,7 +54,7 @@ fastci cache stats --cache-dir build/.fastci-cache
 |---|---|---|
 | `MOSAIC_USE_FASTCI` | `AUTO` | `AUTO`, `ON` (fail when missing) or `OFF`. |
 | `MOSAIC_FASTCI_EXECUTABLE` | empty | Explicit path to `fastci`; empty uses `PATH`, `FASTCI` or `FASTCI_EXECUTABLE`. |
-| `MOSAIC_FASTCI_CACHE_DIR` | empty | Local CAS/statcache directory. Empty uses FastCi's default. |
+| `MOSAIC_FASTCI_CACHE_DIR` | `<source>/.fastci-cache` | Local CAS/statcache directory shared by all build trees. Empty uses FastCi's per-build default. |
 | `MOSAIC_FASTCI_VERIFY_INPUTS` | `sample` | Statcache verification: `fast`, `sample` or `strict`. |
 | `MOSAIC_FASTCI_REMOTE_CACHE` | empty | Optional `http://`, `https://` or `file://` Remote CAS URL. |
 | `MOSAIC_FASTCI_REMOTE_READ_ONLY` | `OFF` | Read-only Remote CAS, recommended for pull requests. |

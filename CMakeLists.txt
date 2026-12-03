@@ -129,8 +129,8 @@ set(MOSAIC_USE_FASTCI "AUTO" CACHE STRING
 set_property(CACHE MOSAIC_USE_FASTCI PROPERTY STRINGS AUTO ON OFF)
 set(MOSAIC_FASTCI_EXECUTABLE "" CACHE FILEPATH
     "Explicit path to the fastci executable; empty uses PATH or FASTCI")
-set(MOSAIC_FASTCI_CACHE_DIR "" CACHE PATH
-    "FastCi local CAS/statcache directory; empty uses the FastCi default")
+set(MOSAIC_FASTCI_CACHE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.fastci-cache" CACHE PATH
+    "FastCi local CAS/statcache directory (shared by all build trees)")
 set(MOSAIC_FASTCI_VERIFY_INPUTS "sample" CACHE STRING
     "FastCi statcache verification mode (fast, sample or strict)")
 set_property(CACHE MOSAIC_FASTCI_VERIFY_INPUTS PROPERTY STRINGS fast sample strict)

@@ -70,6 +70,12 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: FastCi cache stats
+        if: always()
+        shell: bash
+        run: |
+          "${{ steps.fastci.outputs.fastci-path }}" cache stats \
+            --cache-dir "${{ steps.fastci.outputs.cache-dir }}"
 
   swiftpm:
     runs-on: macos-15
@@ -187,6 +193,16 @@ jobs:
           git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
             --init --depth=1 \
             third_party/MosaicToolchain third_party/SwiftTerm third_party/xz
+      - name: Select newest Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          XCODE_APP="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort | tail -1)"
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP"
+          fi
+          xcodebuild -version
+          swift --version
       - name: Configure iPhoneOS host
         shell: bash
         run: |

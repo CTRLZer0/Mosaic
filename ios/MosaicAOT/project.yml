@@ -109,7 +109,7 @@ targetTemplates:
         SWIFT_STRICT_CONCURRENCY: minimal
         CLANG_CXX_LANGUAGE_STANDARD: c++20
         CLANG_ENABLE_OBJC_ARC: YES
-        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include
         OTHER_LDFLAGS: $(inherited) -lz -lsqlite3
     info:
       path: Sources/Info.plist

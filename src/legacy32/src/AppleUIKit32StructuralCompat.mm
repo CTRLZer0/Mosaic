@@ -224,10 +224,10 @@ id tableCellAt(id self, SEL, id indexPath) {
 NSArray* emptyArray(id, SEL) {
     return @[];
 }
-CGSize zeroSize(id, SEL) {
+[[maybe_unused]] CGSize zeroSize(id, SEL) {
     return CGSizeZero;
 }
-CGPoint zeroPoint(id, SEL) {
+[[maybe_unused]] CGPoint zeroPoint(id, SEL) {
     return CGPointZero;
 }
 void voidNoArgs(id, SEL) {
