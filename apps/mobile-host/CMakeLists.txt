@@ -24,7 +24,12 @@ include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources/Runtime.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources/Data.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources/DiagnosticsSettings.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources/UI.cmake")
-include("${CMAKE_CURRENT_LIST_DIR}/cmake/SwiftTerm.cmake")
+if(MOSAIC_ENABLE_SWIFTTERM)
+    include("${CMAKE_CURRENT_LIST_DIR}/cmake/SwiftTerm.cmake")
+else()
+    list(FILTER MOSAIC_MOBILE_HOST_SWIFT_SOURCES EXCLUDE
+        REGEX "MosaicSwiftTermView\\.swift$")
+endif()
 
 file(GLOB_RECURSE MOSAIC_MOBILE_HOST_HEADERS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
@@ -41,7 +46,9 @@ add_executable(mosaic_mobile_host MACOSX_BUNDLE
     ${MOSAIC_MOBILE_HOST_HEADERS})
 target_include_directories(mosaic_mobile_host PRIVATE
     ${MOSAIC_MOBILE_HOST_INCLUDE_DIRS})
-target_link_libraries(mosaic_mobile_host PRIVATE mosaic_swiftterm)
+if(MOSAIC_ENABLE_SWIFTTERM)
+    target_link_libraries(mosaic_mobile_host PRIVATE mosaic_swiftterm)
+endif()
 target_sources(mosaic_mobile_host PRIVATE
     src/runtime/runner/MosaicEmbeddedExit.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../src/compatibility/shims/ios/system/MosaicSpawnCompat.c
@@ -85,6 +92,7 @@ set_source_files_properties(${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES}
 # package path. The builder discovers locally installed Qt 6.5–6.11 SDKs and
 # fails if none are available; unsupported/missing families remain fail-closed
 # when a guest is staged.
+if(MOSAIC_BUILD_QT_QPA_FACADES)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(MOSAIC_QT_QPA_BUILD_ROOT "${CMAKE_BINARY_DIR}/qt-qpa-host-build")
 set(MOSAIC_QT_QPA_PACKAGE_ROOT "${CMAKE_BINARY_DIR}/qt-qpa-package")
@@ -130,6 +138,7 @@ add_custom_command(TARGET mosaic_mobile_host POST_BUILD
         --app "$<TARGET_BUNDLE_DIR:mosaic_mobile_host>"
     COMMENT "Embedding native Mosaic Qt QPA facades"
     VERBATIM)
+endif()
 
 set_target_properties(mosaic_mobile_host PROPERTIES
     OUTPUT_NAME "${MOSAIC_MOBILE_HOST_EXECUTABLE}"

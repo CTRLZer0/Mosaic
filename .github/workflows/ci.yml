@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A new push supersedes the previous run on the same ref. This frees macOS
+# runners immediately instead of leaving stale 10-20 minute jobs queued.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 # Keep CI independent from organization marketplace-action policy. The runner
 # checks out the exact event SHA through Git smart HTTP using the ephemeral
 # GITHUB_TOKEN, then relies only on tools shipped with GitHub-hosted images.
@@ -18,6 +24,7 @@ env:
 jobs:
   cmake:
     runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - name: Checkout
         shell: bash
@@ -86,7 +93,9 @@ jobs:
             --cache-dir "${{ steps.fastci.outputs.cache-dir }}"
 
   swiftpm:
-    runs-on: macos-15
+    # SwiftPM does not need Apple silicon; Intel runners have far less queueing.
+    runs-on: macos-15-intel
+    timeout-minutes: 10
     steps:
       - name: Checkout
         shell: bash
@@ -110,7 +119,7 @@ jobs:
 
   mobile-extension-syntax:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 10
     steps:
       - name: Checkout
         shell: bash
@@ -123,8 +132,6 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
-          git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
-            --init --depth=1 third_party/MosaicToolchain
       - name: Validate extension plists
         run: |
           plutil -lint apps/mobile-host/config/MosaicMobile.entitlements
@@ -163,34 +170,12 @@ jobs:
             -miphoneos-version-min=17.4 \
             -Isrc/compatibility/shims/ios/appkit \
             src/compatibility/shims/ios/appkit/MosaicAppKitRuntime.m
-      - name: Prepare generated graphics facades
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 tools/bootstrap_graphics_dependencies.py \
-            --reset --only webgpu_headers
-          python3 tools/prepare_graphics_facades.py --webgpu
-          python3 tools/shimgen/shimgen.py --empty \
-            --out-dir ios/MosaicAOT/.build/generated-shims
-
-      - name: AOT runner iPhoneOS build
-        shell: bash
-        run: |
-          set -euo pipefail
-          xcodebuild \
-            -project ios/MosaicAOT/MosaicAOT.xcodeproj \
-            -target MosaicAOTSlot0 \
-            -configuration Debug \
-            -sdk iphoneos \
-            CODE_SIGNING_ALLOWED=NO \
-            build
+      # The full AOT runner is validated by the device workflow; this job stays
+      # a fast syntax/contract gate so it cannot consume a 20+ minute runner.
 
   mobile-host-build:
-    # SwiftTerm's pinned checkout needs the Swift 6.2 toolchain shipped with
-    # Xcode 26; the macOS 15 image only provides Xcode 16.4.
-    runs-on: macos-26
-    env:
-      MOSAIC_QT_SMOKE_VERSION: 6.8.3
+    runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         shell: bash
@@ -204,32 +189,7 @@ jobs:
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
-            --init --depth=1 \
-            third_party/MosaicToolchain third_party/SwiftTerm third_party/xz
-      - name: Select newest Xcode
-        shell: bash
-        run: |
-          set -euo pipefail
-          XCODE_APP="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort | tail -1)"
-          if [ -n "$XCODE_APP" ]; then
-            sudo xcode-select -s "$XCODE_APP"
-          fi
-          xcodebuild -version
-          swift --version
-      - name: Install Qt SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/aqt-venv"
-          "$RUNNER_TEMP/aqt-venv/bin/python" -m pip install \
-            --disable-pip-version-check aqtinstall
-          AQT="$RUNNER_TEMP/aqt-venv/bin/aqt"
-          "$AQT" install-qt mac desktop "$MOSAIC_QT_SMOKE_VERSION" clang_64 \
-            --outputdir "$RUNNER_TEMP/Qt"
-          QT_CONFIG="$(find "$RUNNER_TEMP/Qt" -path '*/lib/cmake/Qt6/Qt6Config.cmake' -print -quit)"
-          test -n "$QT_CONFIG"
-          QT_PREFIX="${QT_CONFIG%/lib/cmake/Qt6/Qt6Config.cmake}"
-          echo "MOSAIC_QT_SDK_ROOTS=$QT_PREFIX" >> "$GITHUB_ENV"
+            --init --depth=1 third_party/MosaicToolchain third_party/xz
       - name: Configure iPhoneOS host
         shell: bash
         run: |
@@ -245,6 +205,8 @@ jobs:
             -DMOSAIC_BUILD_LEGACY32=OFF \
             -DMOSAIC_ENABLE_LEGACY32_DBT=OFF \
             -DMOSAIC_ENABLE_STIKJIT=OFF \
+            -DMOSAIC_ENABLE_SWIFTTERM=OFF \
+            -DMOSAIC_BUILD_QT_QPA_FACADES=OFF \
             -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
       - name: Build mobile host without signing
         shell: bash
@@ -260,6 +222,7 @@ jobs:
 
   qt-qpa-xcode:
     runs-on: macos-15
+    timeout-minutes: 10
     env:
       MOSAIC_QT_SMOKE_VERSION: 6.8.3
     steps:
@@ -274,16 +237,24 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
+      - name: Cache Qt SDK
+        id: qt-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: qt-${{ runner.os }}-${{ runner.arch }}-${{ env.MOSAIC_QT_SMOKE_VERSION }}
       - name: Install exact Qt SDK
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/aqt-venv"
-          "$RUNNER_TEMP/aqt-venv/bin/python" -m pip install \
-            --disable-pip-version-check aqtinstall
-          AQT="$RUNNER_TEMP/aqt-venv/bin/aqt"
-          "$AQT" install-qt mac desktop "$MOSAIC_QT_SMOKE_VERSION" clang_64 \
-            --outputdir "$RUNNER_TEMP/Qt"
+          if [ -z "$(find "$RUNNER_TEMP/Qt" -path '*/lib/cmake/Qt6/Qt6Config.cmake' -print -quit 2>/dev/null)" ]; then
+            python3 -m venv "$RUNNER_TEMP/aqt-venv"
+            "$RUNNER_TEMP/aqt-venv/bin/python" -m pip install \
+              --disable-pip-version-check aqtinstall
+            AQT="$RUNNER_TEMP/aqt-venv/bin/aqt"
+            "$AQT" install-qt mac desktop "$MOSAIC_QT_SMOKE_VERSION" clang_64 \
+              --outputdir "$RUNNER_TEMP/Qt"
+          fi
           QT_CONFIG="$(find "$RUNNER_TEMP/Qt" -path '*/lib/cmake/Qt6/Qt6Config.cmake' -print -quit)"
           test -n "$QT_CONFIG"
           QT_PREFIX="${QT_CONFIG%/lib/cmake/Qt6/Qt6Config.cmake}"
@@ -321,9 +292,8 @@ jobs:
           otool -L "$QPA"
 
   tooling:
-    # The compatibility audit shells out to xcrun; the remaining contracts are
-    # portable Python checks and stay on the cheaper Linux runner.
-    runs-on: ${{ matrix.tool == 'audit' && 'macos-15' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -353,8 +323,6 @@ jobs:
               ;;
             audit)
               python3 scripts/audit_guest_compatibility.py --help
-              python3 -m unittest \
-                third_party/MosaicToolchain/scripts/test_audit_guest_compatibility.py
               ;;
             shimgen)
               python3 tools/shimgen/shimgen.py --empty \

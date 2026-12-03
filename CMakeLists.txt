@@ -102,6 +102,10 @@ option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
     "Build the archived experimental device-JIT coordinator/provider path" OFF)
 option(MOSAIC_ENABLE_STIKJIT
     "Embed the StikJIT runner activation framework in the iOS host" ON)
+option(MOSAIC_ENABLE_SWIFTTERM
+    "Build and link the SwiftTerm terminal runtime" ON)
+option(MOSAIC_BUILD_QT_QPA_FACADES
+    "Build and embed the native Qt QPA facade matrix" ON)
 option(MOSAIC_ENABLE_XEC
     "Enable the external MosaicXEC execution backend contract" OFF)
 option(MOSAIC_ENABLE_XEC_METAL
