@@ -275,6 +275,13 @@ jobs:
           QT_PREFIX="${QT_CONFIG%/lib/cmake/Qt6/Qt6Config.cmake}"
           echo "QT_PREFIX=$QT_PREFIX" >> "$GITHUB_ENV"
           echo "MOSAIC_QT_SDK_ROOTS=$RUNNER_TEMP/Qt" >> "$GITHUB_ENV"
+      - name: Cache mobile host build
+        uses: actions/cache@v4
+        with:
+          path: build-ios-ci
+          key: mobile-host-build-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'apps/mobile-host/**', 'src/**', 'tools/mosaic-qt-qpa/**', 'third_party/MosaicToolchain/**') }}
+          restore-keys: |
+            mobile-host-build-${{ runner.os }}-
       - name: Setup FastCi
         id: fastci
         uses: seregonwar/FastCi@v0.2.0
@@ -315,6 +322,8 @@ jobs:
             -configuration Debug \
             -sdk iphoneos \
             CODE_SIGNING_ALLOWED=NO \
+            SWIFT_OPTIMIZATION_LEVEL=-Onone \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             build
       - name: FastCi cache stats
         if: always()
