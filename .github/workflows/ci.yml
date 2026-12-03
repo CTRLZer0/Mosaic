@@ -23,7 +23,9 @@ env:
 
 jobs:
   cmake:
-    runs-on: macos-15
+    # The arm64 macOS pool queues for 15+ minutes and cancels; the Intel pool
+    # starts immediately and builds the same host targets.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -118,7 +120,9 @@ jobs:
         working-directory: swift/MosaicKit
 
   mobile-extension-syntax:
-    runs-on: macos-15
+    # Use the Intel pool: the arm64 macOS pool queues and cancels this job
+    # before it ever reaches a runner.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - name: Checkout
