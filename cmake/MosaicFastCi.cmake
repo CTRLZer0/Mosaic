@@ -24,10 +24,38 @@ function(_mosaic_disable_fastci_launchers)
             CMAKE_OBJC_COMPILER_LAUNCHER
             CMAKE_OBJCXX_COMPILER_LAUNCHER
             CMAKE_C_LINKER_LAUNCHER
-            CMAKE_CXX_LINKER_LAUNCHER)
+            CMAKE_CXX_LINKER_LAUNCHER
+            CMAKE_XCODE_ATTRIBUTE_CC
+            CMAKE_XCODE_ATTRIBUTE_CXX
+            CMAKE_XCODE_ATTRIBUTE_SWIFT_EXEC)
         unset(${_variable} CACHE)
     endforeach()
     unset(MOSAIC_FASTCI_LAUNCHER_ACTIVE CACHE)
+endfunction()
+
+function(_mosaic_fastci_write_xcode_wrapper name compiler)
+    if(NOT compiler OR NOT EXISTS "${compiler}")
+        return()
+    endif()
+    set(_script "#!/bin/sh\nexec \"${_mosaic_fastci}\" wrap")
+    if(_mosaic_fastci_cache_dir)
+        string(APPEND _script " --cache-dir \"${_mosaic_fastci_cache_dir}\"")
+    endif()
+    if(MOSAIC_FASTCI_VERIFY_INPUTS)
+        string(APPEND _script " --verify-inputs \"${MOSAIC_FASTCI_VERIFY_INPUTS}\"")
+    endif()
+    if(MOSAIC_FASTCI_REMOTE_CACHE)
+        string(APPEND _script " --remote-cache \"${MOSAIC_FASTCI_REMOTE_CACHE}\"")
+        if(MOSAIC_FASTCI_REMOTE_READ_ONLY)
+            string(APPEND _script " --remote-read-only")
+        endif()
+    endif()
+    string(APPEND _script " -- \"${compiler}\" \"$@\"\n")
+    set(_wrapper "${_mosaic_fastci_xcode_dir}/${name}")
+    file(WRITE "${_wrapper}" "${_script}")
+    file(CHMOD "${_wrapper}"
+        FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
+                         GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 endfunction()
 
 function(mosaic_configure_fastci)
@@ -128,6 +156,31 @@ function(mosaic_configure_fastci)
         endif()
     endif()
     list(APPEND _mosaic_fastci_launcher --)
+
+    # The Xcode generator ignores CMAKE_<LANG>_COMPILER_LAUNCHER. Generate
+    # small CC/CXX/SWIFT_EXEC wrappers instead so xcodebuild-driven C, C++,
+    # Objective-C and Swift compilations still flow through FastCi.
+    if(CMAKE_GENERATOR STREQUAL "Xcode")
+        set(_mosaic_fastci_xcode_dir "${CMAKE_BINARY_DIR}/fastci-xcode")
+        file(MAKE_DIRECTORY "${_mosaic_fastci_xcode_dir}")
+        _mosaic_fastci_write_xcode_wrapper(clang "${CMAKE_C_COMPILER}")
+        _mosaic_fastci_write_xcode_wrapper(clang++ "${CMAKE_CXX_COMPILER}")
+        if(CMAKE_Swift_COMPILER)
+            _mosaic_fastci_write_xcode_wrapper(swiftc "${CMAKE_Swift_COMPILER}")
+        endif()
+        if(EXISTS "${_mosaic_fastci_xcode_dir}/clang")
+            set(CMAKE_XCODE_ATTRIBUTE_CC
+                "${_mosaic_fastci_xcode_dir}/clang" CACHE STRING "" FORCE)
+        endif()
+        if(EXISTS "${_mosaic_fastci_xcode_dir}/clang++")
+            set(CMAKE_XCODE_ATTRIBUTE_CXX
+                "${_mosaic_fastci_xcode_dir}/clang++" CACHE STRING "" FORCE)
+        endif()
+        if(EXISTS "${_mosaic_fastci_xcode_dir}/swiftc")
+            set(CMAKE_XCODE_ATTRIBUTE_SWIFT_EXEC
+                "${_mosaic_fastci_xcode_dir}/swiftc" CACHE STRING "" FORCE)
+        endif()
+    endif()
 
     set(CMAKE_C_COMPILER_LAUNCHER "${_mosaic_fastci_launcher}" CACHE STRING
         "FastCi compiler launcher" FORCE)

@@ -119,7 +119,7 @@ jobs:
 
   mobile-extension-syntax:
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 60
     steps:
       - name: Checkout
         shell: bash
@@ -132,6 +132,8 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
+          git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
+            --init --depth=1 third_party/MosaicToolchain
       - name: Validate extension plists
         run: |
           plutil -lint apps/mobile-host/config/MosaicMobile.entitlements
@@ -170,12 +172,61 @@ jobs:
             -miphoneos-version-min=17.4 \
             -Isrc/compatibility/shims/ios/appkit \
             src/compatibility/shims/ios/appkit/MosaicAppKitRuntime.m
-      # The full AOT runner is validated by the device workflow; this job stays
-      # a fast syntax/contract gate so it cannot consume a 20+ minute runner.
+      - name: Setup FastCi
+        id: fastci
+        uses: seregonwar/FastCi@v0.2.0
+        with:
+          version: v0.2.0
+          cache-enable: 'true'
+          cache-key-prefix: mosaic-aot
+          enable-cmake-launcher: 'false'
+          verify-inputs: sample
+          remote-cache: ${{ vars.FASTCI_REMOTE_CACHE }}
+          remote-token: ${{ secrets.FASTCI_REMOTE_TOKEN }}
+      - name: Setup FastCi Xcode wrappers
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/setup_fastci_xcode.sh \
+            "${{ steps.fastci.outputs.fastci-path }}" \
+            "${{ steps.fastci.outputs.cache-dir }}" \
+            "$RUNNER_TEMP/fastci-xcode"
+      - name: Prepare generated graphics facades
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/bootstrap_graphics_dependencies.py \
+            --reset --only webgpu_headers
+          python3 tools/prepare_graphics_facades.py --webgpu
+          python3 tools/shimgen/shimgen.py --empty \
+            --out-dir ios/MosaicAOT/.build/generated-shims
+      - name: AOT runner iPhoneOS build
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project ios/MosaicAOT/MosaicAOT.xcodeproj \
+            -target MosaicAOTSlot0 \
+            -configuration Debug \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CC="$RUNNER_TEMP/fastci-xcode/clang" \
+            CXX="$RUNNER_TEMP/fastci-xcode/clang++" \
+            SWIFT_EXEC="$RUNNER_TEMP/fastci-xcode/swiftc" \
+            build
+      - name: FastCi cache stats
+        if: always()
+        shell: bash
+        run: |
+          "${{ steps.fastci.outputs.fastci-path }}" cache stats \
+            --cache-dir "${{ steps.fastci.outputs.cache-dir }}"
 
   mobile-host-build:
-    runs-on: macos-15
-    timeout-minutes: 20
+    # SwiftTerm's pinned checkout needs the Swift 6.2+ toolchain from Xcode 26.
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      MOSAIC_QT_SMOKE_VERSION: 6.8.3
     steps:
       - name: Checkout
         shell: bash
@@ -189,7 +240,52 @@ jobs:
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
-            --init --depth=1 third_party/MosaicToolchain third_party/xz
+            --init --depth=1 \
+            third_party/MosaicToolchain third_party/SwiftTerm third_party/xz
+      - name: Select newest Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          XCODE_APP="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort | tail -1)"
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP"
+          fi
+          xcodebuild -version
+          swift --version
+      - name: Cache Qt SDK
+        id: qt-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: qt-${{ runner.os }}-${{ runner.arch }}-${{ env.MOSAIC_QT_SMOKE_VERSION }}
+      - name: Install exact Qt SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$(find "$RUNNER_TEMP/Qt" -path '*/lib/cmake/Qt6/Qt6Config.cmake' -print -quit 2>/dev/null)" ]; then
+            python3 -m venv "$RUNNER_TEMP/aqt-venv"
+            "$RUNNER_TEMP/aqt-venv/bin/python" -m pip install \
+              --disable-pip-version-check aqtinstall
+            AQT="$RUNNER_TEMP/aqt-venv/bin/aqt"
+            "$AQT" install-qt mac desktop "$MOSAIC_QT_SMOKE_VERSION" clang_64 \
+              --outputdir "$RUNNER_TEMP/Qt"
+          fi
+          QT_CONFIG="$(find "$RUNNER_TEMP/Qt" -path '*/lib/cmake/Qt6/Qt6Config.cmake' -print -quit)"
+          test -n "$QT_CONFIG"
+          QT_PREFIX="${QT_CONFIG%/lib/cmake/Qt6/Qt6Config.cmake}"
+          echo "QT_PREFIX=$QT_PREFIX" >> "$GITHUB_ENV"
+          echo "MOSAIC_QT_SDK_ROOTS=$RUNNER_TEMP/Qt" >> "$GITHUB_ENV"
+      - name: Setup FastCi
+        id: fastci
+        uses: seregonwar/FastCi@v0.2.0
+        with:
+          version: v0.2.0
+          cache-enable: 'true'
+          cache-key-prefix: mosaic-mobile-host
+          enable-cmake-launcher: 'false'
+          verify-inputs: sample
+          remote-cache: ${{ vars.FASTCI_REMOTE_CACHE }}
+          remote-token: ${{ secrets.FASTCI_REMOTE_TOKEN }}
       - name: Configure iPhoneOS host
         shell: bash
         run: |
@@ -205,8 +301,9 @@ jobs:
             -DMOSAIC_BUILD_LEGACY32=OFF \
             -DMOSAIC_ENABLE_LEGACY32_DBT=OFF \
             -DMOSAIC_ENABLE_STIKJIT=OFF \
-            -DMOSAIC_ENABLE_SWIFTTERM=OFF \
-            -DMOSAIC_BUILD_QT_QPA_FACADES=OFF \
+            -DMOSAIC_USE_FASTCI=ON \
+            -DMOSAIC_FASTCI_EXECUTABLE="${{ steps.fastci.outputs.fastci-path }}" \
+            -DMOSAIC_FASTCI_CACHE_DIR="${{ steps.fastci.outputs.cache-dir }}" \
             -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
       - name: Build mobile host without signing
         shell: bash
@@ -219,6 +316,12 @@ jobs:
             -sdk iphoneos \
             CODE_SIGNING_ALLOWED=NO \
             build
+      - name: FastCi cache stats
+        if: always()
+        shell: bash
+        run: |
+          "${{ steps.fastci.outputs.fastci-path }}" cache stats \
+            --cache-dir "${{ steps.fastci.outputs.cache-dir }}"
 
   qt-qpa-xcode:
     runs-on: macos-15
@@ -261,6 +364,25 @@ jobs:
           test -d "$QT_PREFIX"
           echo "QT_PREFIX=$QT_PREFIX" >> "$GITHUB_ENV"
           "$QT_PREFIX/bin/qmake" -query QT_VERSION
+      - name: Setup FastCi
+        id: fastci
+        uses: seregonwar/FastCi@v0.2.0
+        with:
+          version: v0.2.0
+          cache-enable: 'true'
+          cache-key-prefix: mosaic-qt-qpa
+          enable-cmake-launcher: 'false'
+          verify-inputs: sample
+          remote-cache: ${{ vars.FASTCI_REMOTE_CACHE }}
+          remote-token: ${{ secrets.FASTCI_REMOTE_TOKEN }}
+      - name: Setup FastCi Xcode wrappers
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/setup_fastci_xcode.sh \
+            "${{ steps.fastci.outputs.fastci-path }}" \
+            "${{ steps.fastci.outputs.cache-dir }}" \
+            "$RUNNER_TEMP/fastci-xcode"
       - name: Configure QPA with Xcode
         shell: bash
         run: |
@@ -280,7 +402,15 @@ jobs:
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
+            CC="$RUNNER_TEMP/fastci-xcode/clang" \
+            CXX="$RUNNER_TEMP/fastci-xcode/clang++" \
             build
+      - name: FastCi cache stats
+        if: always()
+        shell: bash
+        run: |
+          "${{ steps.fastci.outputs.fastci-path }}" cache stats \
+            --cache-dir "${{ steps.fastci.outputs.cache-dir }}"
       - name: Verify native QPA artifact
         shell: bash
         run: |

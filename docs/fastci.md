@@ -11,6 +11,8 @@ compiler and linker cache. FastCi is not required to build Mosaic: when the
 - `CMAKE_<LANG>_COMPILER_LAUNCHER` for C, C++ and, on Apple hosts, Objective-C
   and Objective-C++.
 - `CMAKE_<LANG>_LINKER_LAUNCHER` for non-MSVC toolchains.
+- For the Xcode generator, generated `CC`, `CXX` and `SWIFT_EXEC` wrappers,
+  because CMake ignores compiler launchers with Xcode.
 
 Each compile or link becomes:
 
@@ -19,7 +21,10 @@ fastci wrap [--cache-dir DIR] [--verify-inputs MODE] [--remote-cache URL] -- <co
 ```
 
 No target, source, Xcode project or provider configuration changes are
-required. The same build graph is used with or without the cache.
+required. The same build graph is used with or without the cache. External
+Xcode projects (the AOT runner and Qt QPA) use
+`scripts/setup_fastci_xcode.sh` to create the same wrappers and pass them as
+`CC`/`CXX`/`SWIFT_EXEC` build settings.
 
 ## Enabling it
 
@@ -103,9 +108,10 @@ runs restore the previous CAS. `FASTCI_REMOTE_CACHE` and
 `FASTCI_REMOTE_TOKEN` are optional repository variables/secrets; when present
 they enable a shared Remote CAS (read-only automatically on pull requests).
 
-FastCi applies to CMake/Ninja C, C++ and Objective-C compilation. Xcode
-(`xcodebuild`, the iOS host, Qt QPA) and SwiftPM jobs do not use compiler
-launchers and therefore keep their native build paths.
+FastCi applies to CMake/Ninja, the iOS mobile host, the AOT runner and the Qt
+QPA Xcode builds through the generated wrappers. SwiftPM does not expose a
+compiler-launcher contract and keeps its native path; the SwiftPM job is kept
+short and runs on an Intel runner to avoid Apple-silicon queueing.
 
 ## Known limits
 

@@ -111,7 +111,8 @@ add_dependencies(SwiftTerm SwiftTermGenerated)
 set_target_properties(SwiftTerm PROPERTIES
     Swift_MODULE_NAME SwiftTerm
     XCODE_ATTRIBUTE_PRODUCT_MODULE_NAME "SwiftTerm"
-    XCODE_ATTRIBUTE_SWIFT_VERSION "6.0"
+    XCODE_ATTRIBUTE_SWIFT_VERSION "6.2"
+    XCODE_ATTRIBUTE_OTHER_SWIFT_FLAGS "-enable-experimental-feature IsolatedDeinit"
     XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "14.0")
 
 add_library(mosaic_swiftterm ALIAS SwiftTerm)
