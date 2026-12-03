@@ -37,7 +37,7 @@ core::Status invalid(const char* message) {
     return core::Status::error(core::StatusCode::InvalidArgument, message);
 }
 
-core::Status unsupported(const char* message) {
+[[maybe_unused]] core::Status unsupported(const char* message) {
     return core::Status::error(core::StatusCode::Unsupported, message);
 }
 

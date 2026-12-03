@@ -9,7 +9,6 @@
  * Changelog:
  * - 2026-09-01: automatically release the current transport binding before destroy.
  */
-#import <IOSurface/IOSurface.h>
 #import <IOSurface/IOSurfaceObjC.h>
 
 #include <mosaic/graphics/SharedSurfaceTransport.h>
@@ -43,12 +42,15 @@ MOSAICSharedIOSurface* MOSAICSharedIOSurfaceCreate(uint32_t width,
         return nullptr;
     }
     const uint32_t bytesPerRow = width * 4u;
+    // IOSurface property keys are stable string constants, but the
+    // kIOSurface* symbols are macOS-only. Use the documented key strings so
+    // the same source builds for both macOS and iOS SDKs.
     NSDictionary* properties = @{
-        (__bridge NSString*)kIOSurfaceWidth: @(width),
-        (__bridge NSString*)kIOSurfaceHeight: @(height),
-        (__bridge NSString*)kIOSurfaceBytesPerElement: @4,
-        (__bridge NSString*)kIOSurfaceBytesPerRow: @(bytesPerRow),
-        (__bridge NSString*)kIOSurfacePixelFormat: @(kBGRAFourCC),
+        @"IOSurfaceWidth": @(width),
+        @"IOSurfaceHeight": @(height),
+        @"IOSurfaceBytesPerElement": @4,
+        @"IOSurfaceBytesPerRow": @(bytesPerRow),
+        @"IOSurfacePixelFormat": @(kBGRAFourCC),
     };
     IOSurface* object = [[IOSurface alloc] initWithProperties:properties];
     if (object == nil || object.width < width || object.height < height ||
