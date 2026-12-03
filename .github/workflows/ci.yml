@@ -344,7 +344,10 @@ jobs:
             --cache-dir "${{ steps.fastci.outputs.cache-dir }}"
 
   qt-qpa-xcode:
-    runs-on: macos-26
+    # The arm64 pools cancel queued jobs after 15 minutes. FastCi cannot cache
+    # this Xcode module build anyway, so validate the cross-compiled QPA plugin
+    # natively on the always-available Intel pool.
+    runs-on: macos-15-intel
     timeout-minutes: 10
     env:
       MOSAIC_QT_SMOKE_VERSION: 6.8.3
@@ -384,25 +387,6 @@ jobs:
           test -d "$QT_PREFIX"
           echo "QT_PREFIX=$QT_PREFIX" >> "$GITHUB_ENV"
           "$QT_PREFIX/bin/qmake" -query QT_VERSION
-      - name: Setup FastCi
-        id: fastci
-        uses: seregonwar/FastCi@v0.2.0
-        with:
-          version: v0.2.0
-          cache-enable: 'true'
-          cache-key-prefix: mosaic-qt-qpa
-          enable-cmake-launcher: 'false'
-          verify-inputs: sample
-          remote-cache: ${{ vars.FASTCI_REMOTE_CACHE }}
-          remote-token: ${{ secrets.FASTCI_REMOTE_TOKEN }}
-      - name: Setup FastCi Xcode wrappers
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash scripts/setup_fastci_xcode.sh \
-            "${{ steps.fastci.outputs.fastci-path }}" \
-            "${{ steps.fastci.outputs.cache-dir }}" \
-            "$RUNNER_TEMP/fastci-xcode"
       - name: Configure QPA with Xcode
         shell: bash
         run: |
@@ -422,16 +406,7 @@ jobs:
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
-            CLANG_ENABLE_EXPLICIT_MODULES_WITH_COMPILER_LAUNCHER=YES \
-            C_COMPILER_LAUNCHER="$RUNNER_TEMP/fastci-xcode/clang" \
-            CXX_COMPILER_LAUNCHER="$RUNNER_TEMP/fastci-xcode/clang++" \
             build
-      - name: FastCi cache stats
-        if: always()
-        shell: bash
-        run: |
-          "${{ steps.fastci.outputs.fastci-path }}" cache stats \
-            --cache-dir "${{ steps.fastci.outputs.cache-dir }}"
       - name: Verify native QPA artifact
         shell: bash
         run: |
