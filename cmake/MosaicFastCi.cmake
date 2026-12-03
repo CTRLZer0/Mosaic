@@ -25,19 +25,21 @@ function(_mosaic_disable_fastci_launchers)
             CMAKE_OBJCXX_COMPILER_LAUNCHER
             CMAKE_C_LINKER_LAUNCHER
             CMAKE_CXX_LINKER_LAUNCHER
-            CMAKE_XCODE_ATTRIBUTE_CC
-            CMAKE_XCODE_ATTRIBUTE_CXX
-            CMAKE_XCODE_ATTRIBUTE_SWIFT_EXEC)
+            CMAKE_XCODE_ATTRIBUTE_C_COMPILER_LAUNCHER
+            CMAKE_XCODE_ATTRIBUTE_CXX_COMPILER_LAUNCHER)
         unset(${_variable} CACHE)
     endforeach()
     unset(MOSAIC_FASTCI_LAUNCHER_ACTIVE CACHE)
 endfunction()
 
-function(_mosaic_fastci_write_xcode_wrapper name compiler)
-    if(NOT compiler OR NOT EXISTS "${compiler}")
-        return()
-    endif()
-    set(_script "#!/bin/sh\nexec \"${_mosaic_fastci}\" wrap")
+function(_mosaic_fastci_write_xcode_launcher name)
+    string(CONCAT _script
+        "#!/bin/sh\n"
+        "# Xcode 26 exports every platform deployment target into build phases.\n"
+        "# The redundant values make clang abort with conflicting deployment\n"
+        "# targets before a cache entry can be produced.\n"
+        "unset MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET TVOS_DEPLOYMENT_TARGET WATCHOS_DEPLOYMENT_TARGET XROS_DEPLOYMENT_TARGET DRIVERKIT_DEPLOYMENT_TARGET\n"
+        "exec \"${_mosaic_fastci}\" wrap")
     if(_mosaic_fastci_cache_dir)
         string(APPEND _script " --cache-dir \"${_mosaic_fastci_cache_dir}\"")
     endif()
@@ -50,10 +52,11 @@ function(_mosaic_fastci_write_xcode_wrapper name compiler)
             string(APPEND _script " --remote-read-only")
         endif()
     endif()
-    string(APPEND _script " -- \"${compiler}\" \"$@\"\n")
-    set(_wrapper "${_mosaic_fastci_xcode_dir}/${name}")
-    file(WRITE "${_wrapper}" "${_script}")
-    file(CHMOD "${_wrapper}"
+    # Xcode invokes the launcher with the real compiler as its first argument.
+    string(APPEND _script " -- \"$@\"\n")
+    set(_launcher "${_mosaic_fastci_xcode_dir}/${name}")
+    file(WRITE "${_launcher}" "${_script}")
+    file(CHMOD "${_launcher}"
         FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
                          GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 endfunction()
@@ -157,20 +160,20 @@ function(mosaic_configure_fastci)
     endif()
     list(APPEND _mosaic_fastci_launcher --)
 
-    # The Xcode generator ignores CMAKE_<LANG>_COMPILER_LAUNCHER. Generate
-    # small CC/CXX/SWIFT_EXEC wrappers instead so xcodebuild-driven C, C++,
-    # Objective-C and Swift compilations still flow through FastCi.
+    # The Xcode generator ignores CMAKE_<LANG>_COMPILER_LAUNCHER. Xcode 16+
+    # honors the C_COMPILER_LAUNCHER/CXX_COMPILER_LAUNCHER build settings
+    # instead, invoking them as `<launcher> <compiler> <args>`.
     if(CMAKE_GENERATOR STREQUAL "Xcode")
         set(_mosaic_fastci_xcode_dir "${CMAKE_BINARY_DIR}/fastci-xcode")
         file(MAKE_DIRECTORY "${_mosaic_fastci_xcode_dir}")
-        _mosaic_fastci_write_xcode_wrapper(clang "${CMAKE_C_COMPILER}")
-        _mosaic_fastci_write_xcode_wrapper(clang++ "${CMAKE_CXX_COMPILER}")
+        _mosaic_fastci_write_xcode_launcher(clang)
+        _mosaic_fastci_write_xcode_launcher(clang++)
         if(EXISTS "${_mosaic_fastci_xcode_dir}/clang")
-            set(CMAKE_XCODE_ATTRIBUTE_CC
+            set(CMAKE_XCODE_ATTRIBUTE_C_COMPILER_LAUNCHER
                 "${_mosaic_fastci_xcode_dir}/clang" CACHE STRING "" FORCE)
         endif()
         if(EXISTS "${_mosaic_fastci_xcode_dir}/clang++")
-            set(CMAKE_XCODE_ATTRIBUTE_CXX
+            set(CMAKE_XCODE_ATTRIBUTE_CXX_COMPILER_LAUNCHER
                 "${_mosaic_fastci_xcode_dir}/clang++" CACHE STRING "" FORCE)
         endif()
     endif()

@@ -104,7 +104,17 @@ set(MOSAIC_QT_QPA_STAGER
 
 add_custom_command(
     OUTPUT "${MOSAIC_QT_QPA_MANIFEST}"
-    COMMAND "${Python3_EXECUTABLE}"
+    # The enclosing iOS Xcode build exports its platform deployment targets.
+    # The nested QPA build is a macOS host build, so leaking those values makes
+    # clang reject the AutoMoc predefines probe with conflicting targets.
+    COMMAND "${CMAKE_COMMAND}" -E env
+        --unset=MACOSX_DEPLOYMENT_TARGET
+        --unset=IPHONEOS_DEPLOYMENT_TARGET
+        --unset=TVOS_DEPLOYMENT_TARGET
+        --unset=WATCHOS_DEPLOYMENT_TARGET
+        --unset=XROS_DEPLOYMENT_TARGET
+        --unset=DRIVERKIT_DEPLOYMENT_TARGET
+        "${Python3_EXECUTABLE}"
         "${MOSAIC_QT_QPA_TOOL_ROOT}/build_matrix.py"
         --discover
         --generator Xcode

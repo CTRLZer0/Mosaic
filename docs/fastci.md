@@ -11,8 +11,9 @@ compiler and linker cache. FastCi is not required to build Mosaic: when the
 - `CMAKE_<LANG>_COMPILER_LAUNCHER` for C, C++ and, on Apple hosts, Objective-C
   and Objective-C++.
 - `CMAKE_<LANG>_LINKER_LAUNCHER` for non-MSVC toolchains.
-- For the Xcode generator, generated `CC`, `CXX` and `SWIFT_EXEC` wrappers,
-  because CMake ignores compiler launchers with Xcode.
+- For the Xcode generator, generated `clang`/`clang++` launchers wired through
+  the `C_COMPILER_LAUNCHER` and `CXX_COMPILER_LAUNCHER` build settings, because
+  CMake's compiler-launcher variables are ignored by Xcode.
 
 Each compile or link becomes:
 
@@ -23,8 +24,10 @@ fastci wrap [--cache-dir DIR] [--verify-inputs MODE] [--remote-cache URL] -- <co
 No target, source, Xcode project or provider configuration changes are
 required. The same build graph is used with or without the cache. External
 Xcode projects (the AOT runner and Qt QPA) use
-`scripts/setup_fastci_xcode.sh` to create the same wrappers and pass them as
-`CC`/`CXX`/`SWIFT_EXEC` build settings.
+`scripts/setup_fastci_xcode.sh` to create the same launchers and pass them as
+`C_COMPILER_LAUNCHER`/`CXX_COMPILER_LAUNCHER` build settings. The launchers
+also clear the deployment-target variables Xcode 26 exports to build phases,
+which would otherwise abort clang with `conflicting deployment targets`.
 
 ## Enabling it
 

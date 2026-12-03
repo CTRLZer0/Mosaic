@@ -111,8 +111,12 @@ add_dependencies(SwiftTerm SwiftTermGenerated)
 set_target_properties(SwiftTerm PROPERTIES
     Swift_MODULE_NAME SwiftTerm
     XCODE_ATTRIBUTE_PRODUCT_MODULE_NAME "SwiftTerm"
-    XCODE_ATTRIBUTE_SWIFT_VERSION "6.2"
-    XCODE_ATTRIBUTE_OTHER_SWIFT_FLAGS "-enable-experimental-feature IsolatedDeinit"
+    # SWIFT_VERSION is the language mode, not the compiler version. The pinned
+    # SwiftTerm checkout needs the Swift 6.2+ toolchain (Xcode 26) for Span,
+    # while the language mode stays at 6.
+    XCODE_ATTRIBUTE_SWIFT_VERSION "6.0"
+    XCODE_ATTRIBUTE_OTHER_SWIFT_FLAGS
+        "$(inherited) -enable-experimental-feature IsolatedDeinit"
     XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "14.0")
 
 add_library(mosaic_swiftterm ALIAS SwiftTerm)

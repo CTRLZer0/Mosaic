@@ -2,6 +2,17 @@ cmake_minimum_required(VERSION 3.24)
 
 project(MosaicQtQPA LANGUAGES CXX OBJCXX)
 
+# Xcode 26 exports every platform deployment target to build phases. In a
+# macOS host build this leaves both MACOSX_DEPLOYMENT_TARGET and the inherited
+# IPHONEOS/TVOS/... values in the environment, and clang aborts the AutoMoc
+# predefines probe with "conflicting deployment targets". The QPA facade is a
+# macOS-only artifact, so clear the unrelated platform targets.
+set(CMAKE_XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "")
+set(CMAKE_XCODE_ATTRIBUTE_TVOS_DEPLOYMENT_TARGET "")
+set(CMAKE_XCODE_ATTRIBUTE_WATCHOS_DEPLOYMENT_TARGET "")
+set(CMAKE_XCODE_ATTRIBUTE_XROS_DEPLOYMENT_TARGET "")
+set(CMAKE_XCODE_ATTRIBUTE_DRIVERKIT_DEPLOYMENT_TARGET "")
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

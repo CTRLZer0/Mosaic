@@ -210,8 +210,8 @@ jobs:
             -configuration Debug \
             -sdk iphoneos \
             CODE_SIGNING_ALLOWED=NO \
-            CC="$RUNNER_TEMP/fastci-xcode/clang" \
-            CXX="$RUNNER_TEMP/fastci-xcode/clang++" \
+            C_COMPILER_LAUNCHER="$RUNNER_TEMP/fastci-xcode/clang" \
+            CXX_COMPILER_LAUNCHER="$RUNNER_TEMP/fastci-xcode/clang++" \
             build
       - name: FastCi cache stats
         if: always()
@@ -401,8 +401,8 @@ jobs:
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
-            CC="$RUNNER_TEMP/fastci-xcode/clang" \
-            CXX="$RUNNER_TEMP/fastci-xcode/clang++" \
+            C_COMPILER_LAUNCHER="$RUNNER_TEMP/fastci-xcode/clang" \
+            CXX_COMPILER_LAUNCHER="$RUNNER_TEMP/fastci-xcode/clang++" \
             build
       - name: FastCi cache stats
         if: always()

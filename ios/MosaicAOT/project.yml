@@ -20,6 +20,8 @@ targetTemplates:
       - path: ../../src/legacy32/src
         excludes:
           - AArch64Encoder64.cpp
+      - path: ../../src/appkit/src/UIKitPresenter.cpp
+      - path: ../../src/appkit/src/UIKitWindowPresenter.mm
       - path: ../../src/objc/src/ObjCABICatalogCodec.cpp
       - path: ../../src/core/src/Status.cpp
       - path: ../../src/core/src/Log.cpp

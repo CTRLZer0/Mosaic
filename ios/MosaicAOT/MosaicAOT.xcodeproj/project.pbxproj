@@ -402,6 +402,14 @@
 		8D59D8E3D4199DB5234F2A5C /* Dyld32PathResolver.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 91EB9A9F3037F940EB2C789E /* Dyld32PathResolver.cpp */; };
 		8D9E33A4D5B0F94EE48AE81D /* MosaicCFNetworkCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0C74320891FE2E773F764745 /* MosaicCFNetworkCompat.framework */; };
 		8DA57D3E56BF5BB9E41019D6 /* Legacy32PlatformRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BD24EA2611FA3DCC5F54ACBE /* Legacy32PlatformRuntime.cpp */; };
+		D72084C8BE4E4B93928FB9A0 /* UIKitPresenter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1B9D6528C68547AF89271428 /* UIKitPresenter.cpp */; };
+		40176EFFB1544ABD803E84C9 /* UIKitPresenter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1B9D6528C68547AF89271428 /* UIKitPresenter.cpp */; };
+		F4D45791349F421D8E94A2F9 /* UIKitPresenter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1B9D6528C68547AF89271428 /* UIKitPresenter.cpp */; };
+		6E00C7237FE64FAEA2477EE9 /* UIKitPresenter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1B9D6528C68547AF89271428 /* UIKitPresenter.cpp */; };
+		CF434CE0427B4621AE9F1E60 /* UIKitWindowPresenter.mm in Sources */ = {isa = PBXBuildFile; fileRef = 02589F4AC0394460BAC23D57 /* UIKitWindowPresenter.mm */; };
+		760697E22BAD44BD82361A8F /* UIKitWindowPresenter.mm in Sources */ = {isa = PBXBuildFile; fileRef = 02589F4AC0394460BAC23D57 /* UIKitWindowPresenter.mm */; };
+		0476C3C083CD4EFDB4C25086 /* UIKitWindowPresenter.mm in Sources */ = {isa = PBXBuildFile; fileRef = 02589F4AC0394460BAC23D57 /* UIKitWindowPresenter.mm */; };
+		7659C85C51934DC9AB661E96 /* UIKitWindowPresenter.mm in Sources */ = {isa = PBXBuildFile; fileRef = 02589F4AC0394460BAC23D57 /* UIKitWindowPresenter.mm */; };
 		8DBB924CD62495C7FF913A29 /* MosaicSignpostSupportCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5479801068253FF2B34FDF4C /* MosaicSignpostSupportCompat.framework */; };
 		8DD048FF2504202578762A2B /* DynarmicA32Backend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 741F536402595453A94431FF /* DynarmicA32Backend.cpp */; };
 		8E8330C55C3EA3A807C55C31 /* MosaicCoreVideoCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = EEC371CFF060737E7A8FB895 /* MosaicCoreVideoCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -2141,6 +2149,8 @@
 		B9C985C14529920D4F9320FF /* MSP.generated.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSP.generated.m; sourceTree = "<group>"; };
 		BCBAF7B20CBEE99BF9E7B967 /* Legacy32FoundationFileBridge.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32FoundationFileBridge.cpp; sourceTree = "<group>"; };
 		BD24EA2611FA3DCC5F54ACBE /* Legacy32PlatformRuntime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32PlatformRuntime.cpp; sourceTree = "<group>"; };
+		1B9D6528C68547AF89271428 /* UIKitPresenter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../appkit/src/UIKitPresenter.cpp; sourceTree = "<group>"; };
+		02589F4AC0394460BAC23D57 /* UIKitWindowPresenter.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = ../../appkit/src/UIKitWindowPresenter.mm; sourceTree = "<group>"; };
 		BD30B1FBC6CF763107D1D44D /* Legacy32GuestStdio.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32GuestStdio.cpp; sourceTree = "<group>"; };
 		BD9AA4D39C5FA867CBF7967A /* LegacyIOSProfile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = LegacyIOSProfile.cpp; sourceTree = "<group>"; };
 		BF8326F1B6D133D7329F1D59 /* CommandBuiltinsText.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CommandBuiltinsText.cpp; sourceTree = "<group>"; };
@@ -2497,6 +2507,8 @@
 				778E208AF4D95E4A2C85108F /* Legacy32GuestHeap.cpp */,
 				BD30B1FBC6CF763107D1D44D /* Legacy32GuestStdio.cpp */,
 				BD24EA2611FA3DCC5F54ACBE /* Legacy32PlatformRuntime.cpp */,
+				1B9D6528C68547AF89271428 /* UIKitPresenter.cpp */,
+				02589F4AC0394460BAC23D57 /* UIKitWindowPresenter.mm */,
 				67F2AE9B850C9B13BBE582E2 /* Legacy32PthreadRuntime.cpp */,
 				F01D571A5E9C840FB64BF43A /* Legacy32SocketTable.cpp */,
 				A8C483DB50EC48F47CDAE2F7 /* Legacy32SQLiteRuntime.cpp */,
@@ -4441,6 +4453,8 @@
 				C2731B735EEF10C56AFCEF77 /* Legacy32GuestStdio.cpp in Sources */,
 				177C6B8EAB51D00F6D1B10C4 /* Legacy32HostServices.cpp in Sources */,
 				EAA2B7B0C68905A2E2ABBF00 /* Legacy32PlatformRuntime.cpp in Sources */,
+				D72084C8BE4E4B93928FB9A0 /* UIKitPresenter.cpp in Sources */,
+				CF434CE0427B4621AE9F1E60 /* UIKitWindowPresenter.mm in Sources */,
 				789EC35F1C38E09512FF6E6E /* Legacy32PthreadRuntime.cpp in Sources */,
 				07B532E1365FA0782214830A /* Legacy32SQLiteRuntime.cpp in Sources */,
 				A5015E4E391DAD3F3AB600AC /* Legacy32SocketTable.cpp in Sources */,
@@ -4520,6 +4534,8 @@
 				FBFC1ACF7F350CAC930390FC /* Legacy32GuestStdio.cpp in Sources */,
 				073C8B6BE1433D23A9E122C4 /* Legacy32HostServices.cpp in Sources */,
 				8DA57D3E56BF5BB9E41019D6 /* Legacy32PlatformRuntime.cpp in Sources */,
+				40176EFFB1544ABD803E84C9 /* UIKitPresenter.cpp in Sources */,
+				760697E22BAD44BD82361A8F /* UIKitWindowPresenter.mm in Sources */,
 				2C642985A78EE9D3002B07C4 /* Legacy32PthreadRuntime.cpp in Sources */,
 				1202E1FC58EA8604B0E9F3A0 /* Legacy32SQLiteRuntime.cpp in Sources */,
 				9FF861D9E98C3A4270B1989A /* Legacy32SocketTable.cpp in Sources */,
@@ -4670,6 +4686,8 @@
 				6FDDF017DA21560D36FE8E30 /* Legacy32GuestStdio.cpp in Sources */,
 				69406275CDB01A22F4156510 /* Legacy32HostServices.cpp in Sources */,
 				C07585802F69D4C781A69517 /* Legacy32PlatformRuntime.cpp in Sources */,
+				F4D45791349F421D8E94A2F9 /* UIKitPresenter.cpp in Sources */,
+				0476C3C083CD4EFDB4C25086 /* UIKitWindowPresenter.mm in Sources */,
 				C34F5D3B5E038E807308CD72 /* Legacy32PthreadRuntime.cpp in Sources */,
 				2AC696C74E4BFBA740C2A58D /* Legacy32SQLiteRuntime.cpp in Sources */,
 				8796E510F8624B89E8D653EC /* Legacy32SocketTable.cpp in Sources */,
@@ -4768,6 +4786,8 @@
 				1B0B8131FA8DFC3B0A077F4A /* Legacy32GuestStdio.cpp in Sources */,
 				B53AA5AA40D1C4D24D200B8C /* Legacy32HostServices.cpp in Sources */,
 				F8F45D16458D48B3594719E7 /* Legacy32PlatformRuntime.cpp in Sources */,
+				6E00C7237FE64FAEA2477EE9 /* UIKitPresenter.cpp in Sources */,
+				7659C85C51934DC9AB661E96 /* UIKitWindowPresenter.mm in Sources */,
 				41292E96B8DF046EAA785A52 /* Legacy32PthreadRuntime.cpp in Sources */,
 				3F654BC41A173BBB4D81A896 /* Legacy32SQLiteRuntime.cpp in Sources */,
 				02EC21E6196D95261791E0EA /* Legacy32SocketTable.cpp in Sources */,
