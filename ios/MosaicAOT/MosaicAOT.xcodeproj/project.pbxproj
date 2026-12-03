@@ -5949,7 +5949,7 @@
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot2.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
-				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include";
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include $(SRCROOT)/../../third_party/MosaicToolchain/src/dependency/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -6025,7 +6025,7 @@
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot2.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
-				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include";
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include $(SRCROOT)/../../third_party/MosaicToolchain/src/dependency/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -6447,7 +6447,7 @@
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot1.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
-				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include";
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include $(SRCROOT)/../../third_party/MosaicToolchain/src/dependency/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -6736,7 +6736,7 @@
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot3.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
-				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include";
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include $(SRCROOT)/../../third_party/MosaicToolchain/src/dependency/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -6865,7 +6865,7 @@
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot3.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
-				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include";
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include $(SRCROOT)/../../third_party/MosaicToolchain/src/dependency/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -7414,7 +7414,7 @@
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot0.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
-				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include";
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include $(SRCROOT)/../../third_party/MosaicToolchain/src/dependency/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -7622,7 +7622,7 @@
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot0.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
-				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include";
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include $(SRCROOT)/../../third_party/MosaicToolchain/src/dependency/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -7776,7 +7776,7 @@
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot1.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
-				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include";
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include $(SRCROOT)/../../src/legacy32/include $(SRCROOT)/../../src/objc/include $(SRCROOT)/../../src/appkit/include $(SRCROOT)/../../src/core/include $(SRCROOT)/../../src/platform/include $(SRCROOT)/../../src/loader/include $(SRCROOT)/../../src/vfs/include $(SRCROOT)/../../src/nib/include $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/process/include $(SRCROOT)/../../src/exec/include $(SRCROOT)/../../src/codegen/include $(SRCROOT)/../../src/aot/include $(SRCROOT)/../../src/runtime/include $(SRCROOT)/../../third_party/MosaicToolchain/src/dependency/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
