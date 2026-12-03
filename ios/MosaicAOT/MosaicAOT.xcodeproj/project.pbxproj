@@ -406,6 +406,98 @@
 		8D59D8E3D4199DB5234F2A5C /* Dyld32PathResolver.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 91EB9A9F3037F940EB2C789E /* Dyld32PathResolver.cpp */; };
 		8D9E33A4D5B0F94EE48AE81D /* MosaicCFNetworkCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0C74320891FE2E773F764745 /* MosaicCFNetworkCompat.framework */; };
 		8DA57D3E56BF5BB9E41019D6 /* Legacy32PlatformRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BD24EA2611FA3DCC5F54ACBE /* Legacy32PlatformRuntime.cpp */; };
+		572B8612DE31457F8CEE808F /* PropertyList.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 414537E31C884337B89A3486 /* PropertyList.cpp */; };
+		B7BCBDF422C04D398F66D0B0 /* PropertyList.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 414537E31C884337B89A3486 /* PropertyList.cpp */; };
+		BB45FC018F5241DF97ECE35C /* PropertyList.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 414537E31C884337B89A3486 /* PropertyList.cpp */; };
+		84EF5B537AB74F45AE2AFF5F /* PropertyList.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 414537E31C884337B89A3486 /* PropertyList.cpp */; };
+		62326F6A56664B0E9518A245 /* Memory.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0DE4241F38774BE4B6F7794A /* Memory.cpp */; };
+		B79E903E04B2431CBB457EB9 /* Memory.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0DE4241F38774BE4B6F7794A /* Memory.cpp */; };
+		19522B57909E4F798C0669D4 /* Memory.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0DE4241F38774BE4B6F7794A /* Memory.cpp */; };
+		EEC3617FB71D42908806A0BC /* Memory.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0DE4241F38774BE4B6F7794A /* Memory.cpp */; };
+		AEAE5848047E4C24B6DABDB7 /* AudioOutput.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B0198A902C0F46B5ACF4C9A9 /* AudioOutput.cpp */; };
+		9A6F43C7C3A540F8965071C5 /* AudioOutput.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B0198A902C0F46B5ACF4C9A9 /* AudioOutput.cpp */; };
+		CB27FC016FFE420995D63125 /* AudioOutput.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B0198A902C0F46B5ACF4C9A9 /* AudioOutput.cpp */; };
+		9D9044ECF0AF4B19B2674BE8 /* AudioOutput.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B0198A902C0F46B5ACF4C9A9 /* AudioOutput.cpp */; };
+		16C194DE0A6A4998BBE93EE1 /* NibLoader.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B2E1F56095234447BB6E6D7D /* NibLoader.cpp */; };
+		2987558E80D64110A787FD52 /* NibLoader.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B2E1F56095234447BB6E6D7D /* NibLoader.cpp */; };
+		A3C258A1EAEA4DB6861745B2 /* NibLoader.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B2E1F56095234447BB6E6D7D /* NibLoader.cpp */; };
+		D590070BA4DE40B38748D66F /* NibLoader.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B2E1F56095234447BB6E6D7D /* NibLoader.cpp */; };
+		1DC639505F854100A8B5892F /* Analysis.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DABF7174E4304468A9C700D7 /* Analysis.cpp */; };
+		E555B2153C324CF8A79D88B0 /* Analysis.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DABF7174E4304468A9C700D7 /* Analysis.cpp */; };
+		1B805D574D424248963CD9A8 /* Analysis.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DABF7174E4304468A9C700D7 /* Analysis.cpp */; };
+		94F544E7A40B453589D58D0E /* Analysis.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DABF7174E4304468A9C700D7 /* Analysis.cpp */; };
+		D87EE39CE329477AB46BDF4E /* AndroidBackend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 181FFF86B0FF4BD38C9ADE80 /* AndroidBackend.cpp */; };
+		12A4CC6DAA4E4C54A2C50C1C /* AndroidBackend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 181FFF86B0FF4BD38C9ADE80 /* AndroidBackend.cpp */; };
+		540D9A4F4CC548A099A3D9BC /* AndroidBackend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 181FFF86B0FF4BD38C9ADE80 /* AndroidBackend.cpp */; };
+		B5D2206A571C4FBA91E21CAD /* AndroidBackend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 181FFF86B0FF4BD38C9ADE80 /* AndroidBackend.cpp */; };
+		E067E9507E744F989B163367 /* ContentFingerprint.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C08CBFD1DA34BD89F48B6A6 /* ContentFingerprint.cpp */; };
+		FCF9646BF1D7494598514F4F /* ContentFingerprint.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C08CBFD1DA34BD89F48B6A6 /* ContentFingerprint.cpp */; };
+		EFDB9EBC617A4389AC47D310 /* ContentFingerprint.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C08CBFD1DA34BD89F48B6A6 /* ContentFingerprint.cpp */; };
+		D17FBF0966DD4C8783117600 /* ContentFingerprint.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C08CBFD1DA34BD89F48B6A6 /* ContentFingerprint.cpp */; };
+		5BD23ADF78154E01979A3E54 /* Engine.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 152ABCA921C042A9BDA32FF6 /* Engine.cpp */; };
+		3FB65E8890C142F5AEAE7FDB /* Engine.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 152ABCA921C042A9BDA32FF6 /* Engine.cpp */; };
+		6A84FE3DFBEB4D9B8102185B /* Engine.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 152ABCA921C042A9BDA32FF6 /* Engine.cpp */; };
+		45A69435EED64A82B2BB4F1A /* Engine.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 152ABCA921C042A9BDA32FF6 /* Engine.cpp */; };
+		1AB9EC1CDEBD4627989AC7D0 /* HeaderProbeBackend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6FDB9154A9F841CF863211AE /* HeaderProbeBackend.cpp */; };
+		0F5411CED13A4AE0B3207869 /* HeaderProbeBackend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6FDB9154A9F841CF863211AE /* HeaderProbeBackend.cpp */; };
+		B7E9C34B1FC6467E82D1D279 /* HeaderProbeBackend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6FDB9154A9F841CF863211AE /* HeaderProbeBackend.cpp */; };
+		7995669E79A643EB8B7C622B /* HeaderProbeBackend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6FDB9154A9F841CF863211AE /* HeaderProbeBackend.cpp */; };
+		7A0D08DF0777405982B42957 /* MachOBackend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2E723EEA8AEB41368ECEF2E5 /* MachOBackend.cpp */; };
+		24394F4C5FB6432188E76409 /* MachOBackend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2E723EEA8AEB41368ECEF2E5 /* MachOBackend.cpp */; };
+		E536B1387C174FDCB75CABAE /* MachOBackend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2E723EEA8AEB41368ECEF2E5 /* MachOBackend.cpp */; };
+		AD35DA7E47B0405BA93E2B98 /* MachOBackend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2E723EEA8AEB41368ECEF2E5 /* MachOBackend.cpp */; };
+		1AEA40749A5047C49827DBB3 /* Model.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2CF091FAA3E14875B69FC3DF /* Model.cpp */; };
+		8E9A7CF83C5A4B26BD292C74 /* Model.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2CF091FAA3E14875B69FC3DF /* Model.cpp */; };
+		E0FB2A4A54A54AA88A2CA3B5 /* Model.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2CF091FAA3E14875B69FC3DF /* Model.cpp */; };
+		231E04E03A2A49D0B51BB00B /* Model.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2CF091FAA3E14875B69FC3DF /* Model.cpp */; };
+		E41018EA87324C3DAD694745 /* ObjCABICatalog.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 89395591C4FE4366B6664C61 /* ObjCABICatalog.cpp */; };
+		8B753830872B412D9E8E0CA2 /* ObjCABICatalog.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 89395591C4FE4366B6664C61 /* ObjCABICatalog.cpp */; };
+		F61DA6550C124CCCA012AEFF /* ObjCABICatalog.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 89395591C4FE4366B6664C61 /* ObjCABICatalog.cpp */; };
+		BE169BBA6C2943DBB100904F /* ObjCABICatalog.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 89395591C4FE4366B6664C61 /* ObjCABICatalog.cpp */; };
+		5E2C6C228CEC4B4BBA934273 /* Projection.cpp in Sources */ = {isa = PBXBuildFile; fileRef = ED2D7AF13C7341EA8D38444B /* Projection.cpp */; };
+		41B9EB318970448BB38262E0 /* Projection.cpp in Sources */ = {isa = PBXBuildFile; fileRef = ED2D7AF13C7341EA8D38444B /* Projection.cpp */; };
+		B8F95EBB724343D79BAE4F82 /* Projection.cpp in Sources */ = {isa = PBXBuildFile; fileRef = ED2D7AF13C7341EA8D38444B /* Projection.cpp */; };
+		D618D74280A54ED7AB8418D3 /* Projection.cpp in Sources */ = {isa = PBXBuildFile; fileRef = ED2D7AF13C7341EA8D38444B /* Projection.cpp */; };
+		EB5B211CB0684AC0B921DF4C /* SummaryCache.cpp in Sources */ = {isa = PBXBuildFile; fileRef = EBF05679D59C409E8F47E03E /* SummaryCache.cpp */; };
+		6B8096568A7A4791B1C67A09 /* SummaryCache.cpp in Sources */ = {isa = PBXBuildFile; fileRef = EBF05679D59C409E8F47E03E /* SummaryCache.cpp */; };
+		F8C9F1F2D2034A5A973A2AFA /* SummaryCache.cpp in Sources */ = {isa = PBXBuildFile; fileRef = EBF05679D59C409E8F47E03E /* SummaryCache.cpp */; };
+		F854D71F465A4951AC8DCDFB /* SummaryCache.cpp in Sources */ = {isa = PBXBuildFile; fileRef = EBF05679D59C409E8F47E03E /* SummaryCache.cpp */; };
+		50FE4F5003CD4DF699AB3F0C /* SupportCatalog.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8E58DA3E66654A49BDB422CB /* SupportCatalog.cpp */; };
+		34D07F9F67044982800049B3 /* SupportCatalog.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8E58DA3E66654A49BDB422CB /* SupportCatalog.cpp */; };
+		1481D265D54041B7AE3A9937 /* SupportCatalog.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8E58DA3E66654A49BDB422CB /* SupportCatalog.cpp */; };
+		4F86523D5E3B4FADBB3F065B /* SupportCatalog.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8E58DA3E66654A49BDB422CB /* SupportCatalog.cpp */; };
+		3EDDF1E95338408D8294D54F /* DexImage.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 830C3DFBA1AA4E98B79B513D /* DexImage.cpp */; };
+		4826D8A528064A12AA0A69CF /* DexImage.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 830C3DFBA1AA4E98B79B513D /* DexImage.cpp */; };
+		514C420D03E343C3A19A4EA4 /* DexImage.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 830C3DFBA1AA4E98B79B513D /* DexImage.cpp */; };
+		5DA9FCC182B34004A8A4C7AB /* DexImage.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 830C3DFBA1AA4E98B79B513D /* DexImage.cpp */; };
+		6A1FEB254FC246EE8E9157F2 /* ElfImage.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CF8A3C9206514B94ADD891B8 /* ElfImage.cpp */; };
+		90E9CFC622D8432B93A4A094 /* ElfImage.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CF8A3C9206514B94ADD891B8 /* ElfImage.cpp */; };
+		F8C3F6E9C3C44BA79E6A09AA /* ElfImage.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CF8A3C9206514B94ADD891B8 /* ElfImage.cpp */; };
+		CE3C0E0ED0BD41B0B08470B3 /* ElfImage.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CF8A3C9206514B94ADD891B8 /* ElfImage.cpp */; };
+		9D6645383A2F4CB29D9725D9 /* ZipArchive.cpp in Sources */ = {isa = PBXBuildFile; fileRef = EACF900AD3C94E20AEBF7EAC /* ZipArchive.cpp */; };
+		D9E514F6465841C48E3F6576 /* ZipArchive.cpp in Sources */ = {isa = PBXBuildFile; fileRef = EACF900AD3C94E20AEBF7EAC /* ZipArchive.cpp */; };
+		5FF0B9659BE64405898778CD /* ZipArchive.cpp in Sources */ = {isa = PBXBuildFile; fileRef = EACF900AD3C94E20AEBF7EAC /* ZipArchive.cpp */; };
+		F886E07277224C368A89121C /* ZipArchive.cpp in Sources */ = {isa = PBXBuildFile; fileRef = EACF900AD3C94E20AEBF7EAC /* ZipArchive.cpp */; };
+		C17190B58C3F40219B8BA2CD /* CallsiteAnalyzer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7DB1C11B3E0441E9ABF23EF4 /* CallsiteAnalyzer.cpp */; };
+		8243D5FDB85B4E248C63D341 /* CallsiteAnalyzer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7DB1C11B3E0441E9ABF23EF4 /* CallsiteAnalyzer.cpp */; };
+		AF4DBDE88EF340B8ADF44485 /* CallsiteAnalyzer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7DB1C11B3E0441E9ABF23EF4 /* CallsiteAnalyzer.cpp */; };
+		8FAC817CC7624135806549EC /* CallsiteAnalyzer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7DB1C11B3E0441E9ABF23EF4 /* CallsiteAnalyzer.cpp */; };
+		C80CE8B5F71D433FAFBB6729 /* DyldBindDecoder.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 73ECDB4D606A4D52B6FA736F /* DyldBindDecoder.cpp */; };
+		7E04EC0435254BC69E20550B /* DyldBindDecoder.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 73ECDB4D606A4D52B6FA736F /* DyldBindDecoder.cpp */; };
+		6CC0394D16F742E0A9DEB491 /* DyldBindDecoder.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 73ECDB4D606A4D52B6FA736F /* DyldBindDecoder.cpp */; };
+		99B522531ADB44B28E6D7548 /* DyldBindDecoder.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 73ECDB4D606A4D52B6FA736F /* DyldBindDecoder.cpp */; };
+		1DA42F4FD2CB4036B023680D /* ExportTrie.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 69235287D23E42D4812E12BC /* ExportTrie.cpp */; };
+		6EAF2A318DB14A609D87C130 /* ExportTrie.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 69235287D23E42D4812E12BC /* ExportTrie.cpp */; };
+		51802AB47DDE4C12835AC130 /* ExportTrie.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 69235287D23E42D4812E12BC /* ExportTrie.cpp */; };
+		CF41DA97E9054EAA91165ECA /* ExportTrie.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 69235287D23E42D4812E12BC /* ExportTrie.cpp */; };
+		3E40F73D56A34D8AA1A4DEC2 /* MachOFile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4AC53308827A4B908F22E3CD /* MachOFile.cpp */; };
+		C3841F1741CB4F92808C4A00 /* MachOFile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4AC53308827A4B908F22E3CD /* MachOFile.cpp */; };
+		A51E74260DE740C38579C3DA /* MachOFile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4AC53308827A4B908F22E3CD /* MachOFile.cpp */; };
+		03799237DFE942779A81DB54 /* MachOFile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4AC53308827A4B908F22E3CD /* MachOFile.cpp */; };
+		046B262D7721448AB04F280A /* MachOParser.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 42958F3FC27B4229B7351CAB /* MachOParser.cpp */; };
+		DC432A891E8543E9B03C8D79 /* MachOParser.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 42958F3FC27B4229B7351CAB /* MachOParser.cpp */; };
+		13DF7F1CE95348B1BFD5F7D2 /* MachOParser.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 42958F3FC27B4229B7351CAB /* MachOParser.cpp */; };
+		20BFCEE6B22E47F28E68B417 /* MachOParser.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 42958F3FC27B4229B7351CAB /* MachOParser.cpp */; };
 		192650E5EAEC4CFCAF69128D /* AOT32NativeInvoker.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5D7061CF5C5A465D970F2BA9 /* AOT32NativeInvoker.cpp */; };
 		51FA3BA7269447D2A5CBEBE0 /* AOT32NativeInvoker.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5D7061CF5C5A465D970F2BA9 /* AOT32NativeInvoker.cpp */; };
 		7290525CA4634C9DB3B36BEE /* AOT32NativeInvoker.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5D7061CF5C5A465D970F2BA9 /* AOT32NativeInvoker.cpp */; };
@@ -2186,6 +2278,29 @@
 		B9C985C14529920D4F9320FF /* MSP.generated.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MSP.generated.m; sourceTree = "<group>"; };
 		BCBAF7B20CBEE99BF9E7B967 /* Legacy32FoundationFileBridge.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32FoundationFileBridge.cpp; sourceTree = "<group>"; };
 		BD24EA2611FA3DCC5F54ACBE /* Legacy32PlatformRuntime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32PlatformRuntime.cpp; sourceTree = "<group>"; };
+		414537E31C884337B89A3486 /* PropertyList.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../src/core/src/PropertyList.cpp; sourceTree = SOURCE_ROOT; };
+		0DE4241F38774BE4B6F7794A /* Memory.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../src/platform/src/Memory.cpp; sourceTree = SOURCE_ROOT; };
+		B0198A902C0F46B5ACF4C9A9 /* AudioOutput.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../src/platform/src/AudioOutput.cpp; sourceTree = SOURCE_ROOT; };
+		B2E1F56095234447BB6E6D7D /* NibLoader.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../src/nib/src/NibLoader.cpp; sourceTree = SOURCE_ROOT; };
+		DABF7174E4304468A9C700D7 /* Analysis.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/Analysis.cpp; sourceTree = SOURCE_ROOT; };
+		181FFF86B0FF4BD38C9ADE80 /* AndroidBackend.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/AndroidBackend.cpp; sourceTree = SOURCE_ROOT; };
+		4C08CBFD1DA34BD89F48B6A6 /* ContentFingerprint.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/ContentFingerprint.cpp; sourceTree = SOURCE_ROOT; };
+		152ABCA921C042A9BDA32FF6 /* Engine.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/Engine.cpp; sourceTree = SOURCE_ROOT; };
+		6FDB9154A9F841CF863211AE /* HeaderProbeBackend.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/HeaderProbeBackend.cpp; sourceTree = SOURCE_ROOT; };
+		2E723EEA8AEB41368ECEF2E5 /* MachOBackend.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/MachOBackend.cpp; sourceTree = SOURCE_ROOT; };
+		2CF091FAA3E14875B69FC3DF /* Model.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/Model.cpp; sourceTree = SOURCE_ROOT; };
+		89395591C4FE4366B6664C61 /* ObjCABICatalog.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/ObjCABICatalog.cpp; sourceTree = SOURCE_ROOT; };
+		ED2D7AF13C7341EA8D38444B /* Projection.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/Projection.cpp; sourceTree = SOURCE_ROOT; };
+		EBF05679D59C409E8F47E03E /* SummaryCache.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/SummaryCache.cpp; sourceTree = SOURCE_ROOT; };
+		8E58DA3E66654A49BDB422CB /* SupportCatalog.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/SupportCatalog.cpp; sourceTree = SOURCE_ROOT; };
+		830C3DFBA1AA4E98B79B513D /* DexImage.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/android/DexImage.cpp; sourceTree = SOURCE_ROOT; };
+		CF8A3C9206514B94ADD891B8 /* ElfImage.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/android/ElfImage.cpp; sourceTree = SOURCE_ROOT; };
+		EACF900AD3C94E20AEBF7EAC /* ZipArchive.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/android/ZipArchive.cpp; sourceTree = SOURCE_ROOT; };
+		7DB1C11B3E0441E9ABF23EF4 /* CallsiteAnalyzer.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/macho/CallsiteAnalyzer.cpp; sourceTree = SOURCE_ROOT; };
+		73ECDB4D606A4D52B6FA736F /* DyldBindDecoder.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/macho/DyldBindDecoder.cpp; sourceTree = SOURCE_ROOT; };
+		69235287D23E42D4812E12BC /* ExportTrie.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/macho/ExportTrie.cpp; sourceTree = SOURCE_ROOT; };
+		4AC53308827A4B908F22E3CD /* MachOFile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/macho/MachOFile.cpp; sourceTree = SOURCE_ROOT; };
+		42958F3FC27B4229B7351CAB /* MachOParser.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../third_party/MosaicToolchain/src/dependency/src/macho/MachOParser.cpp; sourceTree = SOURCE_ROOT; };
 		5D7061CF5C5A465D970F2BA9 /* AOT32NativeInvoker.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AOT32NativeInvoker.cpp; sourceTree = "<group>"; };
 		40BCF4C859064D45B81ACEE8 /* Legacy32AudioQueueRuntime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32AudioQueueRuntime.cpp; sourceTree = "<group>"; };
 		6F224DD63ABC4BFA8B01818F /* Legacy32AudioRuntime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Legacy32AudioRuntime.cpp; sourceTree = "<group>"; };
@@ -2977,6 +3092,29 @@
 		9E678E78A6258685A0436D33 /* Mosaic */ = {
 			isa = PBXGroup;
 			children = (
+				414537E31C884337B89A3486 /* PropertyList.cpp */,
+				0DE4241F38774BE4B6F7794A /* Memory.cpp */,
+				B0198A902C0F46B5ACF4C9A9 /* AudioOutput.cpp */,
+				B2E1F56095234447BB6E6D7D /* NibLoader.cpp */,
+				DABF7174E4304468A9C700D7 /* Analysis.cpp */,
+				181FFF86B0FF4BD38C9ADE80 /* AndroidBackend.cpp */,
+				4C08CBFD1DA34BD89F48B6A6 /* ContentFingerprint.cpp */,
+				152ABCA921C042A9BDA32FF6 /* Engine.cpp */,
+				6FDB9154A9F841CF863211AE /* HeaderProbeBackend.cpp */,
+				2E723EEA8AEB41368ECEF2E5 /* MachOBackend.cpp */,
+				2CF091FAA3E14875B69FC3DF /* Model.cpp */,
+				89395591C4FE4366B6664C61 /* ObjCABICatalog.cpp */,
+				ED2D7AF13C7341EA8D38444B /* Projection.cpp */,
+				EBF05679D59C409E8F47E03E /* SummaryCache.cpp */,
+				8E58DA3E66654A49BDB422CB /* SupportCatalog.cpp */,
+				830C3DFBA1AA4E98B79B513D /* DexImage.cpp */,
+				CF8A3C9206514B94ADD891B8 /* ElfImage.cpp */,
+				EACF900AD3C94E20AEBF7EAC /* ZipArchive.cpp */,
+				7DB1C11B3E0441E9ABF23EF4 /* CallsiteAnalyzer.cpp */,
+				73ECDB4D606A4D52B6FA736F /* DyldBindDecoder.cpp */,
+				69235287D23E42D4812E12BC /* ExportTrie.cpp */,
+				4AC53308827A4B908F22E3CD /* MachOFile.cpp */,
+				42958F3FC27B4229B7351CAB /* MachOParser.cpp */,
 				7AA8DF3924142C3EEF5B5409 /* src */,
 			);
 			name = Mosaic;
@@ -4507,6 +4645,29 @@
 				C2731B735EEF10C56AFCEF77 /* Legacy32GuestStdio.cpp in Sources */,
 				177C6B8EAB51D00F6D1B10C4 /* Legacy32HostServices.cpp in Sources */,
 				EAA2B7B0C68905A2E2ABBF00 /* Legacy32PlatformRuntime.cpp in Sources */,
+				572B8612DE31457F8CEE808F /* PropertyList.cpp in Sources */,
+				62326F6A56664B0E9518A245 /* Memory.cpp in Sources */,
+				AEAE5848047E4C24B6DABDB7 /* AudioOutput.cpp in Sources */,
+				16C194DE0A6A4998BBE93EE1 /* NibLoader.cpp in Sources */,
+				1DC639505F854100A8B5892F /* Analysis.cpp in Sources */,
+				D87EE39CE329477AB46BDF4E /* AndroidBackend.cpp in Sources */,
+				E067E9507E744F989B163367 /* ContentFingerprint.cpp in Sources */,
+				5BD23ADF78154E01979A3E54 /* Engine.cpp in Sources */,
+				1AB9EC1CDEBD4627989AC7D0 /* HeaderProbeBackend.cpp in Sources */,
+				7A0D08DF0777405982B42957 /* MachOBackend.cpp in Sources */,
+				1AEA40749A5047C49827DBB3 /* Model.cpp in Sources */,
+				E41018EA87324C3DAD694745 /* ObjCABICatalog.cpp in Sources */,
+				5E2C6C228CEC4B4BBA934273 /* Projection.cpp in Sources */,
+				EB5B211CB0684AC0B921DF4C /* SummaryCache.cpp in Sources */,
+				50FE4F5003CD4DF699AB3F0C /* SupportCatalog.cpp in Sources */,
+				3EDDF1E95338408D8294D54F /* DexImage.cpp in Sources */,
+				6A1FEB254FC246EE8E9157F2 /* ElfImage.cpp in Sources */,
+				9D6645383A2F4CB29D9725D9 /* ZipArchive.cpp in Sources */,
+				C17190B58C3F40219B8BA2CD /* CallsiteAnalyzer.cpp in Sources */,
+				C80CE8B5F71D433FAFBB6729 /* DyldBindDecoder.cpp in Sources */,
+				1DA42F4FD2CB4036B023680D /* ExportTrie.cpp in Sources */,
+				3E40F73D56A34D8AA1A4DEC2 /* MachOFile.cpp in Sources */,
+				046B262D7721448AB04F280A /* MachOParser.cpp in Sources */,
 				192650E5EAEC4CFCAF69128D /* AOT32NativeInvoker.cpp in Sources */,
 				9192C9839A984C91860737C1 /* Legacy32AudioQueueRuntime.cpp in Sources */,
 				9A691FC27DE5440BA9349011 /* Legacy32AudioRuntime.cpp in Sources */,
@@ -4597,6 +4758,29 @@
 				FBFC1ACF7F350CAC930390FC /* Legacy32GuestStdio.cpp in Sources */,
 				073C8B6BE1433D23A9E122C4 /* Legacy32HostServices.cpp in Sources */,
 				8DA57D3E56BF5BB9E41019D6 /* Legacy32PlatformRuntime.cpp in Sources */,
+				B7BCBDF422C04D398F66D0B0 /* PropertyList.cpp in Sources */,
+				B79E903E04B2431CBB457EB9 /* Memory.cpp in Sources */,
+				9A6F43C7C3A540F8965071C5 /* AudioOutput.cpp in Sources */,
+				2987558E80D64110A787FD52 /* NibLoader.cpp in Sources */,
+				E555B2153C324CF8A79D88B0 /* Analysis.cpp in Sources */,
+				12A4CC6DAA4E4C54A2C50C1C /* AndroidBackend.cpp in Sources */,
+				FCF9646BF1D7494598514F4F /* ContentFingerprint.cpp in Sources */,
+				3FB65E8890C142F5AEAE7FDB /* Engine.cpp in Sources */,
+				0F5411CED13A4AE0B3207869 /* HeaderProbeBackend.cpp in Sources */,
+				24394F4C5FB6432188E76409 /* MachOBackend.cpp in Sources */,
+				8E9A7CF83C5A4B26BD292C74 /* Model.cpp in Sources */,
+				8B753830872B412D9E8E0CA2 /* ObjCABICatalog.cpp in Sources */,
+				41B9EB318970448BB38262E0 /* Projection.cpp in Sources */,
+				6B8096568A7A4791B1C67A09 /* SummaryCache.cpp in Sources */,
+				34D07F9F67044982800049B3 /* SupportCatalog.cpp in Sources */,
+				4826D8A528064A12AA0A69CF /* DexImage.cpp in Sources */,
+				90E9CFC622D8432B93A4A094 /* ElfImage.cpp in Sources */,
+				D9E514F6465841C48E3F6576 /* ZipArchive.cpp in Sources */,
+				8243D5FDB85B4E248C63D341 /* CallsiteAnalyzer.cpp in Sources */,
+				7E04EC0435254BC69E20550B /* DyldBindDecoder.cpp in Sources */,
+				6EAF2A318DB14A609D87C130 /* ExportTrie.cpp in Sources */,
+				C3841F1741CB4F92808C4A00 /* MachOFile.cpp in Sources */,
+				DC432A891E8543E9B03C8D79 /* MachOParser.cpp in Sources */,
 				51FA3BA7269447D2A5CBEBE0 /* AOT32NativeInvoker.cpp in Sources */,
 				91F41A7CDD39492D9B62D3AE /* Legacy32AudioQueueRuntime.cpp in Sources */,
 				A8E4D38D1F154BFDA2A4C7D2 /* Legacy32AudioRuntime.cpp in Sources */,
@@ -4758,6 +4942,29 @@
 				6FDDF017DA21560D36FE8E30 /* Legacy32GuestStdio.cpp in Sources */,
 				69406275CDB01A22F4156510 /* Legacy32HostServices.cpp in Sources */,
 				C07585802F69D4C781A69517 /* Legacy32PlatformRuntime.cpp in Sources */,
+				BB45FC018F5241DF97ECE35C /* PropertyList.cpp in Sources */,
+				19522B57909E4F798C0669D4 /* Memory.cpp in Sources */,
+				CB27FC016FFE420995D63125 /* AudioOutput.cpp in Sources */,
+				A3C258A1EAEA4DB6861745B2 /* NibLoader.cpp in Sources */,
+				1B805D574D424248963CD9A8 /* Analysis.cpp in Sources */,
+				540D9A4F4CC548A099A3D9BC /* AndroidBackend.cpp in Sources */,
+				EFDB9EBC617A4389AC47D310 /* ContentFingerprint.cpp in Sources */,
+				6A84FE3DFBEB4D9B8102185B /* Engine.cpp in Sources */,
+				B7E9C34B1FC6467E82D1D279 /* HeaderProbeBackend.cpp in Sources */,
+				E536B1387C174FDCB75CABAE /* MachOBackend.cpp in Sources */,
+				E0FB2A4A54A54AA88A2CA3B5 /* Model.cpp in Sources */,
+				F61DA6550C124CCCA012AEFF /* ObjCABICatalog.cpp in Sources */,
+				B8F95EBB724343D79BAE4F82 /* Projection.cpp in Sources */,
+				F8C9F1F2D2034A5A973A2AFA /* SummaryCache.cpp in Sources */,
+				1481D265D54041B7AE3A9937 /* SupportCatalog.cpp in Sources */,
+				514C420D03E343C3A19A4EA4 /* DexImage.cpp in Sources */,
+				F8C3F6E9C3C44BA79E6A09AA /* ElfImage.cpp in Sources */,
+				5FF0B9659BE64405898778CD /* ZipArchive.cpp in Sources */,
+				AF4DBDE88EF340B8ADF44485 /* CallsiteAnalyzer.cpp in Sources */,
+				6CC0394D16F742E0A9DEB491 /* DyldBindDecoder.cpp in Sources */,
+				51802AB47DDE4C12835AC130 /* ExportTrie.cpp in Sources */,
+				A51E74260DE740C38579C3DA /* MachOFile.cpp in Sources */,
+				13DF7F1CE95348B1BFD5F7D2 /* MachOParser.cpp in Sources */,
 				7290525CA4634C9DB3B36BEE /* AOT32NativeInvoker.cpp in Sources */,
 				2479FFBA5FBD4D9D8540492C /* Legacy32AudioQueueRuntime.cpp in Sources */,
 				412C9E92C73949259C9D2C4F /* Legacy32AudioRuntime.cpp in Sources */,
@@ -4867,6 +5074,29 @@
 				1B0B8131FA8DFC3B0A077F4A /* Legacy32GuestStdio.cpp in Sources */,
 				B53AA5AA40D1C4D24D200B8C /* Legacy32HostServices.cpp in Sources */,
 				F8F45D16458D48B3594719E7 /* Legacy32PlatformRuntime.cpp in Sources */,
+				84EF5B537AB74F45AE2AFF5F /* PropertyList.cpp in Sources */,
+				EEC3617FB71D42908806A0BC /* Memory.cpp in Sources */,
+				9D9044ECF0AF4B19B2674BE8 /* AudioOutput.cpp in Sources */,
+				D590070BA4DE40B38748D66F /* NibLoader.cpp in Sources */,
+				94F544E7A40B453589D58D0E /* Analysis.cpp in Sources */,
+				B5D2206A571C4FBA91E21CAD /* AndroidBackend.cpp in Sources */,
+				D17FBF0966DD4C8783117600 /* ContentFingerprint.cpp in Sources */,
+				45A69435EED64A82B2BB4F1A /* Engine.cpp in Sources */,
+				7995669E79A643EB8B7C622B /* HeaderProbeBackend.cpp in Sources */,
+				AD35DA7E47B0405BA93E2B98 /* MachOBackend.cpp in Sources */,
+				231E04E03A2A49D0B51BB00B /* Model.cpp in Sources */,
+				BE169BBA6C2943DBB100904F /* ObjCABICatalog.cpp in Sources */,
+				D618D74280A54ED7AB8418D3 /* Projection.cpp in Sources */,
+				F854D71F465A4951AC8DCDFB /* SummaryCache.cpp in Sources */,
+				4F86523D5E3B4FADBB3F065B /* SupportCatalog.cpp in Sources */,
+				5DA9FCC182B34004A8A4C7AB /* DexImage.cpp in Sources */,
+				CE3C0E0ED0BD41B0B08470B3 /* ElfImage.cpp in Sources */,
+				F886E07277224C368A89121C /* ZipArchive.cpp in Sources */,
+				8FAC817CC7624135806549EC /* CallsiteAnalyzer.cpp in Sources */,
+				99B522531ADB44B28E6D7548 /* DyldBindDecoder.cpp in Sources */,
+				CF41DA97E9054EAA91165ECA /* ExportTrie.cpp in Sources */,
+				03799237DFE942779A81DB54 /* MachOFile.cpp in Sources */,
+				20BFCEE6B22E47F28E68B417 /* MachOParser.cpp in Sources */,
 				059FB3A75B1649A4B4AA2D0C /* AOT32NativeInvoker.cpp in Sources */,
 				CD0AD74EF79345D3874AA5FC /* Legacy32AudioQueueRuntime.cpp in Sources */,
 				37E4149257E4470F8908953F /* Legacy32AudioRuntime.cpp in Sources */,

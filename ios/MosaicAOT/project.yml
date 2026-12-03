@@ -24,7 +24,12 @@ targetTemplates:
       - path: ../../src/core/src/Status.cpp
       - path: ../../src/core/src/Log.cpp
       - path: ../../src/core/src/AtomicFile.cpp
+      - path: ../../src/core/src/PropertyList.cpp
       - path: ../../src/vfs/src/VirtualFileSystem.cpp
+      - path: ../../src/platform/src/Memory.cpp
+      - path: ../../src/platform/src/AudioOutput.cpp
+      - path: ../../src/nib/src/NibLoader.cpp
+      - path: ../../third_party/MosaicToolchain/src/dependency/src
       - path: ../../src/loader/src/MachO32Inspector.cpp
       - path: ../../src/loader/src/MachO32BindDecoder.cpp
       - path: ../../src/loader/src/MachO32FunctionStarts.cpp
