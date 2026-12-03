@@ -79,9 +79,9 @@ set(_mosaic_swiftterm_generator_sources
     "${MOSAIC_SWIFTTERM_ROOT}/Sources/SwiftTermBuildInfoGenerator/TerminfoSource.swift"
     "${MOSAIC_SWIFTTERM_ROOT}/Sources/SwiftTermBuildInfoGenerator/XtgettcapTableGenerator.swift")
 if(CMAKE_XCRUN)
-    set(_mosaic_swiftterm_swiftc "${CMAKE_XCRUN}" swiftc)
+    set(_mosaic_swiftterm_swiftc "${CMAKE_XCRUN}" --sdk macosx swiftc)
 else()
-    set(_mosaic_swiftterm_swiftc xcrun swiftc)
+    set(_mosaic_swiftterm_swiftc xcrun --sdk macosx swiftc)
 endif()
 add_custom_command(
     OUTPUT "${MOSAIC_SWIFTTERM_BUILD_INFO}" "${MOSAIC_SWIFTTERM_TERMINFO}"

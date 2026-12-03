@@ -599,6 +599,7 @@ uintptr_t createAppleUIKit32TableIndexPath(uint32_t row, uint32_t section) {
 
 bool attachAppleUIKit32TableCell(uintptr_t tableHostObject, uintptr_t cellHostObject,
                                  uint32_t row, uint32_t section) {
+    (void)section;
 #if TARGET_OS_OSX
     if (tableHostObject == 0 || cellHostObject == 0)
         return false;
