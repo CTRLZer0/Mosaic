@@ -110,6 +110,7 @@ jobs:
 
   mobile-extension-syntax:
     runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - name: Checkout
         shell: bash
@@ -188,6 +189,8 @@ jobs:
     # SwiftTerm's pinned checkout needs the Swift 6.2 toolchain shipped with
     # Xcode 26; the macOS 15 image only provides Xcode 16.4.
     runs-on: macos-26
+    env:
+      MOSAIC_QT_SMOKE_VERSION: 6.8.3
     steps:
       - name: Checkout
         shell: bash
@@ -213,6 +216,20 @@ jobs:
           fi
           xcodebuild -version
           swift --version
+      - name: Install Qt SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/aqt-venv"
+          "$RUNNER_TEMP/aqt-venv/bin/python" -m pip install \
+            --disable-pip-version-check aqtinstall
+          AQT="$RUNNER_TEMP/aqt-venv/bin/aqt"
+          "$AQT" install-qt mac desktop "$MOSAIC_QT_SMOKE_VERSION" clang_64 \
+            --outputdir "$RUNNER_TEMP/Qt"
+          QT_CONFIG="$(find "$RUNNER_TEMP/Qt" -path '*/lib/cmake/Qt6/Qt6Config.cmake' -print -quit)"
+          test -n "$QT_CONFIG"
+          QT_PREFIX="${QT_CONFIG%/lib/cmake/Qt6/Qt6Config.cmake}"
+          echo "MOSAIC_QT_SDK_ROOTS=$QT_PREFIX" >> "$GITHUB_ENV"
       - name: Configure iPhoneOS host
         shell: bash
         run: |
