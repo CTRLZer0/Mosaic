@@ -128,7 +128,8 @@ void* tracedGuestDlsym(void* handle, const char* name) {
 FILE* tracedGuestFopen(const char* path, const char* mode) {
     FILE* result = std::fopen(path, mode);
     std::fprintf(stderr, "[MosaicGuestProbe] fopen path=%s mode=%s result=%p\n",
-                 path != nullptr ? path : "<null>", mode != nullptr ? mode : "<null>", result);
+                 path != nullptr ? path : "<null>", mode != nullptr ? mode : "<null>",
+                 (void*)result);
     std::fflush(stderr);
     return result;
 }
@@ -136,7 +137,7 @@ FILE* tracedGuestFopen(const char* path, const char* mode) {
 DIR* tracedGuestOpendir(const char* path) {
     DIR* result = ::opendir(path);
     std::fprintf(stderr, "[MosaicGuestProbe] opendir path=%s result=%p\n",
-                 path != nullptr ? path : "<null>", result);
+                 path != nullptr ? path : "<null>", (void*)result);
     std::fflush(stderr);
     return result;
 }
@@ -149,7 +150,7 @@ CFBundleRef tracedGuestCFBundleGetMainBundle() {
         CFStringGetCString(identifier, text, sizeof(text), kCFStringEncodingUTF8);
     }
     std::fprintf(stderr, "[MosaicGuestProbe] CFBundleGetMainBundle bundle=%p id=%s\n",
-                 bundle, text[0] != '\0' ? text : "<none>");
+                 (void*)bundle, text[0] != '\0' ? text : "<none>");
     std::fflush(stderr);
     return bundle;
 }

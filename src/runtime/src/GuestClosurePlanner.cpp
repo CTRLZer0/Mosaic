@@ -26,6 +26,7 @@ bool pathIsWithin(const std::filesystem::path& parent,
 }  // namespace
 
 core::Status validateRuntimeArchitecture(const loader::ImageInfo& image) {
+    (void)image;
 #if !defined(__APPLE__)
     if (image.architecture == loader::Architecture::Arm64e) {
         return core::Status::error(core::StatusCode::Unsupported,

@@ -410,7 +410,8 @@ std::optional<ObjectiveCMethodResolution> resolveMethod(
     ObjectiveCMethodResolution result;
     result.implementation = reinterpret_cast<uint64_t>(method_getImplementation(method));
     result.ownerClass = classValue;
-    result.typeEncoding = method_getTypeEncoding(method) ?: "";
+    const char* typeEncoding = method_getTypeEncoding(method);
+    result.typeEncoding = typeEncoding != nullptr ? typeEncoding : "";
     result.classMethod = classMethod;
     return result;
 }

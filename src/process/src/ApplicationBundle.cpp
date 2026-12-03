@@ -92,7 +92,7 @@ bool isWithin(const std::filesystem::path& parent, const std::filesystem::path& 
     return parentEnd == parent.end();
 }
 
-std::string xmlPlistString(std::string_view plist, std::string_view key) {
+[[maybe_unused]] std::string xmlPlistString(std::string_view plist, std::string_view key) {
     const std::string needle = "<key>" + std::string(key) + "</key>";
     const auto keyOffset = plist.find(needle);
     if (keyOffset == std::string_view::npos) return {};

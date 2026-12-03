@@ -30,6 +30,10 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
+          git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
+            --init --depth=1 \
+            third_party/MosaicToolchain third_party/MosaicX86-64 \
+            third_party/dynarmic third_party/xz
       - name: Toolchain
         run: |
           cmake --version
@@ -123,6 +127,14 @@ jobs:
             -miphoneos-version-min=17.4 \
             -Isrc/compatibility/shims/ios/appkit \
             src/compatibility/shims/ios/appkit/MosaicAppKitRuntime.m
+      - name: Prepare generated graphics facades
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/bootstrap_graphics_dependencies.py \
+            --reset --only webgpu_headers
+          python3 tools/prepare_graphics_facades.py --webgpu
+
       - name: AOT runner iPhoneOS build
         shell: bash
         run: |
@@ -149,6 +161,9 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
+          git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
+            --init --depth=1 \
+            third_party/MosaicToolchain third_party/SwiftTerm third_party/xz
       - name: Configure iPhoneOS host
         shell: bash
         run: |
@@ -161,6 +176,8 @@ jobs:
             -DMOSAIC_BUILD_TESTS=OFF \
             -DMOSAIC_BUILD_EXAMPLES=OFF \
             -DMOSAIC_BUILD_HOST_TOOLS=OFF \
+            -DMOSAIC_BUILD_LEGACY32=OFF \
+            -DMOSAIC_ENABLE_LEGACY32_DBT=OFF \
             -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
       - name: Build mobile host without signing
         shell: bash
@@ -194,8 +211,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m pip install --user --disable-pip-version-check aqtinstall
-          AQT="$(python3 -m site --user-base)/bin/aqt"
+          python3 -m venv "$RUNNER_TEMP/aqt-venv"
+          "$RUNNER_TEMP/aqt-venv/bin/python" -m pip install \
+            --disable-pip-version-check aqtinstall
+          AQT="$RUNNER_TEMP/aqt-venv/bin/aqt"
           "$AQT" install-qt mac desktop "$MOSAIC_QT_SMOKE_VERSION" clang_64 \
             --outputdir "$RUNNER_TEMP/Qt"
           QT_CONFIG="$(find "$RUNNER_TEMP/Qt" -path '*/lib/cmake/Qt6/Qt6Config.cmake' -print -quit)"
@@ -252,6 +271,8 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
+          git -c http.extraheader="AUTHORIZATION: basic $auth" submodule update \
+            --init --depth=1 third_party/MosaicToolchain
       - name: Python
         run: python3 --version
       - name: Smoke-check CLI help (${{ matrix.tool }})

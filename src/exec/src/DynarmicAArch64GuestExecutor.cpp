@@ -36,7 +36,7 @@
 namespace mosaic::exec {
 namespace {
 
-core::Status invalid(std::string message) {
+[[maybe_unused]] core::Status invalid(std::string message) {
     return core::Status::error(core::StatusCode::InvalidFormat, std::move(message));
 }
 bool rangeContains(const AArch64GuestMemoryRegion& region, uint64_t address,
@@ -49,7 +49,7 @@ bool rangeContains(const AArch64GuestMemoryRegion& region, uint64_t address,
     return offset <= region.size && size <= region.size - static_cast<size_t>(offset);
 }
 
-const AArch64GuestMemoryRegion* findRegion(
+[[maybe_unused]] const AArch64GuestMemoryRegion* findRegion(
     const std::vector<AArch64GuestMemoryRegion>& regions, uint64_t address,
     size_t size, GuestMemoryAccess required) {
     const auto found = std::find_if(regions.begin(), regions.end(), [&](const auto& region) {
@@ -58,11 +58,13 @@ const AArch64GuestMemoryRegion* findRegion(
     return found == regions.end() ? nullptr : &*found;
 }
 
-uint8_t* hostAddress(const AArch64GuestMemoryRegion& region, uint64_t address) {
+[[maybe_unused]] uint8_t* hostAddress(const AArch64GuestMemoryRegion& region,
+                                      uint64_t address) {
     return region.hostBase + static_cast<size_t>(address - region.guestBase);
 }
 
-bool hostBackingAccessible(const uint8_t* address, size_t size, bool write) {
+[[maybe_unused]] bool hostBackingAccessible(const uint8_t* address, size_t size,
+                                            bool write) {
     if (address == nullptr || size == 0) return false;
 #if defined(_WIN32)
     const uintptr_t start = reinterpret_cast<uintptr_t>(address);

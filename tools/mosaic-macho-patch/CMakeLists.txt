@@ -26,5 +26,9 @@ target_link_libraries(mosaic_macho_path_rewrite_test PRIVATE
     "${MOSAIC_MACHO_PATCH_FOUNDATION_FRAMEWORK}")
 set_source_files_properties(${MOSAIC_MACHO_PATH_TEST_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+if(NOT MSVC)
+    # The contract relies on assert() checks; keep them active in release.
+    target_compile_options(mosaic_macho_path_rewrite_test PRIVATE -UNDEBUG)
+endif()
 mosaic_enable_warnings(mosaic_macho_path_rewrite_test)
 add_test(NAME macho_guest_loader_path_contracts COMMAND mosaic_macho_path_rewrite_test)

@@ -268,8 +268,11 @@ public:
         if (provider != nullptr && colorSpace != nullptr) {
             const bool rgba = format == MOSAIC_UIKIT_PIXEL_FORMAT_RGBA8888;
             const CGBitmapInfo info = rgba
-                ? static_cast<CGBitmapInfo>(kCGImageAlphaLast | kCGBitmapByteOrder32Big)
-                : static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder16Little);
+                ? static_cast<CGBitmapInfo>(static_cast<uint32_t>(kCGImageAlphaLast) |
+                                            static_cast<uint32_t>(kCGBitmapByteOrder32Big))
+                : static_cast<CGBitmapInfo>(
+                      static_cast<uint32_t>(kCGImageAlphaNoneSkipFirst) |
+                      static_cast<uint32_t>(kCGBitmapByteOrder16Little));
             image = CGImageCreate(width, height, rgba ? 8U : 5U, rgba ? 32U : 16U,
                                   bytesPerRow, colorSpace, info, provider, nullptr, false,
                                   kCGRenderingIntentDefault);
@@ -278,7 +281,8 @@ public:
             trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
             std::fprintf(stderr,
                          "[uikit-presenter] bitmap view=%p native=%p %ux%u row=%u len=%zu format=%u image=%p\n",
-                         view, (__bridge void*)nativeView, width, height, bytesPerRow, length, format, image);
+                         view, (__bridge void*)nativeView, width, height, bytesPerRow, length,
+                         format, (void*)image);
         }
         if (image != nullptr) {
             nativeView.wantsLayer = YES;

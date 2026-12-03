@@ -31,6 +31,10 @@ if(MOSAIC_BUILD_TESTS)
     add_executable(mosaic_xar_security_test
         "${PROJECT_SOURCE_DIR}/tests/unit/xar_security_test.cpp")
     target_link_libraries(mosaic_xar_security_test PRIVATE mosaic::packaging)
+    if(NOT MSVC)
+        # The contract relies on assert() checks; keep them active in release.
+        target_compile_options(mosaic_xar_security_test PRIVATE -UNDEBUG)
+    endif()
     mosaic_enable_warnings(mosaic_xar_security_test)
     add_test(NAME xar_security_contracts COMMAND mosaic_xar_security_test)
 endif()
