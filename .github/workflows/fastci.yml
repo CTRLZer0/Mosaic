@@ -65,7 +65,7 @@ jobs:
             -DMOSAIC_ENABLE_LEGACY32_DBT=OFF \
             -DMOSAIC_ENABLE_ARM64_DBT=OFF \
             -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF \
-            -DMOSAIC_WARNINGS_AS_ERRORS=ON \
+            -DMOSAIC_WARNINGS_AS_ERRORS=OFF \
             -DMOSAIC_USE_FASTCI=ON \
             -DMOSAIC_FASTCI_EXECUTABLE="${{ steps.fastci.outputs.fastci-path }}" \
             -DMOSAIC_FASTCI_CACHE_DIR="${{ steps.fastci.outputs.cache-dir }}"

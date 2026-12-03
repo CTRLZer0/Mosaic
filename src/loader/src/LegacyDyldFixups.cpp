@@ -124,17 +124,6 @@ bool addUnsigned(uint64_t& value, uint64_t addend) {
     return true;
 }
 
-std::optional<uint64_t> addSigned(uint64_t value, int64_t addend) {
-    if (addend >= 0) {
-        const auto positive = static_cast<uint64_t>(addend);
-        return value <= std::numeric_limits<uint64_t>::max() - positive
-                   ? std::optional<uint64_t>(value + positive)
-                   : std::nullopt;
-    }
-    const uint64_t magnitude = static_cast<uint64_t>(-(addend + 1)) + 1;
-    return value >= magnitude ? std::optional<uint64_t>(value - magnitude) : std::nullopt;
-}
-
 std::optional<uint64_t> applySlide(uint64_t value, const MappedImage& image) {
     if (image.loadAddress() >= image.preferredBaseAddress()) {
         const uint64_t slide = image.loadAddress() - image.preferredBaseAddress();
