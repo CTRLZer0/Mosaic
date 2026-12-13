@@ -121,6 +121,7 @@ core::Status parseInfoPlist(const std::vector<uint8_t>& bytes,
         if (parsed.displayName.empty())
             parsed.displayName = core::propertyListString(*dictionary, "CFBundleName");
         parsed.version = core::propertyListString(*dictionary, "CFBundleShortVersionString");
+        parsed.iconFile = core::propertyListString(*dictionary, "CFBundleIconFile");
         parsed.minimumSystemVersion = core::propertyListString(
             *dictionary, layout == ApplicationBundleLayout::AppleMobileRoot
                 ? "MinimumOSVersion" : "LSMinimumSystemVersion");
@@ -152,6 +153,7 @@ core::Status parseInfoPlist(const std::vector<uint8_t>& bytes,
         parsed.displayName = stringValue(dictionary, CFSTR("CFBundleName"));
     }
     parsed.version = stringValue(dictionary, CFSTR("CFBundleShortVersionString"));
+    parsed.iconFile = stringValue(dictionary, CFSTR("CFBundleIconFile"));
     parsed.minimumSystemVersion = layout == ApplicationBundleLayout::AppleMobileRoot
         ? stringValue(dictionary, CFSTR("MinimumOSVersion"))
         : stringValue(dictionary, CFSTR("LSMinimumSystemVersion"));
@@ -165,6 +167,7 @@ core::Status parseInfoPlist(const std::vector<uint8_t>& bytes,
         parsed.displayName = xmlPlistString(plist, "CFBundleName");
     }
     parsed.version = xmlPlistString(plist, "CFBundleShortVersionString");
+    parsed.iconFile = xmlPlistString(plist, "CFBundleIconFile");
     parsed.minimumSystemVersion = xmlPlistString(
         plist, layout == ApplicationBundleLayout::AppleMobileRoot
             ? "MinimumOSVersion" : "LSMinimumSystemVersion");

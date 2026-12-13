@@ -203,7 +203,7 @@ core::Status GuestClosurePlanner::inspectGuestImage(
     auto status = loader_.inspectImage(path, guest.image);
     if (!status) return status;
     status = validateRuntimeArchitecture(guest.image);
-    if (!status) return status;
+    if (!status) return core::Status::error(status.code, status.message + ": " + path);
     if (guest.image.type != loader::ImageType::DynamicLibrary &&
         !(allowExecutableRoot && guest.image.type == loader::ImageType::Executable)) {
         return core::Status::error(core::StatusCode::InvalidFormat,

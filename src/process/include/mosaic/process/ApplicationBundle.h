@@ -31,6 +31,8 @@ struct ApplicationInfo {
     std::string executablePath;
     std::string minimumSystemVersion;
     std::string mainStoryboardName;
+    /// CFBundleIconFile as written in Info.plist (extension optional).
+    std::string iconFile;
     ApplicationBundleLayout layout = ApplicationBundleLayout::MacOSContents;
 
     [[nodiscard]] bool isNativeMobileApplication() const {

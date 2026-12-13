@@ -264,6 +264,31 @@ if(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK)
     target_link_libraries(mosaic_mobile_host PRIVATE
         "${MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK}")
 endif()
+
+# Apple's SecPKCS12Import cannot decode modern PBES2/AES or RC2 PKCS#12
+# containers that other signing tools create with OpenSSL. Build libcrypto for
+# the iOS host and use it only as a PKCS#12 conversion fallback before handing
+# the resulting legacy container back to Security.framework.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(MOSAIC_OPENSSL_IOS_ROOT "${CMAKE_BINARY_DIR}/openssl-ios")
+    set(MOSAIC_OPENSSL_IOS_LIB "${MOSAIC_OPENSSL_IOS_ROOT}/lib/libcrypto.a")
+    add_custom_command(
+        OUTPUT "${MOSAIC_OPENSSL_IOS_LIB}"
+        COMMAND "${CMAKE_COMMAND}" -E env
+            "MOSAIC_OPENSSL_OUT=${MOSAIC_OPENSSL_IOS_ROOT}"
+            "MOSAIC_IOS_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+            bash "${CMAKE_SOURCE_DIR}/scripts/build_openssl_ios.sh"
+        DEPENDS "${CMAKE_SOURCE_DIR}/scripts/build_openssl_ios.sh"
+        COMMENT "Building OpenSSL libcrypto for PKCS#12 fallback"
+        VERBATIM)
+    add_custom_target(mosaic_openssl_ios DEPENDS "${MOSAIC_OPENSSL_IOS_LIB}")
+    add_dependencies(mosaic_mobile_host mosaic_openssl_ios)
+    target_include_directories(mosaic_mobile_host PRIVATE
+        "${MOSAIC_OPENSSL_IOS_ROOT}/include")
+    target_link_libraries(mosaic_mobile_host PRIVATE "${MOSAIC_OPENSSL_IOS_LIB}")
+    target_compile_definitions(mosaic_mobile_host PRIVATE
+        MOSAIC_HAVE_OPENSSL_PKCS12=1)
+endif()
 mosaic_enable_warnings(mosaic_mobile_host)
 target_compile_options(mosaic_mobile_host PRIVATE
     "$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wno-gnu-conditional-omitted-operand;-Wno-unused-parameter>")

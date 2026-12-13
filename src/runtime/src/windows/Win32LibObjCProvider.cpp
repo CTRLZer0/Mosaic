@@ -164,8 +164,12 @@ core::Status bindWin32LibObjCProviderCall(
                     reinterpret_cast<void*>(classToken)));
             }
             if (object == 0) {
-                return core::Status::error(core::StatusCode::Unsupported,
-                                           "objc_alloc_init class is not a Win32 host class");
+                std::string className;
+                (void)objc::windowsRuntimeClassName(classToken, className);
+                return core::Status::error(
+                    core::StatusCode::Unsupported,
+                    "objc_alloc_init class is not allocatable on Win32: " +
+                    (className.empty() ? std::string("<unknown>") : className));
             }
             frame.generalPurpose[0] = object;
             frame.generalPurpose[1] = objc::internSelector("init");

@@ -60,3 +60,45 @@ function(mosaic_exclude_module_sources target)
     endforeach()
     set_property(TARGET ${target} PROPERTY SOURCES "${_mosaic_sources}")
 endfunction()
+
+# Copies runtime DLLs beside a Windows executable so it also starts from
+# Explorer, Start menu shortcuts and file associations, where the developer's
+# PATH is not available. Shared imported targets are covered by
+# TARGET_RUNTIME_DLLS; Find-module targets (BZip2, ZLIB, SQLite3) are UNKNOWN
+# imported libraries that only know their import .lib, so their DLL is
+# derived from the vcpkg/CMake install layout (<prefix>/lib -> <prefix>/bin).
+# Copying a DLL the target does not link is harmless.
+function(mosaic_copy_runtime_dlls target)
+    if(NOT WIN32)
+        return()
+    endif()
+    set(_extra_dlls)
+    # Find-module result variables are cached, so they are visible from every
+    # directory even though the imported targets themselves are not.
+    foreach(_variable IN ITEMS BZIP2_LIBRARY_RELEASE ZLIB_LIBRARY_RELEASE SQLite3_LIBRARY)
+        set(_implib "${${_variable}}")
+        if(NOT _implib OR NOT _implib MATCHES "\\.lib$" OR NOT EXISTS "${_implib}")
+            continue()
+        endif()
+        get_filename_component(_stem "${_implib}" NAME_WE)
+        get_filename_component(_libdir "${_implib}" DIRECTORY)
+        foreach(_dll IN ITEMS "${_libdir}/../bin/${_stem}.dll" "${_libdir}/../bin/${_stem}1.dll")
+            if(EXISTS "${_dll}")
+                get_filename_component(_dll "${_dll}" ABSOLUTE)
+                list(APPEND _extra_dlls "${_dll}")
+                break()
+            endif()
+        endforeach()
+    endforeach()
+    if(_extra_dlls)
+        list(REMOVE_DUPLICATES _extra_dlls)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_extra_dlls} $<TARGET_FILE_DIR:${target}>
+            VERBATIM)
+    endif()
+    set(_dlls "$<TARGET_RUNTIME_DLLS:${target}>")
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND "$<IF:$<BOOL:${_dlls}>,${CMAKE_COMMAND};-E;copy_if_different;${_dlls};$<TARGET_FILE_DIR:${target}>,${CMAKE_COMMAND};-E;true>"
+        COMMAND_EXPAND_LISTS
+        VERBATIM)
+endfunction()

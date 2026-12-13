@@ -69,6 +69,57 @@ Status AppleArchiveUnpacker::unpackXip(const std::filesystem::path& xip,
     return Status::ok();
 }
 
+Status AppleArchiveUnpacker::unpackPackagePayload(const std::filesystem::path& pkg,
+                                                  const std::filesystem::path& destination,
+                                                  const ExtractOptions& options,
+                                                  ExtractReport* report) {
+    XarMember payload;
+    std::uint64_t heapOffset = 0;
+    auto status = locateXarMember(pkg, "Payload", options, payload, heapOffset);
+    if (!status)
+        return status;
+    std::unique_ptr<SequentialReader> encoded;
+    status = makeMemberReader(pkg, payload, heapOffset, encoded);
+    if (!status)
+        return status;
+    std::unique_ptr<SequentialReader> decoded;
+    status = makeApplePayloadReader(std::move(encoded), payload.archivedLength, options, decoded);
+    if (!status) {
+        if (status.code == ErrorCode::InvalidFormat)
+            return fail(ErrorCode::Unsupported,
+                        "package Payload is not a pbzx stream (legacy gzip payloads are "
+                        "not decoded by the portable core yet)");
+        return status;
+    }
+    ExtractReport localReport;
+    status = extractCpio(*decoded, destination, options, localReport);
+    if (!status)
+        return status;
+    if (report)
+        *report = std::move(localReport);
+    return Status::ok();
+}
+
+Status AppleArchiveUnpacker::containsXarMember(const std::filesystem::path& xar,
+                                               std::string_view basename,
+                                               bool& present,
+                                               const ExtractOptions& options) {
+    present = false;
+    XarMember member;
+    std::uint64_t heapOffset = 0;
+    auto status = locateXarMember(xar, basename, options, member, heapOffset);
+    if (status) {
+        present = true;
+        return Status::ok();
+    }
+    // A readable TOC without the member is a definite "absent"; structural
+    // failures (not a XAR, truncated TOC, limits) are reported to the caller.
+    if (status.code == ErrorCode::Corrupt &&
+        status.message == "requested XAR member was not found")
+        return Status::ok();
+    return status;
+}
+
 Status AppleArchiveUnpacker::extractXarMember(const std::filesystem::path& xar,
                                               std::string_view basename,
                                               const std::filesystem::path& output,

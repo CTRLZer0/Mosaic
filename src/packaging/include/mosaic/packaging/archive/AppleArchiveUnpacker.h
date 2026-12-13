@@ -63,6 +63,25 @@ public:
         const ExtractOptions& options = {},
         ExtractReport* report = nullptr);
 
+    /// Streams the first `Payload` member of a flat installer package (.pkg)
+    /// into the destination. The payload root becomes the destination root,
+    /// so a component installing to /Applications yields
+    /// `<destination>/Applications/<Name>.app`. Only pbzx payloads are decoded
+    /// by the portable core; legacy gzip payloads report Unsupported.
+    [[nodiscard]] static Status unpackPackagePayload(
+        const std::filesystem::path& pkg,
+        const std::filesystem::path& destination,
+        const ExtractOptions& options = {},
+        ExtractReport* report = nullptr);
+
+    /// Reports whether a XAR archive contains a member with this final path
+    /// component. Only the bounded table of contents is read.
+    [[nodiscard]] static Status containsXarMember(
+        const std::filesystem::path& xar,
+        std::string_view basename,
+        bool& present,
+        const ExtractOptions& options = {});
+
     /// Extracts one regular XAR member selected by final path component.
     [[nodiscard]] static Status extractXarMember(
         const std::filesystem::path& xar,
