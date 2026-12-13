@@ -30,6 +30,17 @@ core::Status addWindowsGuestMethod(void* hostClass, uint64_t selector,
                                    std::string_view typeEncoding, bool& added);
 bool isWindowsHostClass(void* hostClass);
 bool isWindowsHostSubclassOf(void* hostClass, void* superclass);
+uint64_t retainAutoreleaseReturnWindowsObject(uint64_t object);
+bool storeWindowsStrongObject(uint64_t location, uint64_t object);
+bool storeWindowsWeakObject(uint64_t location, uint64_t object, uint64_t& result);
+bool loadWindowsWeakObject(uint64_t location, uint64_t& result);
+bool destroyWindowsWeakObject(uint64_t location);
+bool setWindowsHostPropertyNonatomicCopy(uint64_t object, uint64_t selector,
+                                         uint64_t value, ptrdiff_t offset);
+void* copyWindowsBlock(const void* block);
+void releaseWindowsBlock(const void* block);
+void assignWindowsBlockObject(void* destination, const void* object, int flags);
+void disposeWindowsBlockObject(const void* object, int flags);
 core::Status ensureWindowsHostBlockClasses();
 std::optional<uint64_t> windowsHostBlockClassStorage(std::string_view symbolName);
 std::optional<ObjectiveCMethodResolution> resolveWindowsHostMethod(
@@ -48,6 +59,7 @@ uint64_t pushWindowsAutoreleasePool();
 void popWindowsAutoreleasePool(uint64_t pool);
 bool setWindowsAssociatedObject(uint64_t object, uint64_t key, uint64_t value, uint64_t policy);
 bool windowsHostObjectClass(uint64_t object, uint64_t& result);
+bool windowsHostObjectIsKindOfClass(uint64_t object, uint64_t cls);
 bool windowsHostClassSuperclass(uint64_t cls, uint64_t& result);
 bool windowsRuntimeClassName(uint64_t cls, std::string& result);
 bool releaseWindowsHostObject(uint64_t object);

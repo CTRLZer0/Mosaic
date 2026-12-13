@@ -30,6 +30,8 @@ namespace {
 
 constexpr int32_t kErrSecParam = -50;
 constexpr int32_t kErrSecItemNotFound = -25300;
+constexpr int32_t kErrAuthorizationDenied = -60005;
+constexpr int32_t kErrAuthorizationInvalidRef = -60002;
 
 constexpr std::array<std::pair<std::string_view, std::string_view>, 11> kKeychainConstants{{
     {"kSecAttrAccount", "acct"},
@@ -64,6 +66,11 @@ struct State {
     std::mutex mutex;
     std::unordered_map<uint64_t, std::unique_ptr<Requirement>> requirements;
     std::unordered_map<uint64_t, std::unique_ptr<StaticCode>> staticCodes;
+    // Opaque authorization handles. Windows has no Authorization Services
+    // database, so the handle only proves the guest called AuthorizationCreate;
+    // every rights query fails closed (see bindAuthorization).
+    std::unordered_map<uint64_t, uint32_t> authorizations;
+    uint64_t nextAuthorization = 0x415554480001ULL;
 };
 
 State& state() { static State value; return value; }
@@ -253,6 +260,112 @@ core::Status bindStaticCodeCheck(
     }, guestAddress);
 }
 
+// Authorization Services: Windows has no equivalent policy database. The
+// conservative contract is a real opaque handle (so create/free/externalize
+// round-trips work) plus fail-closed rights queries. Guests handle
+// errAuthorizationDenied as "user lacks the right" (Authorization.h).
+core::Status bindAuthorization(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress) {
+    const std::string symbol(bareSymbol(identity));
+    return bindWin32ProviderCall("Security", identity, bridge,
+        [symbol](auto& frame) -> core::Status {
+            if (symbol == "AuthorizationCreate") {
+                if (frame.generalPurpose[3] == 0) {
+                    setStatus(frame, kErrSecParam);
+                    return core::Status::ok();
+                }
+                auto* out = writableGuestBytes(
+                    frame, frame.generalPurpose[3], sizeof(uint64_t));
+                if (out == nullptr) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "AuthorizationRef output is unmapped");
+                }
+                uint64_t token = 0;
+                {
+                    std::lock_guard lock(state().mutex);
+                    token = state().nextAuthorization++;
+                    state().authorizations.emplace(token, 0U);
+                }
+                std::memcpy(out, &token, sizeof(token));
+                setStatus(frame, 0);
+                return core::Status::ok();
+            }
+            if (symbol == "AuthorizationFree") {
+                if (frame.generalPurpose[0] == 0) {
+                    setStatus(frame, kErrAuthorizationInvalidRef);
+                    return core::Status::ok();
+                }
+                std::lock_guard lock(state().mutex);
+                const auto erased = state().authorizations.erase(frame.generalPurpose[0]);
+                setStatus(frame, erased == 0 ? kErrAuthorizationInvalidRef : 0);
+                return core::Status::ok();
+            }
+            if (symbol == "AuthorizationCopyRights") {
+                if (frame.generalPurpose[4] != 0) {
+                    auto* out = writableGuestBytes(
+                        frame, frame.generalPurpose[4], sizeof(uint64_t));
+                    if (out == nullptr) {
+                        return core::Status::error(
+                            core::StatusCode::InvalidFormat,
+                            "AuthorizationRightsRef output is unmapped");
+                    }
+                    const uint64_t noRights = 0;
+                    std::memcpy(out, &noRights, sizeof(noRights));
+                }
+                setStatus(frame, kErrAuthorizationDenied);
+                return core::Status::ok();
+            }
+            if (symbol == "AuthorizationMakeExternalForm") {
+                if (frame.generalPurpose[1] == 0) {
+                    setStatus(frame, kErrSecParam);
+                    return core::Status::ok();
+                }
+                // AuthorizationExternalForm is 32 opaque bytes.
+                auto* form = writableGuestBytes(frame, frame.generalPurpose[1], 32);
+                if (form == nullptr) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "AuthorizationExternalForm is unmapped");
+                }
+                std::memset(form, 0, 32);
+                uint64_t token = 0;
+                {
+                    std::lock_guard lock(state().mutex);
+                    token = frame.generalPurpose[0];
+                    if (state().authorizations.find(token) ==
+                        state().authorizations.end()) {
+                        setStatus(frame, kErrAuthorizationInvalidRef);
+                        return core::Status::ok();
+                    }
+                }
+                std::memcpy(form, &token, sizeof(token));
+                setStatus(frame, 0);
+                return core::Status::ok();
+            }
+            if (symbol == "AuthorizationRightGet") {
+                if (frame.generalPurpose[1] != 0) {
+                    auto* out = writableGuestBytes(
+                        frame, frame.generalPurpose[1], sizeof(uint64_t));
+                    if (out == nullptr) {
+                        return core::Status::error(
+                            core::StatusCode::InvalidFormat,
+                            "CFDictionaryRef output is unmapped");
+                    }
+                    const uint64_t noDefinition = 0;
+                    std::memcpy(out, &noDefinition, sizeof(noDefinition));
+                }
+                // No local rights policy: the requested right is undefined.
+                setStatus(frame, kErrAuthorizationDenied);
+                return core::Status::ok();
+            }
+            // AuthorizationRightSet: accept and ignore. It mutates the system
+            // policy database, which does not exist here; it grants nothing
+            // because AuthorizationCopyRights still fails closed.
+            setStatus(frame, 0);
+            return core::Status::ok();
+        }, guestAddress);
+}
+
 }  // namespace
 
 bool isWin32SecurityInstallName(std::string_view installName) noexcept {
@@ -300,6 +413,9 @@ core::Status bindWin32SecurityProviderSymbol(
         return bindStaticCodeCreate(symbolName, bridge, guestAddress);
     if (symbol == "SecStaticCodeCheckValidityWithErrors")
         return bindStaticCodeCheck(symbolName, bridge, guestAddress);
+    if (symbol.starts_with("Authorization")) {
+        return bindAuthorization(symbolName, bridge, guestAddress);
+    }
     handled = false;
     guestAddress = 0;
     return core::Status::ok();

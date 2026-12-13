@@ -55,6 +55,7 @@
 #include "windows/Win32LibObjCProvider.h"
 #include "windows/Win32UniformTypeIdentifiersProvider.h"
 #include "windows/Win32IOKitProvider.h"
+#include "windows/Win32PackageKitProvider.h"
 #endif
 
 namespace mosaic::runtime {
@@ -562,6 +563,53 @@ ApplicationRuntime::ApplicationRuntime(
         registerCompatibilityDataSymbol("_NSRTFTextDocumentType",
             reinterpret_cast<uint64_t>(&rtfDocumentType), sizeof(rtfDocumentType), exec::GuestMemoryAccess::Read);
 
+        static uint64_t cocoaErrorDomain =
+            detail::win32FoundationStringConstant("NSCocoaErrorDomain");
+        static uint64_t filePathErrorKey =
+            detail::win32FoundationStringConstant("NSFilePathErrorKey");
+        static uint64_t localizedDescriptionKey =
+            detail::win32FoundationStringConstant("NSLocalizedDescriptionKey");
+        static uint64_t localizedFailureReasonErrorKey =
+            detail::win32FoundationStringConstant("NSLocalizedFailureReasonErrorKey");
+        static uint64_t localizedRecoveryOptionsErrorKey =
+            detail::win32FoundationStringConstant("NSLocalizedRecoveryOptionsErrorKey");
+        static uint64_t localizedRecoverySuggestionErrorKey =
+            detail::win32FoundationStringConstant("NSLocalizedRecoverySuggestionErrorKey");
+        static uint64_t recoveryAttempterErrorKey =
+            detail::win32FoundationStringConstant("NSRecoveryAttempterErrorKey");
+        static uint64_t underlyingErrorKey =
+            detail::win32FoundationStringConstant("NSUnderlyingErrorKey");
+        static uint64_t fileImmutable =
+            detail::win32FoundationStringConstant("NSFileImmutable");
+        for (const auto& [name, slot] : std::initializer_list<std::pair<const char*, uint64_t*>>{
+                 {"_NSCocoaErrorDomain", &cocoaErrorDomain},
+                 {"_NSFilePathErrorKey", &filePathErrorKey},
+                 {"_NSLocalizedDescriptionKey", &localizedDescriptionKey},
+                 {"_NSLocalizedFailureReasonErrorKey", &localizedFailureReasonErrorKey},
+                 {"_NSLocalizedRecoveryOptionsErrorKey", &localizedRecoveryOptionsErrorKey},
+                 {"_NSLocalizedRecoverySuggestionErrorKey", &localizedRecoverySuggestionErrorKey},
+                 {"_NSRecoveryAttempterErrorKey", &recoveryAttempterErrorKey},
+                 {"_NSUnderlyingErrorKey", &underlyingErrorKey},
+                 {"_NSFileImmutable", &fileImmutable}}) {
+            registerCompatibilityDataSymbol(name, reinterpret_cast<uint64_t>(slot),
+                                            sizeof(*slot), exec::GuestMemoryAccess::Read);
+        }
+
+        static uint64_t imageNameApplicationIcon =
+            detail::win32FoundationStringConstant("NSApplicationIcon");
+        registerCompatibilityDataSymbol("_NSImageNameApplicationIcon",
+            reinterpret_cast<uint64_t>(&imageNameApplicationIcon),
+            sizeof(imageNameApplicationIcon), exec::GuestMemoryAccess::Read);
+
+        // NSModalPanelRunLoopMode is declared by AppKit but its documented value
+        // is kCFRunLoopModalPanelMode; DVTSystemPrerequisitesUI imports it from
+        // AppKit, so the AppKit install-name route must export it too.
+        static uint64_t modalPanelRunLoopMode =
+            detail::win32FoundationStringConstant("kCFRunLoopModalPanelMode");
+        registerCompatibilityDataSymbol("_NSModalPanelRunLoopMode",
+            reinterpret_cast<uint64_t>(&modalPanelRunLoopMode),
+            sizeof(modalPanelRunLoopMode), exec::GuestMemoryAccess::Read);
+
         static double ultraLight = -0.80000001192092896;
         static double thin = -0.60000002384185791;
         static double light = -0.40000000596046448;
@@ -631,6 +679,13 @@ ApplicationRuntime::ApplicationRuntime(
         if (!utiStatus || utiHandled) {
             frame.scratch16 = frame.linkRegister;
             return utiStatus;
+        }
+        bool packageKitHandled = false;
+        auto packageKitStatus =
+            detail::dispatchWin32PackageKitMessage(frame, packageKitHandled);
+        if (!packageKitStatus || packageKitHandled) {
+            frame.scratch16 = frame.linkRegister;
+            return packageKitStatus;
         }
         bool foundationHandled = false;
         auto foundationStatus = detail::dispatchWin32FoundationMessage(frame, foundationHandled);

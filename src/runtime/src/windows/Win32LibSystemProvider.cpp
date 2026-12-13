@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <io.h>
 #include <limits>
 #include <memory>
 #include <new>
@@ -212,6 +213,7 @@ struct Win32PThreadAttr {
 
 struct Win32LibSystemProviderState {
     Win32LibSystemProviderState() : primitivesStatus(primitives.initialize()) {
+        xpcErrorDescriptionSlot = reinterpret_cast<uint64_t>(xpcErrorDescriptionText);
         timezoneData.refresh();
     }
 
@@ -228,6 +230,15 @@ struct Win32LibSystemProviderState {
     // dispatch_get_main_queue(). Guest code treats dispatch_queue_t as opaque.
     alignas(16) std::array<uint64_t, 8> dispatchMainQueue{
         0x4d4f534149435f51ULL, 1ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL};
+    alignas(16) std::array<uint64_t, 8> dispatchGlobalQueue{
+        0x4d4f534149435f47ULL, 1ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL};
+    alignas(16) std::array<uint64_t, 8> xpcErrorType{
+        0x4d4f534149435f58ULL, 1ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL};
+    uint64_t nextDispatchToken = 0x51510001ULL;
+    uint64_t defaultLogToken = 0x4c4f470000000001ULL;
+    uint64_t defaultLogSlot = 0x4c4f470000000001ULL;
+    char xpcErrorDescriptionText[24] = "XPCErrorDescription";
+    uint64_t xpcErrorDescriptionSlot = 0;
     DarwinResolverState resolverState{};
     Win32GuestReturnArena returnArena;
     Win32GuestEnvironment environment;
@@ -642,6 +653,216 @@ core::Status bindAbortReport(std::string_view identity,
         }
         return fatalGuest(format.empty() ? "abort_report_np" : format);
     }, guestAddress);
+}
+
+uint64_t allocateDispatchToken(
+    const std::shared_ptr<Win32LibSystemProviderState>& state) {
+    std::lock_guard lock(state->mutex);
+    return state->nextDispatchToken++;
+}
+
+uint64_t blockInvokePointer(
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t block) {
+    const auto* header = readableGuestBytes(frame, block, 24);
+    if (header == nullptr) return 0;
+    uint64_t invoke = 0;
+    std::memcpy(&invoke, header + 16, sizeof(invoke));
+    return invoke;
+}
+
+core::Status invokeGuestBlockNow(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t invoke, uint64_t block) {
+    if (invoke == 0 || block == 0) return core::Status::ok();
+    Win32GuestDynamicLoader loader;
+    const auto status = state->dynamicLinker.snapshot(loader);
+    if (!status) return status;
+    if (!loader.invokeGuest) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "libSystem dispatch has no translated guest executor");
+    }
+    uint64_t result = 0;
+    return loader.invokeGuest(invoke, block, 0, result);
+}
+
+core::Status invokeGuestBlockAsync(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t invoke, uint64_t block) {
+    if (invoke == 0 || block == 0) return core::Status::ok();
+    void* copied = objc::copyWindowsBlock(reinterpret_cast<const void*>(block));
+    const uint64_t argument = reinterpret_cast<uint64_t>(copied);
+    if (copied != nullptr) {
+        try {
+            std::thread([state, invoke, argument] {
+                (void)invokeGuestBlockNow(state, invoke, argument);
+                objc::releaseWindowsBlock(reinterpret_cast<const void*>(argument));
+            }).detach();
+            return core::Status::ok();
+        } catch (const std::system_error&) {
+            objc::releaseWindowsBlock(copied);
+        }
+    }
+    return invokeGuestBlockNow(state, invoke, block);
+}
+
+core::Status bindDispatch(std::string_view identity,
+                          exec::AArch64HostCallBridge& bridge,
+                          const std::shared_ptr<Win32LibSystemProviderState>& state,
+                          uint64_t& guestAddress) {
+    const std::string symbol(bareSymbol(identity));
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [state, symbol](auto& frame) -> core::Status {
+            if (symbol == "dispatch_get_global_queue") {
+                frame.generalPurpose[0] =
+                    reinterpret_cast<uint64_t>(state->dispatchGlobalQueue.data());
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_queue_create") {
+                frame.generalPurpose[0] = allocateDispatchToken(state);
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_group_create") {
+                frame.generalPurpose[0] = allocateDispatchToken(state);
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_group_wait" || symbol == "dispatch_semaphore_wait") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_time" || symbol == "dispatch_walltime") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_group_async" || symbol == "dispatch_group_notify") {
+                const uint64_t block = frame.generalPurpose[2];
+                return invokeGuestBlockNow(
+                    state, blockInvokePointer(frame, block), block);
+            }
+            if (symbol == "dispatch_async" || symbol == "dispatch_sync") {
+                const uint64_t block = frame.generalPurpose[1];
+                const uint64_t invoke = blockInvokePointer(frame, block);
+                return symbol == "dispatch_async"
+                    ? invokeGuestBlockAsync(state, invoke, block)
+                    : invokeGuestBlockNow(state, invoke, block);
+            }
+            if (symbol == "dispatch_async_f" || symbol == "dispatch_sync_f") {
+                const uint64_t function = frame.generalPurpose[1];
+                const uint64_t context = frame.generalPurpose[2];
+                return symbol == "dispatch_async_f"
+                    ? invokeGuestBlockAsync(state, function, context)
+                    : invokeGuestBlockNow(state, function, context);
+            }
+            if (symbol == "dispatch_once") {
+                const uint64_t predicate = frame.generalPurpose[0];
+                const uint64_t block = frame.generalPurpose[1];
+                auto* once = readableGuestBytes(frame, predicate, sizeof(uint64_t));
+                if (once == nullptr) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "dispatch_once predicate is unmapped");
+                }
+                uint64_t value = 0;
+                std::memcpy(&value, once, sizeof(value));
+                if (value != 0) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                auto status = invokeGuestBlockNow(
+                    state, blockInvokePointer(frame, block), block);
+                if (!status) return status;
+                auto* writable = writableGuestBytes(frame, predicate, sizeof(uint64_t));
+                if (writable == nullptr) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "dispatch_once predicate is not writable");
+                }
+                const uint64_t completed = 1;
+                std::memcpy(writable, &completed, sizeof(completed));
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_group_enter" || symbol == "dispatch_group_leave" ||
+                symbol == "dispatch_suspend" || symbol == "dispatch_resume" ||
+                symbol == "dispatch_release" || symbol == "dispatch_retain") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+core::Status bindOsLog(std::string_view identity,
+                       exec::AArch64HostCallBridge& bridge,
+                       const std::shared_ptr<Win32LibSystemProviderState>& state,
+                       uint64_t& guestAddress) {
+    std::string symbol(bareSymbol(identity));
+    if (!symbol.empty() && symbol.front() == '_') symbol.erase(symbol.begin());
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [state, symbol](auto& frame) -> core::Status {
+            if (symbol == "os_log_create") {
+                frame.generalPurpose[0] = allocateDispatchToken(state);
+                return core::Status::ok();
+            }
+            if (symbol == "os_log_type_enabled") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "os_variant_has_internal_content") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "os_variant_is_darwinos") {
+                frame.generalPurpose[0] = 1;
+                return core::Status::ok();
+            }
+            if (symbol.starts_with("os_log_") && symbol.ends_with("_impl")) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+core::Status bindXpc(std::string_view identity,
+                     exec::AArch64HostCallBridge& bridge,
+                     const std::shared_ptr<Win32LibSystemProviderState>& state,
+                     uint64_t& guestAddress) {
+    const std::string symbol(bareSymbol(identity));
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [state, symbol](auto& frame) -> core::Status {
+            if (symbol == "xpc_connection_create" ||
+                symbol == "xpc_connection_create_mach_service" ||
+                symbol == "xpc_connection_create_from_endpoint") {
+                frame.generalPurpose[0] = allocateDispatchToken(state);
+                return core::Status::ok();
+            }
+            if (symbol == "xpc_dictionary_create" ||
+                symbol == "xpc_dictionary_create_reply" ||
+                symbol == "xpc_array_create") {
+                frame.generalPurpose[0] = allocateDispatchToken(state);
+                return core::Status::ok();
+            }
+            if (symbol == "xpc_get_type") {
+                frame.generalPurpose[0] =
+                    reinterpret_cast<uint64_t>(state->xpcErrorType.data());
+                return core::Status::ok();
+            }
+            if (symbol == "xpc_dictionary_get_string") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "xpc_dictionary_get_bool" ||
+                symbol == "xpc_dictionary_get_int64" ||
+                symbol == "xpc_dictionary_get_uint64") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "xpc_retain") {
+                return core::Status::ok();
+            }
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
 }
 
 }  // namespace
@@ -1099,6 +1320,139 @@ core::Status bindWin32LibSystemProviderSymbol(
     if (symbol == "_dispatch_main_q") {
         guestAddress = reinterpret_cast<uint64_t>(state->dispatchMainQueue.data());
         return core::Status::ok();
+    }
+    if (symbol == "_os_log_default") {
+        state->defaultLogSlot = state->defaultLogToken;
+        guestAddress = reinterpret_cast<uint64_t>(&state->defaultLogSlot);
+        return core::Status::ok();
+    }
+    if (symbol == "_xpc_error_key_description") {
+        guestAddress = reinterpret_cast<uint64_t>(&state->xpcErrorDescriptionSlot);
+        return core::Status::ok();
+    }
+    if (symbol == "_xpc_type_error") {
+        guestAddress = reinterpret_cast<uint64_t>(state->xpcErrorType.data());
+        return core::Status::ok();
+    }
+    if (symbol == "OBJC_CLASS_$_OS_dispatch_queue" ||
+        symbol == "OBJC_METACLASS_$_OS_dispatch_queue") {
+        void* cls = nullptr;
+        const auto status = objc::ensureWindowsHostClass(
+            "OS_dispatch_queue", "NSObject", cls);
+        if (!status) return status;
+        if (symbol == "OBJC_METACLASS_$_OS_dispatch_queue") {
+            cls = objc::nativeMetaClass("OS_dispatch_queue");
+        }
+        guestAddress = reinterpret_cast<uint64_t>(cls);
+        return core::Status::ok();
+    }
+    if (symbol.starts_with("dispatch_")) {
+        return bindDispatch(symbolName, bridge, state, guestAddress);
+    }
+    if (symbol.starts_with("os_log_") || symbol.starts_with("_os_log_") ||
+        symbol.starts_with("os_variant_") || symbol.starts_with("_os_variant_")) {
+        return bindOsLog(symbolName, bridge, state, guestAddress);
+    }
+    if (symbol.starts_with("xpc_")) {
+        return bindXpc(symbolName, bridge, state, guestAddress);
+    }
+    if (symbol == "_Block_copy" || symbol == "_Block_release" ||
+        symbol == "_Block_object_assign" || symbol == "_Block_object_dispose") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [symbol](auto& frame) -> core::Status {
+                if (symbol == "_Block_copy") {
+                    frame.generalPurpose[0] = reinterpret_cast<uint64_t>(
+                        objc::copyWindowsBlock(
+                            reinterpret_cast<const void*>(frame.generalPurpose[0])));
+                } else if (symbol == "_Block_release") {
+                    objc::releaseWindowsBlock(
+                        reinterpret_cast<const void*>(frame.generalPurpose[0]));
+                } else if (symbol == "_Block_object_assign") {
+                    objc::assignWindowsBlockObject(
+                        reinterpret_cast<void*>(frame.generalPurpose[0]),
+                        reinterpret_cast<const void*>(frame.generalPurpose[1]),
+                        static_cast<int>(frame.generalPurpose[2]));
+                } else {
+                    objc::disposeWindowsBlockObject(
+                        reinterpret_cast<const void*>(frame.generalPurpose[0]),
+                        static_cast<int>(frame.generalPurpose[1]));
+                }
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "_Unwind_Resume") {
+        return bindTermination(symbolName, bridge, "C++ exception unwind reached Mosaic",
+                               guestAddress);
+    }
+    if (symbol == "_exit") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge, [](auto& frame) {
+            return fatalGuest("_exit(" + std::to_string(frame.generalPurpose[0]) + ")");
+        }, guestAddress);
+    }
+    if (symbol == "getuid") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge, [](auto& frame) {
+            // Darwin's first interactive user id; guests treat it as an identity
+            // token and do not require the value to match the Windows SID.
+            frame.generalPurpose[0] = 501;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "isatty") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge, [](auto& frame) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "confstr") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge, [](auto& frame) {
+            const uint64_t buffer = frame.generalPurpose[1];
+            const size_t capacity = static_cast<size_t>(frame.generalPurpose[2]);
+            if (buffer != 0 && capacity != 0) {
+                auto* destination = writableGuestBytes(frame, buffer, 1);
+                if (destination == nullptr) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "confstr buffer is unmapped");
+                }
+                destination[0] = 0;
+            }
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "chmod") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge, [](auto& frame) {
+            std::string path;
+            auto status = readGuestCString(frame, frame.generalPurpose[0], path,
+                                           "chmod path");
+            if (!status) return status;
+            _chmod(path.c_str(), static_cast<int>(frame.generalPurpose[1]));
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "dprintf") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge, [](auto& frame) {
+            const int fd = static_cast<int>(frame.generalPurpose[0]);
+            std::string format;
+            auto status = readGuestCString(frame, frame.generalPurpose[1], format,
+                                           "dprintf format");
+            if (!status) return status;
+            const size_t written = format.size();
+            if (fd == 1) {
+                std::fwrite(format.data(), 1, written, stdout);
+                std::fflush(stdout);
+            } else if (fd == 2) {
+                std::fwrite(format.data(), 1, written, stderr);
+                std::fflush(stderr);
+            }
+            frame.generalPurpose[0] = written;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "syslog$DARWIN_EXTSN" || symbol == "syslog") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge, [](auto&) {
+            return core::Status::ok();
+        }, guestAddress);
     }
     if (symbol == "_res") {
         guestAddress = reinterpret_cast<uint64_t>(&state->resolverState);

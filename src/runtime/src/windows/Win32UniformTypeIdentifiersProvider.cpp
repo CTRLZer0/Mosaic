@@ -28,6 +28,7 @@ struct State {
     struct ExportSlots {
         uint64_t bundleObject = 0;
         uint64_t tiffObject = 0;
+        uint64_t rtfObject = 0;
     } exports;
     std::mutex mutex;
     void* typeClass = nullptr;
@@ -68,7 +69,7 @@ std::string identifierForExtension(std::string_view extension) {
 core::Status ensureRuntime() {
     auto& value = state();
     if (value.typeClass != nullptr && value.exports.bundleObject != 0 &&
-        value.exports.tiffObject != 0)
+        value.exports.tiffObject != 0 && value.exports.rtfObject != 0)
         return core::Status::ok();
 
     void* objectClass = nullptr;
@@ -86,7 +87,10 @@ core::Status ensureRuntime() {
     value.exports.bundleObject = reinterpret_cast<uint64_t>(bundle);
     void* tiff = objc::createWindowsHostObject(value.typeClass);
     value.exports.tiffObject = reinterpret_cast<uint64_t>(tiff);
-    if (value.exports.bundleObject == 0 || value.exports.tiffObject == 0) {
+    void* rtf = objc::createWindowsHostObject(value.typeClass);
+    value.exports.rtfObject = reinterpret_cast<uint64_t>(rtf);
+    if (value.exports.bundleObject == 0 || value.exports.tiffObject == 0 ||
+        value.exports.rtfObject == 0) {
         return core::Status::error(core::StatusCode::InternalError,
                                    "libobjc2 did not create exported UTType objects");
     }
@@ -94,6 +98,8 @@ core::Status ensureRuntime() {
                           TypePayload{"com.apple.bundle", {}, true});
     value.objects.emplace(value.exports.tiffObject,
                           TypePayload{"public.tiff", "tiff", false});
+    value.objects.emplace(value.exports.rtfObject,
+                          TypePayload{"public.rtf", "rtf", false});
     return core::Status::ok();
 }
 
@@ -202,6 +208,10 @@ core::Status resolveWin32UniformTypeIdentifiersSymbol(
     }
     if (symbol == "UTTypeTIFF") {
         guestAddress = reinterpret_cast<uint64_t>(&state().exports.tiffObject);
+        return core::Status::ok();
+    }
+    if (symbol == "UTTypeRTF") {
+        guestAddress = reinterpret_cast<uint64_t>(&state().exports.rtfObject);
         return core::Status::ok();
     }
     handled = false;

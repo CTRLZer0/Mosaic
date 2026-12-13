@@ -74,6 +74,11 @@ struct Win32AppKitState {
     void* screenClass = nullptr;
     void* openGLPixelFormatClass = nullptr;
     void* openGLContextClass = nullptr;
+    void* viewControllerClass = nullptr;
+    void* windowControllerClass = nullptr;
+    void* savePanelClass = nullptr;
+    void* runningApplicationClass = nullptr;
+    uint64_t runningApplicationObject = 0;
     std::unordered_map<std::string, void*> genericClasses;
     uint64_t applicationObject = 0;
     uint64_t workspaceObject = 0;
@@ -128,6 +133,10 @@ std::optional<HostClassKind> classKindForToken(uint64_t token) {
     }
     if (matches(value.openGLContextClass)) {
         return HostClassKind::OpenGLContext;
+    }
+    if (matches(value.viewControllerClass) || matches(value.windowControllerClass) ||
+        matches(value.savePanelClass) || matches(value.runningApplicationClass)) {
+        return HostClassKind::Generic;
     }
     for (const auto& [name, genericClass] : value.genericClasses) {
         (void)name;
@@ -287,6 +296,15 @@ core::Status initializeWin32AppKitRuntime(
     if (!status) return status;
     status = ensureClass("NSOpenGLContext", "NSObject", value.openGLContextClass);
     if (!status) return status;
+    status = ensureClass("NSViewController", "NSObject", value.viewControllerClass);
+    if (!status) return status;
+    status = ensureClass("NSWindowController", "NSObject", value.windowControllerClass);
+    if (!status) return status;
+    status = ensureClass("NSSavePanel", "NSWindow", value.savePanelClass);
+    if (!status) return status;
+    status = ensureClass("NSRunningApplication", "NSObject",
+                         value.runningApplicationClass);
+    if (!status) return status;
     for (const char* className : {"NSBitmapImageRep", "NSColor", "NSColorSpace",
                                   "NSFont", "NSFontManager", "NSGraphicsContext", "NSImage",
                                   "NSImageSymbolConfiguration", "NSMutableAttributedString",
@@ -308,6 +326,11 @@ core::Status initializeWin32AppKitRuntime(
     void* screen = objc::createWindowsHostObject(value.screenClass);
     value.screenObject = reinterpret_cast<uint64_t>(screen);
     status = registerObject(value.screenObject, HostClassKind::Screen);
+    if (!status) return status;
+    void* runningApplication =
+        objc::createWindowsHostObject(value.runningApplicationClass);
+    value.runningApplicationObject = reinterpret_cast<uint64_t>(runningApplication);
+    status = registerObject(value.runningApplicationObject, HostClassKind::Generic);
     if (!status) return status;
     symbols.emplace("_OBJC_CLASS_$_NSApplication",
                     reinterpret_cast<uint64_t>(value.applicationClass));
@@ -331,6 +354,24 @@ core::Status initializeWin32AppKitRuntime(
                     reinterpret_cast<uint64_t>(value.openGLPixelFormatClass));
     symbols.emplace("_OBJC_CLASS_$_NSOpenGLContext",
                     reinterpret_cast<uint64_t>(value.openGLContextClass));
+    symbols.emplace("_OBJC_CLASS_$_NSViewController",
+                    reinterpret_cast<uint64_t>(value.viewControllerClass));
+    symbols.emplace("_OBJC_CLASS_$_NSWindowController",
+                    reinterpret_cast<uint64_t>(value.windowControllerClass));
+    symbols.emplace("_OBJC_CLASS_$_NSSavePanel",
+                    reinterpret_cast<uint64_t>(value.savePanelClass));
+    symbols.emplace("_OBJC_CLASS_$_NSRunningApplication",
+                    reinterpret_cast<uint64_t>(value.runningApplicationClass));
+    symbols.emplace("_OBJC_METACLASS_$_NSView",
+                    reinterpret_cast<uint64_t>(objc::nativeMetaClass("NSView")));
+    symbols.emplace("_OBJC_METACLASS_$_NSViewController",
+                    reinterpret_cast<uint64_t>(objc::nativeMetaClass("NSViewController")));
+    symbols.emplace("_OBJC_METACLASS_$_NSWindowController",
+                    reinterpret_cast<uint64_t>(objc::nativeMetaClass("NSWindowController")));
+    symbols.emplace("_OBJC_METACLASS_$_NSSavePanel",
+                    reinterpret_cast<uint64_t>(objc::nativeMetaClass("NSSavePanel")));
+    symbols.emplace("_OBJC_METACLASS_$_NSRunningApplication",
+                    reinterpret_cast<uint64_t>(objc::nativeMetaClass("NSRunningApplication")));
     for (const auto& [className, genericClass] : value.genericClasses) {
         symbols.emplace("_OBJC_CLASS_$_" + className,
                         reinterpret_cast<uint64_t>(genericClass));

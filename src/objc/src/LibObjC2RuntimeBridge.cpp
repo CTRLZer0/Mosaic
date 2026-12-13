@@ -748,6 +748,105 @@ bool windowsHostObjectClass(uint64_t object, uint64_t& result) {
     return false;
 }
 
+uint64_t retainAutoreleaseReturnWindowsObject(uint64_t object) {
+    if (object == 0) return 0;
+    runtime::ensureRuntimeInitialized();
+    return reinterpret_cast<uint64_t>(runtime::objc_retainAutoreleaseReturnValue(
+        reinterpret_cast<runtime::Object>(object)));
+}
+
+bool storeWindowsStrongObject(uint64_t location, uint64_t object) {
+    if (location == 0) return true;
+    runtime::ensureRuntimeInitialized();
+    runtime::objc_storeStrong(reinterpret_cast<runtime::Object*>(location),
+                              reinterpret_cast<runtime::Object>(object));
+    return true;
+}
+
+bool storeWindowsWeakObject(uint64_t location, uint64_t object,
+                            uint64_t& result) {
+    if (location == 0) { result = 0; return true; }
+    runtime::ensureRuntimeInitialized();
+    result = reinterpret_cast<uint64_t>(runtime::objc_storeWeak(
+        reinterpret_cast<runtime::Object*>(location),
+        reinterpret_cast<runtime::Object>(object)));
+    return true;
+}
+
+bool loadWindowsWeakObject(uint64_t location, uint64_t& result) {
+    if (location == 0) { result = 0; return true; }
+    runtime::ensureRuntimeInitialized();
+    result = reinterpret_cast<uint64_t>(runtime::objc_loadWeakRetained(
+        reinterpret_cast<runtime::Object*>(location)));
+    return true;
+}
+
+bool destroyWindowsWeakObject(uint64_t location) {
+    if (location == 0) return true;
+    runtime::ensureRuntimeInitialized();
+    runtime::objc_destroyWeak(reinterpret_cast<runtime::Object*>(location));
+    return true;
+}
+
+bool setWindowsHostPropertyNonatomicCopy(uint64_t object, uint64_t selector,
+                                         uint64_t value, ptrdiff_t offset) {
+    if (object == 0 || offset < 0) return object == 0;
+    runtime::ensureRuntimeInitialized();
+    if (!detail::isRegisteredSelector(reinterpret_cast<SEL>(selector))) return false;
+    runtime::objc_setProperty_nonatomic_copy(
+        reinterpret_cast<runtime::Object>(object),
+        reinterpret_cast<runtime::Selector>(selector),
+        reinterpret_cast<runtime::Object>(value), offset);
+    return true;
+}
+
+void* copyWindowsBlock(const void* block) {
+    if (block == nullptr) return nullptr;
+    runtime::ensureRuntimeInitialized();
+    return runtime::_Block_copy(block);
+}
+
+void releaseWindowsBlock(const void* block) {
+    if (block == nullptr) return;
+    runtime::ensureRuntimeInitialized();
+    runtime::_Block_release(block);
+}
+
+void assignWindowsBlockObject(void* destination, const void* object, int flags) {
+    if (destination == nullptr) return;
+    runtime::ensureRuntimeInitialized();
+    runtime::_Block_object_assign(destination, object, flags);
+}
+
+void disposeWindowsBlockObject(const void* object, int flags) {
+    if (object == nullptr) return;
+    runtime::ensureRuntimeInitialized();
+    runtime::_Block_object_dispose(object, flags);
+}
+
+bool windowsHostObjectIsKindOfClass(uint64_t object, uint64_t cls) {
+    if (object == 0 || cls == 0) return false;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    runtime::Class target = nullptr;
+    if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(cls))) {
+        target = reinterpret_cast<runtime::Class>(cls);
+    } else if (const auto guest = state.shadowByGuest.find(cls);
+               guest != state.shadowByGuest.end()) {
+        target = guest->second;
+    }
+    if (target == nullptr) return false;
+    if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(object))) return false;
+    runtime::Class current = runtime::object_getClass(
+        reinterpret_cast<runtime::Object>(object));
+    while (current != nullptr) {
+        if (current == target) return true;
+        current = runtime::class_getSuperclass(current);
+    }
+    return false;
+}
+
 bool windowsHostClassSuperclass(uint64_t cls, uint64_t& result) {
     if (cls == 0) { result = 0; return true; }
     runtime::ensureRuntimeInitialized();

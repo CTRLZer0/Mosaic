@@ -62,6 +62,42 @@ core::Status unsupportedObject(std::string_view symbol) {
             std::string(symbol));
 }
 
+uint64_t allocateProviderObject(const appkit::AppKitCompat& appKit,
+                                uint64_t classToken) {
+    uint64_t object = 0;
+    if (allocateWin32FoundationObject(classToken, object)) return object;
+    if (appKit.allocateCompatibilityObject(classToken, object)) return object;
+    object = reinterpret_cast<uint64_t>(objc::createWindowsGuestObject(classToken));
+    if (object != 0) return object;
+    return reinterpret_cast<uint64_t>(
+        objc::createWindowsHostObject(reinterpret_cast<void*>(classToken)));
+}
+
+core::Status dispatchInitializer(exec::AArch64GuestServiceCallFrame& frame,
+                                 const appkit::AppKitCompat& appKit) {
+    frame.generalPurpose[1] = objc::internSelector("init");
+    bool foundationHandled = false;
+    auto status = dispatchWin32FoundationMessage(frame, foundationHandled);
+    if (!status) return status;
+    if (foundationHandled) {
+        frame.scratch16 = frame.linkRegister;
+        return core::Status::ok();
+    }
+    bool compatibilityHandled = false;
+    status = appKit.dispatchCompatibilityMessage(frame, compatibilityHandled);
+    if (!status) return status;
+    if (!compatibilityHandled) {
+        if (const auto method = objc::resolveWindowsHostMethod(
+                frame.generalPurpose[0], frame.generalPurpose[1]);
+            method.has_value()) {
+            frame.scratch16 = method->implementation;
+            return core::Status::ok();
+        }
+    }
+    frame.scratch16 = frame.linkRegister;
+    return core::Status::ok();
+}
+
 }  // namespace
 
 Win32LibObjCProviderData win32LibObjCProviderData() noexcept {
@@ -154,14 +190,10 @@ core::Status bindWin32LibObjCProviderCall(
             return core::Status::ok();
         }, guestAddress);
     }
-    if (symbol == "objc_alloc_init") {
+    if (symbol == "objc_alloc_init" || symbol == "objc_opt_new") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [&appKit](auto& frame) {
             const uint64_t classToken = frame.generalPurpose[0];
-            uint64_t object = 0;
-            if (!allocateWin32FoundationObject(classToken, object) &&
-                !appKit.allocateCompatibilityObject(classToken, object)) {
-                object = reinterpret_cast<uint64_t>(objc::createWindowsGuestObject(classToken));
-            }
+            const uint64_t object = allocateProviderObject(appKit, classToken);
             if (object == 0) {
                 std::string className;
                 (void)objc::windowsRuntimeClassName(classToken, className);
@@ -171,27 +203,99 @@ core::Status bindWin32LibObjCProviderCall(
                     (className.empty() ? std::string("<unknown>") : className));
             }
             frame.generalPurpose[0] = object;
-            frame.generalPurpose[1] = objc::internSelector("init");
-            bool foundationHandled = false;
-            auto status = dispatchWin32FoundationMessage(frame, foundationHandled);
-            if (!status) return status;
-            if (foundationHandled) {
-                frame.scratch16 = frame.linkRegister;
-                return core::Status::ok();
-            }
-            bool compatibilityHandled = false;
-            status = appKit.dispatchCompatibilityMessage(frame, compatibilityHandled);
-            if (!status) return status;
-            if (!compatibilityHandled) {
-                if (const auto method = objc::resolveWindowsHostMethod(
-                        object, frame.generalPurpose[1]); method.has_value()) {
-                    frame.scratch16 = method->implementation;
-                    return core::Status::ok();
-                }
-            }
-            frame.scratch16 = frame.linkRegister;
-            return core::Status::ok();
+            return dispatchInitializer(frame, appKit);
         }, guestAddress, true);
+    }
+    if (symbol == "objc_allocWithZone") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [&appKit](auto& frame) {
+            frame.generalPurpose[0] = allocateProviderObject(appKit, frame.generalPurpose[0]);
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "objc_opt_self" ||
+        symbol == "objc_unsafeClaimAutoreleasedReturnValue") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto&) {
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "objc_opt_isKindOfClass") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            frame.generalPurpose[0] = objc::windowsHostObjectIsKindOfClass(
+                frame.generalPurpose[0], frame.generalPurpose[1]) ? 1U : 0U;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "objc_retainAutoreleaseReturnValue") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            frame.generalPurpose[0] = objc::retainAutoreleaseReturnWindowsObject(
+                frame.generalPurpose[0]);
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "objc_storeStrong") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            const uint64_t location = frame.generalPurpose[0];
+            if (location != 0 && writableGuestBytes(frame, location, sizeof(uint64_t)) == nullptr) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "objc_storeStrong location is unmapped");
+            }
+            objc::storeWindowsStrongObject(location, frame.generalPurpose[1]);
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "objc_storeWeak") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            const uint64_t location = frame.generalPurpose[0];
+            if (location != 0 && writableGuestBytes(frame, location, sizeof(uint64_t)) == nullptr) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "objc_storeWeak location is unmapped");
+            }
+            uint64_t result = 0;
+            objc::storeWindowsWeakObject(location, frame.generalPurpose[1], result);
+            frame.generalPurpose[0] = result;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "objc_loadWeakRetained") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            const uint64_t location = frame.generalPurpose[0];
+            if (location != 0 && readableGuestBytes(frame, location, sizeof(uint64_t)) == nullptr) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "objc_loadWeakRetained location is unmapped");
+            }
+            uint64_t result = 0;
+            objc::loadWindowsWeakObject(location, result);
+            frame.generalPurpose[0] = result;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "objc_destroyWeak") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            const uint64_t location = frame.generalPurpose[0];
+            if (location != 0 && writableGuestBytes(frame, location, sizeof(uint64_t)) == nullptr) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "objc_destroyWeak location is unmapped");
+            }
+            objc::destroyWindowsWeakObject(location);
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "objc_setProperty_nonatomic_copy") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            if (!objc::setWindowsHostPropertyNonatomicCopy(
+                    frame.generalPurpose[0], frame.generalPurpose[1],
+                    frame.generalPurpose[2], static_cast<ptrdiff_t>(frame.generalPurpose[3]))) {
+                return unsupportedObject("objc_setProperty_nonatomic_copy");
+            }
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "_objc_personality_v0" || symbol == "__objc_personality_v0") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            // _URC_CONTINUE_UNWIND: no ObjC handler installed on this frame.
+            frame.generalPurpose[0] = 8;
+            return core::Status::ok();
+        }, guestAddress);
     }
     if (symbol == "objc_autoreleasePoolPush") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {

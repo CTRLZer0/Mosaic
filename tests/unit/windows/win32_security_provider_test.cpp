@@ -125,6 +125,42 @@ int main() {
     require(status && !handled && unknown == 0,
             "unknown Security symbols stay fail-closed");
 
+    const uint64_t authorizationOut = addressOf(scratch, 256);
+    require(invoke("_AuthorizationCreate", {0, 0, 0, authorizationOut}) == 0,
+            "AuthorizationCreate succeeds with an opaque handle");
+    uint64_t authorization = 0;
+    std::memcpy(&authorization, scratch.data() + 256, sizeof(authorization));
+    require(authorization != 0, "authorization handle is non-null");
+
+    const uint64_t formOut = addressOf(scratch, 288);
+    require(invoke("_AuthorizationMakeExternalForm", {authorization, formOut}) == 0,
+            "AuthorizationMakeExternalForm succeeds");
+    uint64_t externalToken = 0;
+    std::memcpy(&externalToken, scratch.data() + 288, sizeof(externalToken));
+    require(externalToken == authorization,
+            "external form carries the opaque authorization token");
+
+    const uint64_t rightsOut = addressOf(scratch, 320);
+    const uint64_t rightsSentinel = 0xaaaabbbbccccddddULL;
+    std::memcpy(scratch.data() + 320, &rightsSentinel, sizeof(rightsSentinel));
+    require(invoke("_AuthorizationCopyRights", {authorization, 0, 0, 0, rightsOut}) ==
+                -60005,
+            "AuthorizationCopyRights fails closed with errAuthorizationDenied");
+    uint64_t copiedRights = rightsSentinel;
+    std::memcpy(&copiedRights, scratch.data() + 320, sizeof(copiedRights));
+    require(copiedRights == 0, "denied rights output is cleared");
+
+    const uint64_t rightOut = addressOf(scratch, 352);
+    require(invoke("_AuthorizationRightGet", {0, rightOut}) == -60005,
+            "AuthorizationRightGet reports an undefined right");
+    require(invoke("_AuthorizationRightSet", {authorization, 0, 0, 0, 0, 0}) == 0,
+            "AuthorizationRightSet is an inert success");
+
+    require(invoke("_AuthorizationFree", {authorization, 0}) == 0,
+            "AuthorizationFree releases the opaque handle");
+    require(invoke("_AuthorizationFree", {authorization, 0}) == -60002,
+            "AuthorizationFree rejects a stale handle");
+
     std::cout << "Win32 Security provider contracts passed\n";
     return 0;
 }

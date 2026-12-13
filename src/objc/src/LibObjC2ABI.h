@@ -29,6 +29,18 @@ void objc_registerClassPair(Class cls);
 void objc_disposeClassPair(Class cls);
 Object class_createInstance(Class cls, size_t extraBytes);
 Object objc_alloc(Class cls);
+Object objc_allocWithZone(Class cls);
+Object objc_retainAutoreleaseReturnValue(Object object);
+Object objc_storeStrong(Object* location, Object object);
+Object objc_storeWeak(Object* location, Object object);
+Object objc_loadWeakRetained(Object* location);
+void objc_destroyWeak(Object* location);
+void objc_setProperty_nonatomic_copy(Object object, Selector selector,
+                                     Object value, ptrdiff_t offset);
+void* _Block_copy(const void* block);
+void _Block_release(const void* block);
+void _Block_object_assign(void* destination, const void* object, int flags);
+void _Block_object_dispose(const void* object, int flags);
 size_t object_getRetainCount_np(Object object);
 Object objc_retain(Object object);
 void objc_release(Object object);

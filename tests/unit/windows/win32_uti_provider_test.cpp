@@ -128,6 +128,30 @@ int main() {
             identifierText == "com.apple.application-bundle",
             "UTType application identifier is canonical");
 
+    uint64_t rtfSlot = 0;
+    handled = false;
+    status = runtime::resolveWin32UniformTypeIdentifiersSymbol(
+        "_UTTypeRTF", rtfSlot, handled);
+    require(status && handled && rtfSlot != 0,
+            "UTTypeRTF global resolves as guest data");
+    uint64_t rtfObject = 0;
+    std::memcpy(&rtfObject, reinterpret_cast<void*>(rtfSlot), sizeof(rtfObject));
+    require(rtfObject != 0, "UTTypeRTF contains a libobjc2 object");
+    const uint64_t rtfIdentifier = invokeObjc(rtfObject, "identifier");
+    require(rtfIdentifier != 0, "UTTypeRTF exposes an identifier NSString");
+    stringFrame.memory = memory;
+    require(runtime::win32FoundationStringValue(
+                stringFrame, rtfIdentifier, identifierText) &&
+            identifierText == "public.rtf",
+            "UTTypeRTF identifier is public.rtf");
+    const uint64_t rtfExtension = invokeObjc(rtfObject, "preferredFilenameExtension");
+    require(rtfExtension != 0, "UTTypeRTF exposes a filename extension");
+    stringFrame.memory = memory;
+    require(runtime::win32FoundationStringValue(
+                stringFrame, rtfExtension, identifierText) &&
+            identifierText == "rtf",
+            "UTTypeRTF extension is rtf");
+
     std::cout << "Win32 UniformTypeIdentifiers provider contracts passed\n";
     return 0;
 }

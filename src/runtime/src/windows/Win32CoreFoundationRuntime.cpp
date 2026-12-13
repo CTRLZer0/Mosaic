@@ -17,6 +17,7 @@
 
 #include <mosaic/exec/AArch64HostCallBridge.h>
 
+#include "Win32FoundationRuntime.h"
 #include "Win32ProviderBridge.h"
 #include "Win32ProviderMemory.h"
 
@@ -53,6 +54,7 @@ struct State {
     size_t offset = 0;
     std::unordered_map<uint64_t, Object> objects;
     std::unordered_map<std::string, uint64_t> dataSymbols;
+    std::unordered_map<std::string, uint64_t> objectSymbols;
     uint64_t currentApplication = 0;
     uint64_t currentApplicationSlot = 0;
     uint64_t englishLanguage = 0;
@@ -187,7 +189,31 @@ uint64_t resolveDataSymbolLocked(State& value, std::string_view symbol) {
         found != value.dataSymbols.end()) return found->second;
 
     uint64_t address = 0;
-    if (symbol == "kCFAbsoluteTimeIntervalSince1970") {
+    if (symbol == "__NSArray0__struct") {
+        const auto existing = value.objectSymbols.find(std::string(symbol));
+        if (existing != value.objectSymbols.end()) return existing->second;
+        const uint64_t object = win32FoundationEmptyArray();
+        if (object != 0) value.objectSymbols.emplace(std::string(symbol), object);
+        return object;
+    }
+    if (symbol == "__NSDictionary0__struct") {
+        const auto existing = value.objectSymbols.find(std::string(symbol));
+        if (existing != value.objectSymbols.end()) return existing->second;
+        const uint64_t object = win32FoundationEmptyDictionary();
+        if (object != 0) value.objectSymbols.emplace(std::string(symbol), object);
+        return object;
+    }
+    if (symbol == "_kCFBundleShortVersionStringKey") {
+        address = stringDataSymbolLocked(value, "CFBundleShortVersionString");
+    } else if (symbol == "NSDefaultRunLoopMode") {
+        address = stringDataSymbolLocked(value, "kCFRunLoopDefaultMode");
+    } else if (symbol == "NSRunLoopCommonModes") {
+        address = stringDataSymbolLocked(value, "kCFRunLoopCommonModes");
+    } else if (symbol == "NSModalPanelRunLoopMode") {
+        address = stringDataSymbolLocked(value, "kCFRunLoopModalPanelMode");
+    } else if (symbol == "NSImageNameApplicationIcon") {
+        address = stringDataSymbolLocked(value, "NSApplicationIcon");
+    } else if (symbol == "kCFAbsoluteTimeIntervalSince1970") {
         constexpr double interval = 978307200.0;
         address = value.allocate(sizeof(interval), alignof(double));
         if (address != 0) std::memcpy(reinterpret_cast<void*>(address), &interval, sizeof(interval));
@@ -332,7 +358,7 @@ core::Status bindCall(std::string_view symbolName,
                     ? state().bundleIdentifier : 0;
                 return core::Status::ok();
             }
-            if (symbol == "CFBundleCreate") {
+            if (symbol == "CFBundleCreate" || symbol == "_CFBundleCreateUnique") {
                 std::string path;
                 if (!objectText(frame.generalPurpose[1], ObjectKind::URL, path)) {
                     frame.generalPurpose[0] = 0;
@@ -710,7 +736,8 @@ core::Status bindWin32CoreFoundationSymbol(
     const auto symbol = bareSymbol(symbolName);
     const bool supported = symbol == "CFAbsoluteTimeGetCurrent" ||
         symbol == "CFBundleGetMainBundle" || symbol == "CFBundleGetIdentifier" ||
-        symbol == "CFBundleCreate" || symbol == "CFBundleCopyBuiltInPlugInsURL" ||
+        symbol == "CFBundleCreate" || symbol == "_CFBundleCreateUnique" ||
+        symbol == "CFBundleCopyBuiltInPlugInsURL" ||
         symbol == "CFBundleCopyBundleURL" || symbol == "CFBundleCopyExecutableURL" ||
         symbol == "CFBundleCopyResourcesDirectoryURL" ||
         symbol == "CFURLCopyAbsoluteURL" || symbol == "CFURLCreateFromFileSystemRepresentation" ||

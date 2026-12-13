@@ -25,6 +25,8 @@ struct Win32FoundationRuntimeData {
 Win32FoundationRuntimeData win32FoundationRuntimeData() noexcept;
 void win32FoundationSetProcessName(std::string_view processName);
 uint64_t win32FoundationStringConstant(std::string_view text);
+uint64_t win32FoundationEmptyArray();
+uint64_t win32FoundationEmptyDictionary();
 bool win32FoundationStringValue(
     const exec::AArch64GuestServiceCallFrame& frame,
     uint64_t objectToken, std::string& out);

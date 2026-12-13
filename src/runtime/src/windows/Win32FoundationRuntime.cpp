@@ -585,6 +585,14 @@ uint64_t win32FoundationStringConstant(std::string_view text) {
     return createString(std::string(text));
 }
 
+uint64_t win32FoundationEmptyArray() {
+    return createArray({});
+}
+
+uint64_t win32FoundationEmptyDictionary() {
+    return createDictionary({});
+}
+
 bool win32FoundationStringValue(
     const exec::AArch64GuestServiceCallFrame& frame,
     uint64_t objectToken, std::string& out) {
@@ -693,13 +701,31 @@ core::Status dispatchWin32FoundationMessage(
     bool& handled) {
     const auto symbol = bareSymbol(symbolName);
     if (symbol != "NSSearchPathForDirectoriesInDomains" &&
-        symbol != "NSTemporaryDirectory") {
+        symbol != "NSTemporaryDirectory" &&
+        symbol != "NSStringFromClass") {
         handled = false;
         guestAddress = 0;
         return core::Status::ok();
     }
 
     handled = true;
+    if (symbol == "NSStringFromClass") {
+        return bindWin32ProviderCall(
+            "Foundation", symbolName, bridge,
+            [](auto& frame) {
+                std::string className;
+                if (!objc::windowsRuntimeClassName(frame.generalPurpose[0], className) ||
+                    className.empty()) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                frame.generalPurpose[0] = createString(std::move(className));
+                return frame.generalPurpose[0] != 0
+                    ? core::Status::ok()
+                    : core::Status::error(core::StatusCode::InternalError,
+                                          "Foundation class-name allocation failed");
+            }, guestAddress);
+    }
     if (symbol == "NSTemporaryDirectory") {
         return bindWin32ProviderCall(
             "Foundation", symbolName, bridge,

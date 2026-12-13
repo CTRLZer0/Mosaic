@@ -68,6 +68,7 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
     if (symbol == "NSTemporaryDirectory") return cABI(Value::GPR, {});
+    if (symbol == "NSStringFromClass") return cABI(Value::GPR, {Value::GPR});
     if (symbol == "NSRectFillUsingOperation") {
         // NSRect is a homogeneous aggregate of four CGFloat/double values on arm64
         // and is therefore carried in v0-v3; the compositing operation uses x0.
@@ -184,6 +185,9 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     }
     if (symbol == "CFBundleCreate" || symbol == "CFURLCopyFileSystemPath") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "_CFBundleCreateUnique") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
     }
     if (symbol == "CFURLCreateWithString") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
@@ -381,6 +385,90 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     if (symbol == "dispatch_queue_create") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
+    if (symbol == "dispatch_group_create") {
+        return cABI(Value::GPR, {});
+    }
+    if (symbolIsAny(symbol, {"dispatch_group_enter", "dispatch_group_leave",
+                             "dispatch_suspend", "dispatch_resume",
+                             "dispatch_release", "dispatch_retain"})) {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    // Darwin exports the implementation entry points with a leading underscore
+    // (`_os_log_impl`), so the Mach-O import is `__os_log_impl`. Normalize one
+    // more underscore before matching the C names.
+    const auto osSymbol = symbol.starts_with('_') ? symbol.substr(1) : symbol;
+    if (symbolIsAny(osSymbol, {"os_log_create", "os_log_type_enabled"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(osSymbol, {"os_log_impl", "os_log_debug_impl", "os_log_error_impl",
+                               "os_log_fault_impl", "os_log_default"}) ||
+        (osSymbol.starts_with("os_log_") && osSymbol.ends_with("_impl"))) {
+        return cABI(Value::Void,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR,
+                     Value::GPR});
+    }
+    if (symbolIsAny(osSymbol, {"os_variant_has_internal_content",
+                               "os_variant_is_darwinos"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "xpc_connection_create") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "xpc_connection_create_mach_service") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "xpc_connection_send_message_with_reply") {
+        return cABI(Value::Void,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"xpc_connection_set_event_handler",
+                             "xpc_connection_send_message",
+                             "xpc_dictionary_get_string",
+                             "xpc_dictionary_get_bool",
+                             "xpc_dictionary_get_int64",
+                             "xpc_dictionary_get_uint64"})) {
+        return cABI(symbol.starts_with("xpc_dictionary_get") ? Value::GPR
+                                                             : Value::Void,
+                    {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"xpc_connection_resume", "xpc_connection_cancel",
+                             "xpc_connection_suspend", "xpc_release"})) {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbol == "xpc_retain" || symbol == "xpc_get_type") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "xpc_dictionary_create") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "xpc_dictionary_set_string") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "xpc_dictionary_set_data") {
+        return cABI(Value::Void,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "confstr") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "chmod") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "dprintf") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR}, true);
+    }
+    if (symbol == "getuid") {
+        return cABI(Value::GPR, {});
+    }
+    if (symbol == "isatty") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "syslog$DARWIN_EXTSN" || symbol == "syslog") {
+        return cABI(Value::Void, {Value::GPR}, true);
+    }
+    if (symbol == "_exit" || symbol == "_Unwind_Resume") {
+        return cABI(Value::Void, {Value::GPR});
+    }
     if (symbol == "res_9_dn_expand") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR,
                                 Value::GPR, Value::GPR});
@@ -409,6 +497,21 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     }
     if (symbol == "SecStaticCodeCheckValidityWithErrors") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    // Authorization Services (Authorization.h): every parameter is a pointer,
+    // a flags word, or an out-pointer, and OSStatus is a 32-bit int return.
+    if (symbolIsAny(symbol, {"AuthorizationCreate", "AuthorizationCopyRights"})) {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "AuthorizationRightSet") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR,
+                     Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"AuthorizationFree", "AuthorizationMakeExternalForm",
+                             "AuthorizationRightGet"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
 
     if (symbolIsAny(symbol, {"asin", "cos", "exp2", "log10", "sin"})) {
@@ -470,8 +573,21 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::GPR, {Value::GPR});
     }
     if (symbol == "objc_autoreleasePoolPush") return cABI(Value::GPR, {});
-    if (symbol == "objc_alloc" || symbol == "objc_alloc_init") {
+    if (symbol == "objc_alloc" || symbol == "objc_alloc_init" ||
+        symbol == "objc_allocWithZone" || symbol == "objc_opt_new" ||
+        symbol == "objc_opt_self") {
         return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "objc_opt_isKindOfClass") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "objc_setProperty_nonatomic_copy") {
+        return cABI(Value::Void,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "_objc_personality_v0") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR});
     }
     if (symbol == "_Block_object_assign") {
         return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});

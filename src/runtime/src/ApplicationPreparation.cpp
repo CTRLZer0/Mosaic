@@ -51,6 +51,7 @@
 #include "windows/Win32CUPSProvider.h"
 #include "windows/Win32LibObjCProvider.h"
 #include "windows/Win32LibSystemProvider.h"
+#include "windows/Win32PackageKitProvider.h"
 #endif
 
 namespace mosaic::runtime {
@@ -644,6 +645,24 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                         const auto providerStatus =
                             detail::resolveWin32UniformTypeIdentifiersSymbol(
                                 imported.name, providerAddress, handled);
+                        if (!providerStatus) {
+                            context.bridgeFailure = providerStatus;
+                            return std::nullopt;
+                        }
+                        if (handled) return providerAddress;
+                    }
+                    if ((dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32PackageKitInstallName(
+                            dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = context.translatedBridge != nullptr
+                            ? detail::bindWin32PackageKitProviderSymbol(
+                                  imported.name, *context.translatedBridge,
+                                  providerAddress, handled)
+                            : detail::resolveWin32PackageKitProviderSymbol(
+                                  imported.name, providerAddress, handled);
                         if (!providerStatus) {
                             context.bridgeFailure = providerStatus;
                             return std::nullopt;
