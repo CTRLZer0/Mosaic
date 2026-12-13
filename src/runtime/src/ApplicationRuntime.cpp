@@ -975,6 +975,19 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     if (!status) {
         return status;
     }
+    // Import audit (mosaic-run --prepare --import-audit): the closure was
+    // linked through the real execution-path resolver, including translated
+    // host providers, with unresolved imports recorded and bound to 0. Stop
+    // before any guest memory is installed or guest code runs.
+    if (const char* importAudit = std::getenv("MOSAIC_IMPORT_AUDIT");
+        importAudit != nullptr && importAudit[0] != '\0') {
+        out.plan = prepared.plan;
+        out.fixupCount = prepared.fixups.fixups.size();
+        out.guestImageCount = prepared.guestImages.size();
+        for (const auto& guest : prepared.guestImages) out.fixupCount += guest.fixups.fixups.size();
+        emitInitializationTrace("import-audit-complete", "@closure");
+        return core::Status::ok();
+    }
     emitInitializationTrace("protect-enter", "@closure");
     for (size_t index = 0; index < prepared.guestImages.size(); ++index) {
         status = guestMemories[index]->installAndProtect(prepared.guestImages[index].image);

@@ -1,5 +1,6 @@
 #include <cstdlib>
 #include <algorithm>
+#include <cstdio>
 #include <iostream>
 #include <filesystem>
 #include <fstream>
@@ -392,7 +393,8 @@ void printUsage(std::ostream& stream) {
     stream << "Usage: mosaic-run [--host-appkit] [--imported-guest] [--initialization-trace] "
               "[--darwin-runtime-root DIR] [--prepare|--execute|--initialization-probe] "
               "[--aot FILE|--aot-auto] [--objc-abi-catalog FILE] [--c-abi-catalog FILE] "
-              "[--guest-system-root DIR] [--preload-guest-image SOURCE=GUEST] <application.app> "
+              "[--guest-system-root DIR] [--preload-guest-image SOURCE=GUEST] "
+              "[--import-audit FILE] <application.app> "
               "[arguments...]\n"
               "\n"
               "Validate a macOS application bundle and print Mosaic's launch preflight.\n"
@@ -408,6 +410,9 @@ void printUsage(std::ostream& stream) {
               "With --preload-guest-image SOURCE=GUEST, add an ARM32 bundle/framework root to the "
               "prepared guest image set. The option may be repeated.\n"
               "With --host-appkit, forward AppKit to macOS instead of the headless shim.\n"
+              "With --prepare --import-audit FILE, record every unresolved strong import of the "
+              "prepared closure in FILE (TSV: image, library, ordinal, symbol) instead of "
+              "stopping at the first one.\n"
               "With --initialization-trace, emit compatibility-centric first-use events for model "
               "learning.\n"
               "With --darwin-runtime-root DIR, resolve Darwin system guest dylibs from DIR before "
@@ -430,6 +435,7 @@ int main(int argc, char** argv) {
     std::string cAbiCatalogPath;
     std::string guestSystemRoot;
     std::vector<std::string> preloadGuestImages;
+    std::string importAuditPath;
     int bundleIndex = 1;
     for (; bundleIndex < argc; ++bundleIndex) {
         const std::string_view option(argv[bundleIndex]);
@@ -488,6 +494,10 @@ int main(int argc, char** argv) {
             guestSystemRoot = argv[++bundleIndex];
             continue;
         }
+        if (option == "--import-audit" && importAuditPath.empty() && bundleIndex + 1 < argc) {
+            importAuditPath = argv[++bundleIndex];
+            continue;
+        }
         if (option == "--preload-guest-image" && bundleIndex + 1 < argc) {
             preloadGuestImages.emplace_back(argv[++bundleIndex]);
             continue;
@@ -505,6 +515,21 @@ int main(int argc, char** argv) {
         _putenv_s("MOSAIC_INITIALIZATION_TRACE", "1");
 #else
         setenv("MOSAIC_INITIALIZATION_TRACE", "1", 1);
+#endif
+    }
+
+    if (!importAuditPath.empty()) {
+        // Unresolved imports are bound to 0 while auditing, so guest code
+        // must never run in this mode.
+        if (!prepare) {
+            std::cerr << "mosaic-run: --import-audit requires --prepare\n";
+            return 64;
+        }
+        std::remove(importAuditPath.c_str());
+#ifdef _WIN32
+        _putenv_s("MOSAIC_IMPORT_AUDIT", importAuditPath.c_str());
+#else
+        setenv("MOSAIC_IMPORT_AUDIT", importAuditPath.c_str(), 1);
 #endif
     }
 
@@ -592,6 +617,17 @@ int main(int argc, char** argv) {
                 : runtime->executeMain(std::string(bundlePath), arguments, execution))
             : runtime->executeAOTImage(std::string(bundlePath), aotImagePath,
                                       arguments, execution);
+    } else if (prepare && !importAuditPath.empty()) {
+        // The audit links through the execution-path resolver so translated
+        // host providers count as resolved; the runtime stops before guest
+        // memory is installed or any guest code runs.
+        status = runtime->executeMain(std::string(bundlePath), {}, execution);
+        if (status) {
+            std::cout << "Import audit: " << execution.guestImageCount << " guest images, "
+                      << execution.fixupCount << " fixups linked; unresolved imports in "
+                      << importAuditPath << '\n';
+            return 0;
+        }
     } else if (prepare) {
         status = runtime->prepare(std::string(bundlePath), 0, prepared);
     } else {

@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
+#include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -255,6 +257,52 @@ core::Status ApplicationRuntime::populateGuestExports(
 
     return core::Status::ok();
 }
+
+namespace {
+
+/// MOSAIC_IMPORT_AUDIT=<file> turns preparation into a closure-wide import
+/// audit: every unresolved strong import is appended to <file> as one TSV
+/// line (image, library, ordinal, symbol) and bound to 0 instead of stopping
+/// at the first one. It exists for `mosaic-run --prepare --import-audit`,
+/// which never runs guest code; an executing guest must not use it.
+std::optional<std::string> importAuditPath() {
+    const char* value = std::getenv("MOSAIC_IMPORT_AUDIT");
+    if (value == nullptr || value[0] == '\0') return std::nullopt;
+    return std::string(value);
+}
+
+loader::SymbolResolver auditingResolver(const std::string& image,
+                                        const std::vector<DependencyPlan>& dependencies,
+                                        loader::SymbolResolver inner) {
+    const auto auditPath = importAuditPath();
+    if (!auditPath) return inner;
+    return [image, &dependencies, inner = std::move(inner), path = *auditPath](
+               const loader::ImportedSymbol& imported) -> std::optional<uint64_t> {
+        auto resolved = inner(imported);
+        if (resolved.has_value() || imported.weakImport) return resolved;
+        std::string library = "<unknown>";
+        if (imported.libraryOrdinal > 0 &&
+            static_cast<size_t>(imported.libraryOrdinal) <= dependencies.size()) {
+            library = dependencies[static_cast<size_t>(imported.libraryOrdinal) - 1].installName;
+        } else if (imported.libraryOrdinal == 0) {
+            library = "<self>";
+        } else if (imported.libraryOrdinal == -1) {
+            library = "<main-executable>";
+        } else if (imported.libraryOrdinal == -2) {
+            library = "<flat-lookup>";
+        }
+        static std::mutex auditMutex;
+        std::lock_guard lock(auditMutex);
+        if (FILE* file = std::fopen(path.c_str(), "ab")) {
+            std::fprintf(file, "%s\t%s\t%d\t%s\n", image.c_str(), library.c_str(),
+                         imported.libraryOrdinal, imported.name.c_str());
+            std::fclose(file);
+        }
+        return std::optional<uint64_t>{0};
+    };
+}
+
+}  // namespace
 
 loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
     const std::vector<DependencyPlan>& dependencies,
@@ -834,7 +882,9 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     if (!status) return status;
 
     for (auto& guest : prepared.guestImages) {
-        const auto resolver = makeSymbolResolver(guest.plan.dependencies, linkContext);
+        const auto resolver = auditingResolver(
+            guest.plan.path, guest.plan.dependencies,
+            makeSymbolResolver(guest.plan.dependencies, linkContext));
         status = applyImageFixups(guest.plan.path, guest.image, resolver, guest.fixups);
         if (!status) {
             if (linkContext.bridgeFailure.has_value()) return *linkContext.bridgeFailure;
@@ -858,7 +908,9 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         emitInitializationTrace("objc-prepare-complete", guest.plan.path, {}, {},
                                 guest.objectiveC.selectorsRegistered);
     }
-    const auto mainResolver = makeSymbolResolver(prepared.plan.dependencies, linkContext);
+    const auto mainResolver = auditingResolver(
+        prepared.plan.application.executablePath, prepared.plan.dependencies,
+        makeSymbolResolver(prepared.plan.dependencies, linkContext));
     status = applyImageFixups(prepared.plan.application.executablePath, prepared.image,
                          mainResolver, prepared.fixups);
     if (!status) {
