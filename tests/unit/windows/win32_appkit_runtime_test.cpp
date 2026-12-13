@@ -88,6 +88,81 @@ int main() {
     require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
             "contentView attaches NSTextField as a child control");
 
+    frame = {};
+    frame.generalPurpose[0] = label;
+    frame.generalPurpose[1] = mosaic::objc::internSelector("setStringValue:");
+    frame.generalPurpose[2] = 0;
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "NSTextField dispatches text-field selectors instead of NSView selectors");
+
+    const auto screenClass = appKit.symbolAddressFor("_OBJC_CLASS_$_NSScreen");
+    require(screenClass.has_value() && *screenClass != 0,
+            "NSScreen compatibility class is exported");
+    frame = {};
+    frame.generalPurpose[0] = *screenClass;
+    frame.generalPurpose[1] = mosaic::objc::internSelector("mainScreen");
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "NSScreen mainScreen returns the shared screen");
+    const uint64_t screen = frame.generalPurpose[0];
+    require(screen != 0, "NSScreen mainScreen returns a compatibility object");
+    frame = {};
+    frame.generalPurpose[0] = screen;
+    frame.generalPurpose[1] = mosaic::objc::internSelector("frame");
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "NSScreen frame is translated");
+    double screenWidth = 0.0;
+    std::memcpy(&screenWidth, &frame.vectors[2][0], sizeof(screenWidth));
+    require(screenWidth > 0.0, "NSScreen frame exposes a positive width");
+
+    const auto colorClass = appKit.symbolAddressFor("_OBJC_CLASS_$_NSColor");
+    require(colorClass.has_value() && *colorClass != 0,
+            "NSColor compatibility class is exported");
+    frame = {};
+    frame.generalPurpose[0] = *colorClass;
+    frame.generalPurpose[1] = mosaic::objc::internSelector("blackColor");
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "NSColor blackColor is translated");
+    require(frame.generalPurpose[0] != 0, "NSColor blackColor returns an object");
+
+    const auto fontClass = appKit.symbolAddressFor("_OBJC_CLASS_$_NSFont");
+    require(fontClass.has_value() && *fontClass != 0,
+            "NSFont compatibility class is exported");
+    frame = {};
+    setVectorDouble(frame, 0, 24.0);
+    frame.generalPurpose[0] = *fontClass;
+    frame.generalPurpose[1] = mosaic::objc::internSelector("systemFontOfSize:");
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "NSFont systemFontOfSize: is translated");
+    require(frame.generalPurpose[0] != 0, "NSFont systemFontOfSize: returns an object");
+
+    const auto attributedClass =
+        appKit.symbolAddressFor("_OBJC_CLASS_$_NSMutableAttributedString");
+    require(attributedClass.has_value() && *attributedClass != 0,
+            "NSMutableAttributedString compatibility class is exported");
+    uint64_t attributed = 0;
+    require(appKit.allocateCompatibilityObject(*attributedClass, attributed),
+            "NSMutableAttributedString object is allocated");
+    frame = {};
+    frame.generalPurpose[0] = attributed;
+    frame.generalPurpose[1] = mosaic::objc::internSelector("initWithString:");
+    frame.generalPurpose[2] = 0;
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "NSMutableAttributedString initWithString: is translated");
+    frame = {};
+    frame.generalPurpose[0] = attributed;
+    frame.generalPurpose[1] = mosaic::objc::internSelector("length");
+    handled = false;
+    require(appKit.dispatchCompatibilityMessage(frame, handled) && handled,
+            "NSMutableAttributedString length is translated");
+    require(frame.generalPurpose[0] == 0,
+            "NSMutableAttributedString length matches the stored text");
+
     const auto buttonClass = appKit.symbolAddressFor("_OBJC_CLASS_$_NSButton");
     require(buttonClass.has_value(), "NSButton compatibility class is exported");
     uint64_t button = 0;

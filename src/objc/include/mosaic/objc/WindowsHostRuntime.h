@@ -21,6 +21,7 @@ core::Status ensureWindowsHostClass(std::string_view className,
                                     std::string_view superclassName,
                                     void*& outClass);
 void* createWindowsHostObject(void* hostClass);
+void* createWindowsGuestObject(uint64_t guestClass);
 core::Status allocateWindowsHostClass(void* superclass, std::string_view className,
                                       size_t extraBytes, void*& outClass);
 void registerWindowsHostClass(void* hostClass);

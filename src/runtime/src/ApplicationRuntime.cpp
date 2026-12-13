@@ -543,12 +543,20 @@ ApplicationRuntime::ApplicationRuntime(
 
         static uint64_t documentType = detail::win32FoundationStringConstant("DocumentType");
         static uint64_t fontSetChanged = detail::win32FoundationStringConstant("NSFontSetChangedNotification");
+        static uint64_t foregroundColorAttribute = detail::win32FoundationStringConstant("NSColor");
+        static uint64_t fontAttribute = detail::win32FoundationStringConstant("NSFont");
         static uint64_t htmlDocumentType = detail::win32FoundationStringConstant("NSHTML");
         static uint64_t rtfDocumentType = detail::win32FoundationStringConstant("NSRTF");
         registerCompatibilityDataSymbol("_NSDocumentTypeDocumentAttribute",
             reinterpret_cast<uint64_t>(&documentType), sizeof(documentType), exec::GuestMemoryAccess::Read);
         registerCompatibilityDataSymbol("_NSFontSetChangedNotification",
             reinterpret_cast<uint64_t>(&fontSetChanged), sizeof(fontSetChanged), exec::GuestMemoryAccess::Read);
+        registerCompatibilityDataSymbol("_NSForegroundColorAttributeName",
+            reinterpret_cast<uint64_t>(&foregroundColorAttribute), sizeof(foregroundColorAttribute),
+            exec::GuestMemoryAccess::Read);
+        registerCompatibilityDataSymbol("_NSFontAttributeName",
+            reinterpret_cast<uint64_t>(&fontAttribute), sizeof(fontAttribute),
+            exec::GuestMemoryAccess::Read);
         registerCompatibilityDataSymbol("_NSHTMLTextDocumentType",
             reinterpret_cast<uint64_t>(&htmlDocumentType), sizeof(htmlDocumentType), exec::GuestMemoryAccess::Read);
         registerCompatibilityDataSymbol("_NSRTFTextDocumentType",
@@ -737,6 +745,10 @@ ApplicationRuntime::ApplicationRuntime(
 #endif
         if (!foundationAllocated &&
             !appKit_.allocateCompatibilityObject(frame.generalPurpose[0], object)) {
+            object = reinterpret_cast<uint64_t>(objc::createWindowsGuestObject(
+                frame.generalPurpose[0]));
+        }
+        if (object == 0) {
             return core::Status::error(core::StatusCode::Unsupported,
                                        "objc_alloc class is not provided by a translated runtime");
         }

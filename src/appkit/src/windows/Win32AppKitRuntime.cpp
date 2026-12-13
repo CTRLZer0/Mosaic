@@ -4,6 +4,11 @@
 
 #if defined(_WIN32)
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
 #include "../PlatformWindowPresenter.h"
 
 #include <cstring>
@@ -35,6 +40,7 @@ enum class HostClassKind : uint8_t {
     Event,
     Alert,
     Workspace,
+    Screen,
     OpenGLPixelFormat,
     OpenGLContext,
     Generic,
@@ -46,6 +52,8 @@ struct HostObject {
     uint64_t contentViewObject = 0;
     uint64_t messageTextObject = 0;
     uint64_t informativeTextObject = 0;
+    uint64_t stringObject = 0;
+    size_t stringLength = 0;
     MosaicAppKitWindowSemanticState windowSemantic{};
     MosaicAppKitViewSemanticState viewSemantic{};
     MosaicAppKitOpenGLPixelFormatSemanticState pixelFormatSemantic{};
@@ -63,11 +71,13 @@ struct Win32AppKitState {
     void* eventClass = nullptr;
     void* alertClass = nullptr;
     void* workspaceClass = nullptr;
+    void* screenClass = nullptr;
     void* openGLPixelFormatClass = nullptr;
     void* openGLContextClass = nullptr;
     std::unordered_map<std::string, void*> genericClasses;
     uint64_t applicationObject = 0;
     uint64_t workspaceObject = 0;
+    uint64_t screenObject = 0;
     int64_t nextWindowNumber = 1;
     std::mutex mutex;
     std::unordered_map<uint64_t, std::unique_ptr<HostObject>> objects;
@@ -92,14 +102,14 @@ std::optional<HostClassKind> classKindForToken(uint64_t token) {
     if (matches(value.windowClass)) {
         return HostClassKind::Window;
     }
-    if (matches(value.viewClass)) {
-        return HostClassKind::View;
-    }
     if (matches(value.textFieldClass)) {
         return HostClassKind::TextField;
     }
     if (matches(value.buttonClass)) {
         return HostClassKind::Button;
+    }
+    if (matches(value.viewClass)) {
+        return HostClassKind::View;
     }
     if (matches(value.eventClass)) {
         return HostClassKind::Event;
@@ -109,6 +119,9 @@ std::optional<HostClassKind> classKindForToken(uint64_t token) {
     }
     if (matches(value.workspaceClass)) {
         return HostClassKind::Workspace;
+    }
+    if (matches(value.screenClass)) {
+        return HostClassKind::Screen;
     }
     if (matches(value.openGLPixelFormatClass)) {
         return HostClassKind::OpenGLPixelFormat;
@@ -268,14 +281,16 @@ core::Status initializeWin32AppKitRuntime(
     if (!status) return status;
     status = ensureClass("NSWorkspace", "NSObject", value.workspaceClass);
     if (!status) return status;
+    status = ensureClass("NSScreen", "NSObject", value.screenClass);
+    if (!status) return status;
     status = ensureClass("NSOpenGLPixelFormat", "NSObject", value.openGLPixelFormatClass);
     if (!status) return status;
     status = ensureClass("NSOpenGLContext", "NSObject", value.openGLContextClass);
     if (!status) return status;
     for (const char* className : {"NSBitmapImageRep", "NSColor", "NSColorSpace",
-                                  "NSFontManager", "NSGraphicsContext", "NSImage",
-                                  "NSImageSymbolConfiguration", "NSPageLayout",
-                                  "NSPrintInfo", "NSPrintPanel"}) {
+                                  "NSFont", "NSFontManager", "NSGraphicsContext", "NSImage",
+                                  "NSImageSymbolConfiguration", "NSMutableAttributedString",
+                                  "NSPageLayout", "NSPrintInfo", "NSPrintPanel"}) {
         void* genericClass = nullptr;
         status = ensureClass(className, "NSObject", genericClass);
         if (!status) return status;
@@ -289,6 +304,10 @@ core::Status initializeWin32AppKitRuntime(
     void* workspace = objc::createWindowsHostObject(value.workspaceClass);
     value.workspaceObject = reinterpret_cast<uint64_t>(workspace);
     status = registerObject(value.workspaceObject, HostClassKind::Workspace);
+    if (!status) return status;
+    void* screen = objc::createWindowsHostObject(value.screenClass);
+    value.screenObject = reinterpret_cast<uint64_t>(screen);
+    status = registerObject(value.screenObject, HostClassKind::Screen);
     if (!status) return status;
     symbols.emplace("_OBJC_CLASS_$_NSApplication",
                     reinterpret_cast<uint64_t>(value.applicationClass));
@@ -306,6 +325,8 @@ core::Status initializeWin32AppKitRuntime(
                     reinterpret_cast<uint64_t>(value.alertClass));
     symbols.emplace("_OBJC_CLASS_$_NSWorkspace",
                     reinterpret_cast<uint64_t>(value.workspaceClass));
+    symbols.emplace("_OBJC_CLASS_$_NSScreen",
+                    reinterpret_cast<uint64_t>(value.screenClass));
     symbols.emplace("_OBJC_CLASS_$_NSOpenGLPixelFormat",
                     reinterpret_cast<uint64_t>(value.openGLPixelFormatClass));
     symbols.emplace("_OBJC_CLASS_$_NSOpenGLContext",
@@ -341,6 +362,10 @@ bool allocateWin32AppKitObject(uint64_t classToken, uint64_t& objectToken) {
         objectToken = value.workspaceObject;
         return objectToken != 0;
     }
+    if (*kind == HostClassKind::Screen) {
+        objectToken = value.screenObject;
+        return objectToken != 0;
+    }
     void* object = objc::createWindowsHostObject(
         reinterpret_cast<void*>(classToken));
     objectToken = reinterpret_cast<uint64_t>(object);
@@ -366,14 +391,39 @@ core::Status dispatchWin32AppKitMessage(
             handled = true;
             return core::Status::ok();
         }
+        if (*kind == HostClassKind::Screen && selector == "mainScreen") {
+            frame.generalPurpose[0] = state().screenObject;
+            handled = true;
+            return core::Status::ok();
+        }
+        if (*kind == HostClassKind::Generic) {
+            const auto matchesGeneric = [receiver](const char* name) {
+                const auto found = state().genericClasses.find(name);
+                return found != state().genericClasses.end() &&
+                    receiver == reinterpret_cast<uint64_t>(found->second);
+            };
+            if ((matchesGeneric("NSColor") && selector == "blackColor") ||
+                (matchesGeneric("NSFont") && selector == "systemFontOfSize:")) {
+                uint64_t objectToken = 0;
+                if (!allocateWin32AppKitObject(receiver, objectToken))
+                    return core::Status::error(core::StatusCode::InternalError,
+                                               "could not allocate AppKit generic object");
+                frame.generalPurpose[0] = objectToken;
+                handled = true;
+                return core::Status::ok();
+            }
+        }
         if (*kind == HostClassKind::TextField && selector == "labelWithString:") {
             uint64_t objectToken = 0;
             if (!allocateWin32AppKitObject(receiver, objectToken))
                 return core::Status::error(core::StatusCode::InternalError, "could not allocate NSTextField");
             auto* object = objectForToken(objectToken);
             object->platformView = presenter.createLabel(nullptr);
-            if (const auto text = guestConstantString(frame, frame.generalPurpose[2]); text.has_value())
+            object->stringObject = frame.generalPurpose[2];
+            if (const auto text = guestConstantString(frame, frame.generalPurpose[2]); text.has_value()) {
+                object->stringLength = text->size();
                 presenter.setLabelTextUTF8(object->platformView, *text);
+            }
             frame.generalPurpose[0] = objectToken;
             handled = true;
             return core::Status::ok();
@@ -636,9 +686,21 @@ core::Status dispatchWin32AppKitMessage(
     if (object->kind == HostClassKind::Application) {
         if (selector == "run") {
             presenter.runEventLoop();
+        } else if (selector == "setDelegate:") {
+            object->platformView = reinterpret_cast<void*>(frame.generalPurpose[2]);
+        } else if (selector == "delegate") {
+            frame.generalPurpose[0] = reinterpret_cast<uint64_t>(object->platformView);
         } else if (selector != "activateIgnoringOtherApps:") {
             handled = false;
         }
+        return core::Status::ok();
+    }
+    if (object->kind == HostClassKind::Screen && selector == "frame") {
+        const int width = GetSystemMetrics(SM_CXSCREEN);
+        const int height = GetSystemMetrics(SM_CYSCREEN);
+        setVectorRect(frame, {0.0, 0.0,
+                              width > 0 ? static_cast<double>(width) : 1280.0,
+                              height > 0 ? static_cast<double>(height) : 800.0});
         return core::Status::ok();
     }
     if (object->kind == HostClassKind::View ||
@@ -753,8 +815,29 @@ core::Status dispatchWin32AppKitMessage(
             return core::Status::ok();
         }
         if (object->kind == HostClassKind::TextField && selector == "setStringValue:") {
+            object->stringObject = frame.generalPurpose[2];
             const auto text = guestConstantString(frame, frame.generalPurpose[2]);
-            if (text.has_value()) presenter.setLabelTextUTF8(object->platformView, *text);
+            if (text.has_value()) {
+                object->stringLength = text->size();
+                presenter.setLabelTextUTF8(object->platformView, *text);
+            }
+            return core::Status::ok();
+        }
+        if (object->kind == HostClassKind::TextField && selector == "stringValue") {
+            frame.generalPurpose[0] = object->stringObject;
+            return core::Status::ok();
+        }
+        if (object->kind == HostClassKind::TextField &&
+            (selector == "setEditable:" || selector == "setSelectable:" ||
+             selector == "setBezeled:" || selector == "setBordered:" ||
+             selector == "setDrawsBackground:" || selector == "setBackgroundColor:" ||
+             selector == "setTextColor:" || selector == "setFont:" ||
+             selector == "setLineBreakMode:" || selector == "setWraps:" ||
+             selector == "setUsesSingleLineMode:" || selector == "setFocusRingType:")) {
+            return core::Status::ok();
+        }
+        if (object->kind == HostClassKind::TextField &&
+            selector == "setAttributedStringValue:") {
             return core::Status::ok();
         }
         if (object->kind == HostClassKind::TextField && selector == "setAlignment:") {
@@ -768,6 +851,26 @@ core::Status dispatchWin32AppKitMessage(
         }
         handled = false;
         return core::Status::ok();
+    }
+    if (object->kind == HostClassKind::Generic) {
+        if (selector == "initWithString:") {
+            object->stringObject = frame.generalPurpose[2];
+            const auto text = guestConstantString(frame, frame.generalPurpose[2]);
+            object->stringLength = text.has_value() ? text->size() : 0;
+            frame.generalPurpose[0] = receiver;
+            return core::Status::ok();
+        }
+        if (selector == "addAttribute:value:range:") {
+            return core::Status::ok();
+        }
+        if (selector == "length") {
+            frame.generalPurpose[0] = object->stringLength;
+            return core::Status::ok();
+        }
+        if (selector == "string" || selector == "mutableString") {
+            frame.generalPurpose[0] = object->stringObject;
+            return core::Status::ok();
+        }
     }
     if (object->kind != HostClassKind::Window) {
         handled = false;

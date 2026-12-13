@@ -375,6 +375,18 @@ void* createWindowsHostObject(void* hostClass) {
     return static_cast<void*>(object);
 }
 
+void* createWindowsGuestObject(uint64_t guestClass) {
+    if (guestClass == 0) return nullptr;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    const auto shadow = state.shadowByGuest.find(guestClass);
+    if (shadow == state.shadowByGuest.end()) return nullptr;
+    auto object = runtime::class_createInstance(shadow->second, 0);
+    if (object != nullptr) state.hostObjects.insert(object);
+    return static_cast<void*>(object);
+}
+
 core::Status allocateWindowsHostClass(void* superclass,
                                       std::string_view className,
                                       size_t extraBytes,

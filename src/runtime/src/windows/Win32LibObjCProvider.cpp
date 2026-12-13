@@ -160,8 +160,7 @@ core::Status bindWin32LibObjCProviderCall(
             uint64_t object = 0;
             if (!allocateWin32FoundationObject(classToken, object) &&
                 !appKit.allocateCompatibilityObject(classToken, object)) {
-                object = reinterpret_cast<uint64_t>(objc::createWindowsHostObject(
-                    reinterpret_cast<void*>(classToken)));
+                object = reinterpret_cast<uint64_t>(objc::createWindowsGuestObject(classToken));
             }
             if (object == 0) {
                 std::string className;
