@@ -232,4 +232,14 @@ Mosaic is an independent project and is not affiliated with or endorsed by Apple
 
 Apple, macOS, iOS, iPadOS and Xcode are trademarks of Apple Inc. Windows is a trademark of the Microsoft group of companies. Android is a trademark of Google LLC. Linux® is the registered trademark of Linus Torvalds in the U.S. and other countries. Other names and marks belong to their respective owners.
 
+## Star History
+
+<a href="https://www.star-history.com/?repos=ctrlzer0%2Fmosaic&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ctrlzer0/mosaic&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ctrlzer0/mosaic&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=ctrlzer0/mosaic&type=date&legend=top-left" />
+ </picture>
+</a>
+
 Platform logos are used for identification only.
