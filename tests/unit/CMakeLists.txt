@@ -797,3 +797,4 @@ target_link_libraries(mosaic_application_installer_test PRIVATE mosaic::installe
 add_test(NAME application_installer_contracts COMMAND mosaic_application_installer_test)
 set_tests_properties(application_installer_contracts PROPERTIES LABELS "installer;packaging;host;unit")
 mosaic_copy_runtime_dlls(mosaic_application_installer_test)
+mosaic_enable_long_paths(mosaic_application_installer_test)

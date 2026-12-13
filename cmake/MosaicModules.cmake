@@ -102,3 +102,12 @@ function(mosaic_copy_runtime_dlls target)
         COMMAND_EXPAND_LISTS
         VERBATIM)
 endfunction()
+
+# Embeds the long-path manifest in a Windows executable so it can read and
+# install guest bundles whose paths exceed MAX_PATH (e.g. Xcode frameworks).
+function(mosaic_enable_long_paths target)
+    if(WIN32)
+        target_sources(${target} PRIVATE
+            "${PROJECT_SOURCE_DIR}/cmake/windows/MosaicLongPathAware.manifest")
+    endif()
+endfunction()

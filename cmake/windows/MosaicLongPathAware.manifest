@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  Opts Mosaic host executables into NTFS paths longer than MAX_PATH (260).
+  Guest bundles such as Xcode nest frameworks far deeper than that; without
+  this, std::filesystem walks and opens stop early. Windows honours it when
+  LongPathsEnabled is set (the default on current developer setups).
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings xmlns:ws2="http://schemas.microsoft.com/SMI/2016/WindowsSettings">
+      <ws2:longPathAware>true</ws2:longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>

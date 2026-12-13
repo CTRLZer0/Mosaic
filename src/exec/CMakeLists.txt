@@ -54,6 +54,15 @@ if(MOSAIC_BUILD_TESTS)
     set_tests_properties(host_call_bridge_concurrency_contracts PROPERTIES
         LABELS "security;exec;concurrency;host")
 
+    # Runs encoding contracts everywhere and, with the translator built, a
+    # real ARM64e sequence through Dynarmic.
+    add_executable(mosaic_pointer_authentication_test tests/pointer_authentication_test.cpp)
+    target_link_libraries(mosaic_pointer_authentication_test PRIVATE mosaic::exec)
+    mosaic_enable_warnings(mosaic_pointer_authentication_test)
+    add_test(NAME pointer_authentication_contracts COMMAND mosaic_pointer_authentication_test)
+    set_tests_properties(pointer_authentication_contracts PROPERTIES
+        LABELS "exec;loader;compatibility;host;unit")
+
     if(MOSAIC_ENABLE_ARM64_DBT)
         add_executable(mosaic_dynarmic_a64_smoke_test
             tests/dynarmic_a64_smoke_test.cpp)

@@ -87,6 +87,12 @@ fs::path makeBundle(const fs::path& parent, const std::string& name, const std::
               "</dict></plist>\n");
     writeFile(bundle / "Contents" / "MacOS" / name, "not really mach-o");
     writeBytes(bundle / "Contents" / "Resources" / "AppIcon.icns", fakeIcns());
+    // Real bundles (Xcode) nest frameworks beyond MAX_PATH; walks, sizes and
+    // removal must reach them.
+    auto deep = bundle / "Contents" / "Frameworks";
+    for (int level = 0; level < 12; ++level)
+        deep /= "VeryLongFrameworkDirectoryName" + std::to_string(level);
+    writeFile(deep / "payload.bin", std::string(1000, 'p'));
     // A nested helper app must not be installed as a second application.
     writeFile(bundle / "Contents" / "Helpers" / "Helper.app" / "Contents" / "Info.plist", "<plist/>");
     return bundle;
@@ -159,6 +165,7 @@ int main() {
               "bundle lives in the library");
         check(fs::is_regular_file(installed[0].iconPath), "icon generated");
         check(installed[0].version == "1.0", "version recorded");
+        check(installed[0].installedBytes >= 1000 + 17, "size includes paths beyond MAX_PATH");
     }
     check(fs::is_directory(source), "source bundle untouched");
     check(fs::is_empty(library.stagingDirectory()), "staging cleaned");
@@ -173,6 +180,7 @@ int main() {
     InstallReceipt removed;
     check(static_cast<bool>(library.uninstall("dev.mosaic.Sample", removed)), "uninstall succeeds");
     check(!fs::exists(removed.bundlePath), "bundle removed");
+    check(!fs::exists(library.applicationsDirectory() / "Sample.app"), "deep bundle fully removed");
     check(!library.find("dev.mosaic.Sample", removed), "receipt removed");
 
     // A tampered receipt must not delete outside the library.

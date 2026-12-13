@@ -9,3 +9,4 @@ mosaic_enable_warnings(mosaic_run)
 
 # Start menu entries created by mosaic-install launch this runner directly.
 mosaic_copy_runtime_dlls(mosaic_run)
+mosaic_enable_long_paths(mosaic_run)

@@ -1,6 +1,7 @@
 // Mosaic — application image preparation, symbol resolution and fixups.
 // SPDX-License-Identifier: AGPL-3.0-only
 #include <mosaic/runtime/ApplicationRuntime.h>
+#include <mosaic/exec/PointerAuthentication.h>
 
 #include <dlfcn.h>
 
@@ -730,8 +731,17 @@ core::Status ApplicationRuntime::applyImageFixups(
     const bool chained = image.info().chainedFixups.has_value();
     emitInitializationTrace("fixup-enter", path,
                             chained ? "chained" : "legacy-dyld");
+    // Without hardware PAC, translated ARM64e guests run with unsigned
+    // pointers: authenticated fixups store the raw target, and the
+    // translator treats signing/authentication as the identity.
+    loader::AuthenticatedPointerSigner signer;
+    if constexpr (exec::usesUnsignedPointerAuthentication()) {
+        signer = [](uint64_t targetAddress, const loader::FixupRecord&) {
+            return std::optional<uint64_t>{targetAddress};
+        };
+    }
     const auto status = chained
-        ? chainedFixups_.apply(path, image, resolver, fixups)
+        ? chainedFixups_.apply(path, image, resolver, fixups, signer)
         : legacyDyldFixups_.apply(path, image, resolver, fixups);
     if (status) {
         emitInitializationTrace("fixup-complete", path,

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 #include <mosaic/exec/AArch64GuestExecutor.h>
+#include <mosaic/exec/PointerAuthentication.h>
 
 #include <algorithm>
 #include <array>
@@ -198,6 +199,10 @@ public:
         }
         uint32_t value = 0;
         std::memcpy(&value, backing, sizeof(value));
+        // ARM64e code runs with unsigned pointers on hosts without PAC:
+        // Dynarmic only ever sees the equivalent plain instruction.
+        if constexpr (usesUnsignedPointerAuthentication())
+            value = rewritePointerAuthenticationInstruction(value);
         return value;
     }
 
@@ -243,6 +248,14 @@ public:
             const uint64_t currentPC = pc + index * sizeof(uint32_t);
             const auto instruction = MemoryReadCode(currentPC);
             if (!instruction.has_value()) return;
+            // LDRAA/LDRAB share the LSE atomic encoding group below, so the
+            // PAC forms must be recognised first.
+            if constexpr (usesUnsignedPointerAuthentication()) {
+                FallbackRegisters registers(*this);
+                const auto handled = pointerAuthenticationFallback(*instruction, registers);
+                if (handled == PointerAuthenticationFallback::Faulted || !fault_.empty()) return;
+                if (handled == PointerAuthenticationFallback::Executed) continue;
+            }
             const uint32_t opcode = *instruction & 0xfffffc00U;
             size_t width = 0;
             if (opcode == 0x38bfc000U) width = 1;
@@ -353,6 +366,24 @@ public:
         }
         fail("unsupported guest SVC " + std::to_string(swi), 0);
     }
+
+    /// Register view handed to the shared PAC fallback emulator.
+    class FallbackRegisters final : public PointerAuthenticationRegisters {
+    public:
+        explicit FallbackRegisters(DynarmicCallbacks& owner) : owner_(owner) {}
+        uint64_t get(uint32_t index) const override { return owner_.jit_->GetRegister(index); }
+        void set(uint32_t index, uint64_t value) override { owner_.jit_->SetRegister(index, value); }
+        uint64_t stackPointer() const override { return owner_.jit_->GetSP(); }
+        void setStackPointer(uint64_t value) override { owner_.jit_->SetSP(value); }
+        std::optional<uint64_t> load64(uint64_t address) override {
+            const uint64_t value = owner_.MemoryRead64(address);
+            if (!owner_.fault_.empty()) return std::nullopt;
+            return value;
+        }
+
+    private:
+        DynarmicCallbacks& owner_;
+    };
 
     void ExceptionRaised(uint64_t pc, Dynarmic::A64::Exception) override {
         fail("AArch64 guest exception at PC", pc);

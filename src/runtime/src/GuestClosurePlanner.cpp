@@ -4,6 +4,8 @@
 
 #include "SignaturePolicy.h"
 
+#include <mosaic/exec/PointerAuthentication.h>
+
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -28,7 +30,11 @@ bool pathIsWithin(const std::filesystem::path& parent,
 core::Status validateRuntimeArchitecture(const loader::ImageInfo& image) {
     (void)image;
 #if !defined(__APPLE__)
-    if (image.architecture == loader::Architecture::Arm64e) {
+    // Translated execution runs ARM64e with unsigned pointers (see
+    // mosaic/exec/PointerAuthentication.h); other non-Apple builds have no
+    // way to honour pointer authentication.
+    if (image.architecture == loader::Architecture::Arm64e &&
+        !exec::usesUnsignedPointerAuthentication()) {
         return core::Status::error(core::StatusCode::Unsupported,
             "ARM64e guest execution requires pointer-authentication support in the selected provider");
     }
