@@ -8,10 +8,72 @@
 
 #include "SignaturePolicy.h"
 
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
 namespace mosaic::runtime {
 namespace {
 
 using detail::emitInitializationTrace;
+
+bool hasMachOMagic(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return false;
+    unsigned char magic[4] = {};
+    file.read(reinterpret_cast<char*>(magic), sizeof(magic));
+    if (file.gcount() != static_cast<std::streamsize>(sizeof(magic))) {
+        return false;
+    }
+    const bool thin64 = magic[0] == 0xCF && magic[1] == 0xFA &&
+                        magic[2] == 0xED && magic[3] == 0xFE;
+    const bool thin32 = magic[0] == 0xCE && magic[1] == 0xFA &&
+                        magic[2] == 0xED && magic[3] == 0xFE;
+    const bool fat = (magic[0] == 0xCA && magic[1] == 0xFE &&
+                      magic[2] == 0xBA && magic[3] == 0xBE) ||
+                     (magic[0] == 0xBE && magic[1] == 0xBA &&
+                      magic[2] == 0xFE && magic[3] == 0xCA);
+    return thin64 || thin32 || fat;
+}
+
+// Phase F: every Mach-O below the three dynamic-loading roots is planned as an
+// extra closure root, deduplicated by canonical path. This makes dlopen-loaded
+// frameworks and IDE plug-ins visible to the offline audit.
+std::vector<std::string> collectAuditRoots(const std::string& bundlePath) {
+    std::vector<std::string> roots;
+    const std::filesystem::path contents =
+        std::filesystem::path(bundlePath) / "Contents";
+    for (const char* directoryName :
+         {"Frameworks", "SharedFrameworks", "PlugIns"}) {
+        const std::filesystem::path directory = contents / directoryName;
+        std::error_code error;
+        if (!std::filesystem::is_directory(directory, error) || error) {
+            continue;
+        }
+        for (std::filesystem::recursive_directory_iterator
+                 iterator(directory,
+                          std::filesystem::directory_options::skip_permission_denied,
+                          error),
+             end;
+             iterator != end; iterator.increment(error)) {
+            if (error) {
+                error.clear();
+                continue;
+            }
+            std::error_code typeError;
+            if (!iterator->is_regular_file(typeError) || typeError) continue;
+            if (!hasMachOMagic(iterator->path())) continue;
+            roots.push_back(iterator->path().string());
+        }
+    }
+    std::sort(roots.begin(), roots.end());
+    roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+    return roots;
+}
 
 }  // namespace
 
@@ -90,10 +152,37 @@ core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, La
     };
     detail::GuestClosurePlanner closurePlanner(
         plan.application, loader_, signatureVerifier_, std::move(routeLookup),
-        allowUnverifiedSignatures, {}, protectedImageMaterializer_.get());
+        allowUnverifiedSignatures, {}, protectedImageMaterializer_.get(),
+        &shimRegistry_);
     status = closurePlanner.classifyDependencies(
         plan.application.executablePath, plan.mainImage, plan.dependencies);
     if (!status) return status;
+
+    const char* auditAll = std::getenv("MOSAIC_IMPORT_AUDIT_ALL");
+    if (auditAll != nullptr && auditAll[0] != '\0') {
+        size_t plannedRoots = 0;
+        size_t failedRoots = 0;
+        for (const auto& root : collectAuditRoots(bundlePath)) {
+            const auto rootStatus = closurePlanner.planRootImage(root, true);
+            if (!rootStatus) {
+                ++failedRoots;
+                std::fprintf(stderr, "[mosaic:audit] root %s: %s\n",
+                             root.c_str(), rootStatus.message.c_str());
+                continue;
+            }
+            ++plannedRoots;
+        }
+        emitInitializationTrace("import-audit-roots", "@closure", {}, {},
+                                plannedRoots);
+        if (plannedRoots == 0 && failedRoots != 0) {
+            return core::Status::error(
+                core::StatusCode::Unsupported,
+                "import audit could not plan any additional closure root");
+        }
+        std::fprintf(stderr, "[mosaic:audit] %zu roots planned, %zu failed\n",
+                     plannedRoots, failedRoots);
+    }
+
     plan.guestImages = closurePlanner.takeImages();
     out = std::move(plan);
     return core::Status::ok();

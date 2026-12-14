@@ -38,6 +38,13 @@ core::Status dispatchWin32FoundationMessage(
     exec::AArch64GuestServiceCallFrame& frame,
     bool& handled);
 
+/// Resolves a Foundation data export such as an NSString constant or the
+/// NSFoundationVersionNumber scalar to the guest-visible address of a stable
+/// host slot. Returns false when the symbol is not a Foundation data symbol,
+/// so the caller can fall through to the CoreFoundation resolver.
+bool win32FoundationDataSymbol(std::string_view symbolName,
+                               uint64_t& guestAddress);
+
 core::Status bindWin32FoundationFunction(
     std::string_view symbolName,
     exec::AArch64HostCallBridge& bridge,

@@ -13,11 +13,10 @@
 namespace mosaic::loader {
 namespace {
 
-// Keep a margin around synthetic analysis-only bind addresses. The chained
-// format may add a second small pointer-local addend after the import addend.
-constexpr uint64_t kSyntheticBindMargin = uint64_t{1} << 24U;
-constexpr uint64_t kSyntheticNegativeBase = (uint64_t{1} << 63U) +
-                                             kSyntheticBindMargin;
+// Analysis-only bind targets. Discovery never exposes these as code seeds;
+// they only need to stay non-zero and clear of any real mapped range so the
+// decoded chain metadata is meaningful.
+constexpr uint64_t kSyntheticBindBase = uint64_t{1} << 24U;
 
 }  // namespace
 
@@ -31,12 +30,8 @@ core::Status MachOFixupDiscovery::discover(const MappedImage& image,
 
     MappedImage scratch = image;
     const SymbolResolver analysisResolver = [](const ImportedSymbol& imported) {
-        // Choose the synthetic base from the sign of the import addend so the
-        // real parser can execute its normal checked-add path without turning
-        // an unresolved bind into a discovery failure. Bind targets remain
-        // analysis-only and are never exposed as code seeds.
-        return std::optional<uint64_t>{
-            imported.addend < 0 ? kSyntheticNegativeBase : kSyntheticBindMargin};
+        (void)imported;
+        return std::optional<uint64_t>{kSyntheticBindBase};
     };
     const AuthenticatedPointerSigner analysisSigner =
         [](uint64_t targetAddress, const FixupRecord&) {

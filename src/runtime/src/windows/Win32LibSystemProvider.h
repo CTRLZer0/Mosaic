@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 #include <mosaic/core/Status.h>
 
@@ -65,6 +67,21 @@ struct Win32GuestAddressInfo {
     std::string symbolName;
     uint64_t symbolAddress = 0;
 };
+
+// Guest-resident Itanium C++ ABI data (RTTI objects, vtables and the type-name
+// strings they reference). libc++abi is not available as a Darwin guest image
+// on Windows, so the objects it normally exports are laid out once per process
+// in the guest heap and looked up by their Mach-O symbol name.
+struct Win32LibCxxAbiState {
+    std::mutex mutex;
+    bool ready = false;
+    uint64_t address = 0;
+    size_t size = 0;
+    std::unordered_map<std::string, uint64_t> symbols;
+};
+
+Win32LibCxxAbiState& win32LibCxxAbiState(
+    const std::shared_ptr<Win32LibSystemProviderState>& state);
 
 struct Win32GuestDynamicLoader {
     std::function<core::Status(exec::AArch64GuestServiceCallFrame& frame,

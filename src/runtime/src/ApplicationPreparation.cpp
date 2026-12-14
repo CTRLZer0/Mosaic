@@ -274,45 +274,102 @@ std::optional<std::string> importAuditPath() {
     return std::string(value);
 }
 
+/// Audit mode never executes guest code. A missing import still needs a
+/// plausible non-zero target so signed chained-fixup addends cannot underflow
+/// when the audit walks the rest of the image.
+constexpr uint64_t kAuditUnresolvedAddress = 0x0000'4000'0000'0000ULL;
+
+/// The audit file is a set of distinct unresolved imports, not a log: several
+/// roots can reach the same image and one invocation plans the closure more
+/// than once. Keeping the file open also matters for a full-closure audit,
+/// which emits tens of thousands of rows.
+class ImportAuditSink {
+public:
+    explicit ImportAuditSink(const std::string& path) {
+        file_ = std::fopen(path.c_str(), "wb");
+        if (file_ == nullptr) {
+            std::fprintf(stderr, "[mosaic:audit] cannot open %s for writing\n",
+                         path.c_str());
+        }
+    }
+    ~ImportAuditSink() {
+        if (file_ != nullptr) std::fclose(file_);
+    }
+    ImportAuditSink(const ImportAuditSink&) = delete;
+    ImportAuditSink& operator=(const ImportAuditSink&) = delete;
+
+    void append(const std::string& row) {
+        std::lock_guard lock(mutex_);
+        if (file_ == nullptr || !emitted_.insert(row).second) return;
+        std::fwrite(row.data(), 1, row.size(), file_);
+        // Flush per row so a crash still leaves the audit usable.
+        std::fflush(file_);
+    }
+
+private:
+    std::mutex mutex_;
+    std::set<std::string> emitted_;
+    FILE* file_ = nullptr;
+};
+
 loader::SymbolResolver auditingResolver(const std::string& image,
                                         const std::vector<DependencyPlan>& dependencies,
-                                        loader::SymbolResolver inner) {
+                                        loader::SymbolResolver inner,
+                                        std::optional<core::Status>& bridgeFailure) {
     const auto auditPath = importAuditPath();
     if (!auditPath) return inner;
-    return [image, &dependencies, inner = std::move(inner), path = *auditPath](
-               const loader::ImportedSymbol& imported) -> std::optional<uint64_t> {
+    return [image, &dependencies, inner = std::move(inner), path = *auditPath,
+            &bridgeFailure](const loader::ImportedSymbol& imported) -> std::optional<uint64_t> {
         auto resolved = inner(imported);
         if (resolved.has_value() || imported.weakImport) return resolved;
+        // The unresolved strong import has been recorded; clearing the
+        // recorded bridge failure lets the audit walk the rest of the
+        // closure instead of stopping at the first missing symbol.
+        bridgeFailure.reset();
         std::string library = "<unknown>";
+        std::string provider = library;
         if (imported.libraryOrdinal > 0 &&
             static_cast<size_t>(imported.libraryOrdinal) <= dependencies.size()) {
-            library = dependencies[static_cast<size_t>(imported.libraryOrdinal) - 1].installName;
+            const auto& dependency =
+                dependencies[static_cast<size_t>(imported.libraryOrdinal) - 1];
+            library = dependency.installName;
+            if (!dependency.targetInstallName.empty()) {
+                provider = dependency.targetInstallName;
+            } else {
+                provider = library;
+            }
         } else if (imported.libraryOrdinal == 0) {
             library = "<self>";
+            provider = library;
         } else if (imported.libraryOrdinal == -1) {
             library = "<main-executable>";
+            provider = library;
         } else if (imported.libraryOrdinal == -2) {
             library = "<flat-lookup>";
+            provider = library;
         }
-        static std::mutex auditMutex;
-        std::lock_guard lock(auditMutex);
-        if (FILE* file = std::fopen(path.c_str(), "ab")) {
-            std::fprintf(file, "%s\t%s\t%d\t%s\n", image.c_str(), library.c_str(),
-                         imported.libraryOrdinal, imported.name.c_str());
-            std::fclose(file);
-        }
-        return std::optional<uint64_t>{0};
+        static ImportAuditSink sink(path);
+        std::string row;
+        row.reserve(image.size() + imported.name.size() + 64);
+        row.append(image).append("\t")
+            .append(library).append("\t")
+            .append(std::to_string(imported.libraryOrdinal)).append("\t")
+            .append(imported.name).append("\t")
+            .append(provider).append("\n");
+        sink.append(row);
+        return std::optional<uint64_t>{kAuditUnresolvedAddress};
     };
 }
 
 }  // namespace
 
 loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
+    std::string imagePath,
     const std::vector<DependencyPlan>& dependencies,
     SymbolResolverContext& context) const {
         return loader::SymbolResolver(
-            [this, &context, &dependencies](const loader::ImportedSymbol& imported)
-                -> std::optional<uint64_t> {
+            [this, &context, &dependencies, image = std::move(imagePath)](
+                const loader::ImportedSymbol& imported) -> std::optional<uint64_t> {
                 if (context.translatedBridge != nullptr) {
                     if (imported.name == "dyld_stub_binder" ||
                         imported.name == "_dyld_stub_binder") {
@@ -750,11 +807,26 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                     if (context.translatedBridge != nullptr &&
                         (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
                          dependency.disposition == DependencyDisposition::HostForward)) {
+                        // NativeAugmented providers expose the guest libraries
+                        // the Apple framework re-exported. Typed providers own
+                        // the symbols they implement; the real overlay image
+                        // fills the rest (for example Foundation's Swift
+                        // overlay), exactly as the signed facade would.
+                        for (const auto& reexportedPath :
+                             dependency.reexportedImagePaths) {
+                            const auto image =
+                                context.guestExports.find(reexportedPath);
+                            if (image == context.guestExports.end()) continue;
+                            const auto symbol = image->second.find(imported.name);
+                            if (symbol != image->second.end()) {
+                                return symbol->second;
+                            }
+                        }
                         if (!imported.weakImport) {
                             context.bridgeFailure = core::Status::error(
                                 core::StatusCode::Unsupported,
                                 "ARM64 DBT host/compatibility import requires a typed bridge: " +
-                                    imported.name);
+                                    imported.name + " (imported by " + image + ")");
                         }
                         return std::nullopt;
                     }
@@ -828,7 +900,7 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                             context.bridgeFailure = core::Status::error(
                                 core::StatusCode::Unsupported,
                                 "ARM64 DBT flat host import requires a typed bridge: " +
-                                    imported.name);
+                                    imported.name + " (imported by " + image + ")");
                         }
                         return std::nullopt;
                     }
@@ -959,12 +1031,25 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     status = populateGuestExports(prepared.guestImages, linkContext);
     if (!status) return status;
 
+    size_t auditFixupFailures = 0;
     for (auto& guest : prepared.guestImages) {
         const auto resolver = auditingResolver(
             guest.plan.path, guest.plan.dependencies,
-            makeSymbolResolver(guest.plan.dependencies, linkContext));
+            makeSymbolResolver(guest.plan.path, guest.plan.dependencies, linkContext),
+            linkContext.bridgeFailure);
         status = applyImageFixups(guest.plan.path, guest.image, resolver, guest.fixups);
         if (!status) {
+            // In audit mode one image's fixup problem must not end the survey:
+            // the remaining roots are still worth inspecting, and the failure
+            // itself is reported below. An executing guest keeps the strict
+            // behaviour because a half-relocated image is unusable.
+            if (importAuditPath().has_value() &&
+                !linkContext.bridgeFailure.has_value()) {
+                std::fprintf(stderr, "[mosaic:audit] fixup failure in %s: %s\n",
+                             guest.plan.path.c_str(), status.message.c_str());
+                ++auditFixupFailures;
+                continue;
+            }
             if (linkContext.bridgeFailure.has_value()) return *linkContext.bridgeFailure;
             return status;
         }
@@ -986,12 +1071,26 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         emitInitializationTrace("objc-prepare-complete", guest.plan.path, {}, {},
                                 guest.objectiveC.selectorsRegistered);
     }
+    if (auditFixupFailures != 0) {
+        std::fprintf(stderr,
+                     "[mosaic:audit] %zu guest images could not apply chained "
+                     "fixups; their remaining imports were not audited\n",
+                     auditFixupFailures);
+    }
     const auto mainResolver = auditingResolver(
         prepared.plan.application.executablePath, prepared.plan.dependencies,
-        makeSymbolResolver(prepared.plan.dependencies, linkContext));
+        makeSymbolResolver(prepared.plan.application.executablePath,
+                           prepared.plan.dependencies, linkContext),
+        linkContext.bridgeFailure);
     status = applyImageFixups(prepared.plan.application.executablePath, prepared.image,
                          mainResolver, prepared.fixups);
     if (!status) {
+        if (importAuditPath().has_value()) {
+            std::fprintf(stderr,
+                         "[mosaic:audit] fixup failure in main executable %s: %s\n",
+                         prepared.plan.application.executablePath.c_str(),
+                         status.message.c_str());
+        }
         if (linkContext.bridgeFailure.has_value()) return *linkContext.bridgeFailure;
         return status;
     }
@@ -1015,6 +1114,15 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     for (auto& [installName, library] : linkContext.libraries) {
         (void)installName;
         prepared.retainedRuntimeObjects.push_back(std::move(library));
+    }
+    if (importAuditPath().has_value()) {
+        // An audit deliberately binds unresolved imports to a sentinel and
+        // skips execution mappings, so execution readiness says nothing about
+        // survey coverage. Reaching this point means every planned image was
+        // walked; executeMainImpl stops right after this returns.
+        emitInitializationTrace("preparation-audit-complete", "@main");
+        out = std::move(prepared);
+        return core::Status::ok();
     }
     if (!prepared.isReadyForExecution()) {
         emitInitializationTrace("preparation-blocked", "@main");

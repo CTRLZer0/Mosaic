@@ -345,7 +345,15 @@ struct Win32LibSystemProviderState {
     std::unordered_map<uint64_t, std::shared_ptr<Win32PThreadRecord>> pthreads;
     std::unordered_map<uint64_t, Win32PThreadAttr> pthreadAttrs;
     Win32GuestDynamicLinker dynamicLinker;
+    Win32LibCxxAbiState libCxxAbi;
 };
+
+Win32LibCxxAbiState& win32LibCxxAbiState(
+    const std::shared_ptr<Win32LibSystemProviderState>& state) {
+    static Win32LibCxxAbiState fallback;
+    if (!state) return fallback;
+    return state->libCxxAbi;
+}
 
 namespace {
 

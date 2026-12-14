@@ -170,7 +170,7 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
     detail::GuestClosurePlanner planner(
         bootstrap.plan.application, loader_, signatureVerifier_,
         std::move(routeLookup), state.allowUnverifiedSignatures, {},
-        protectedImageMaterializer_.get());
+        protectedImageMaterializer_.get(), &shimRegistry_);
     std::vector<GuestImagePlan> plans;
     status = allowExecutableRoot
         ? planner.planDynamicExecutable(
@@ -236,7 +236,8 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
     if (!status) return status;
 
     for (auto& guest : newImages) {
-        const auto resolver = makeSymbolResolver(guest.plan.dependencies, context);
+        const auto resolver = makeSymbolResolver(
+            guest.plan.path, guest.plan.dependencies, context);
         status = applyImageFixups(guest.plan.path, guest.image, resolver, guest.fixups);
         if (!status) {
             if (context.bridgeFailure.has_value()) return *context.bridgeFailure;

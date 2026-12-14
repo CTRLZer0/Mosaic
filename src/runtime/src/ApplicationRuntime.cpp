@@ -1042,15 +1042,23 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     }
     std::vector<std::shared_ptr<exec::ExecutableMemory>> guestMemories;
     std::unordered_map<std::string, uint64_t> guestLoadAddresses;
-    guestMemories.reserve(plan.guestImages.size());
-    for (const auto& guestPlan : plan.guestImages) {
-        auto guestMemory = std::make_shared<exec::ExecutableMemory>();
-        status = guestMemory->allocate(guestPlan.mappedImageSize, executionCapabilities);
-        if (!status) {
-            return status;
+    // An import audit stops before guest memory is installed, so the
+    // execution mappings would only double the peak footprint of a
+    // full-closure audit.
+    const char* auditPathForMappings = std::getenv("MOSAIC_IMPORT_AUDIT");
+    const bool auditOnlyRun = auditPathForMappings != nullptr &&
+                              auditPathForMappings[0] != '\0';
+    if (!auditOnlyRun) {
+        guestMemories.reserve(plan.guestImages.size());
+        for (const auto& guestPlan : plan.guestImages) {
+            auto guestMemory = std::make_shared<exec::ExecutableMemory>();
+            status = guestMemory->allocate(guestPlan.mappedImageSize, executionCapabilities);
+            if (!status) {
+                return status;
+            }
+            guestLoadAddresses.emplace(guestPlan.path, guestMemory->baseAddress());
+            guestMemories.push_back(std::move(guestMemory));
         }
-        guestLoadAddresses.emplace(guestPlan.path, guestMemory->baseAddress());
-        guestMemories.push_back(std::move(guestMemory));
     }
     std::unique_ptr<exec::AArch64HostCallBridge> translatedBridge;
 #if defined(_WIN32)

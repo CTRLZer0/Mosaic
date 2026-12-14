@@ -27,7 +27,8 @@ public:
                         FrameworkRouteLookup routeLookup,
                         bool allowUnverifiedSignatures,
                         std::string systemRuntimeRoot = {},
-                        const loader::ProtectedImageMaterializer* protectedImageMaterializer = nullptr);
+                        const loader::ProtectedImageMaterializer* protectedImageMaterializer = nullptr,
+                        const compatibility::ShimRegistry* shimRegistry = nullptr);
 
     core::Status classifyDependencies(
         const std::string& requesterPath, const loader::ImageInfo& requester,
@@ -39,6 +40,12 @@ public:
     core::Status planDynamicExecutable(
         const std::string& requesterPath, const loader::ImageInfo& requester,
         std::string_view requestedPath, std::vector<GuestImagePlan>& out);
+
+    /// Plans one image as an additional closure root (Phase F audit). The path
+    /// is canonicalized so repeated roots and already-planned dependencies are
+    /// deduplicated by the same key the dependency resolver uses.
+    core::Status planRootImage(const std::string& path,
+                               bool allowExecutableRoot = false);
 
     std::vector<GuestImagePlan> takeImages();
 
@@ -56,6 +63,12 @@ private:
     core::Status inspectGuestImage(
         const std::string& path, const RunPathStack& inheritedRunPaths,
         bool allowExecutableRoot = false);
+    /// Plans every guest library a compatibility provider declares as its
+    /// re-export, so imports bound to the provider can be satisfied by the
+    /// real guest image when the typed provider has no implementation.
+    core::Status planProviderReexports(
+        std::string_view installName, DependencyPlan& dependency,
+        const RunPathStack& runPaths);
     std::optional<std::string> resolveSystemRuntimePath(
         std::string_view installName) const;
     std::optional<std::string> resolvePath(
@@ -69,6 +82,7 @@ private:
     bool allowUnverifiedSignatures_ = false;
     std::string systemRuntimeRoot_;
     const loader::ProtectedImageMaterializer* protectedImageMaterializer_ = nullptr;
+    const compatibility::ShimRegistry* shimRegistry_ = nullptr;
     std::set<std::string> visiting_;
     std::set<std::string> completed_;
     std::vector<GuestImagePlan> images_;

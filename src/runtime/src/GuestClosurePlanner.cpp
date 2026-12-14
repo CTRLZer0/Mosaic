@@ -53,14 +53,16 @@ GuestClosurePlanner::GuestClosurePlanner(
     FrameworkRouteLookup routeLookup,
     bool allowUnverifiedSignatures,
     std::string systemRuntimeRoot,
-    const loader::ProtectedImageMaterializer* protectedImageMaterializer)
+    const loader::ProtectedImageMaterializer* protectedImageMaterializer,
+    const compatibility::ShimRegistry* shimRegistry)
     : application_(application),
       loader_(loader),
       verifier_(verifier),
       routeLookup_(std::move(routeLookup)),
       allowUnverifiedSignatures_(allowUnverifiedSignatures),
       systemRuntimeRoot_(std::move(systemRuntimeRoot)),
-      protectedImageMaterializer_(protectedImageMaterializer) {
+      protectedImageMaterializer_(protectedImageMaterializer),
+      shimRegistry_(shimRegistry) {
     if (systemRuntimeRoot_.empty()) {
         if (const char* root = std::getenv("MOSAIC_DARWIN_RUNTIME_ROOT");
             root != nullptr && root[0] != '\0') {
@@ -196,6 +198,11 @@ core::Status GuestClosurePlanner::classifyDependenciesImpl(
             dependency.disposition = route->forwardsToHost
                 ? DependencyDisposition::HostForward
                 : DependencyDisposition::CompatibilityLayer;
+            if (dependency.disposition == DependencyDisposition::CompatibilityLayer) {
+                auto status = planProviderReexports(installName, dependency,
+                                                    activeRunPaths);
+                if (!status) return status;
+            }
         } else if (const auto guestPath =
                        resolvePath(requesterPath, activeRunPaths, installName)) {
             dependency.targetInstallName = *guestPath;
@@ -211,6 +218,43 @@ core::Status GuestClosurePlanner::classifyDependenciesImpl(
     }
     return core::Status::ok();
 }
+
+core::Status GuestClosurePlanner::planProviderReexports(
+    std::string_view installName, DependencyPlan& dependency,
+    const RunPathStack& runPaths) {
+    if (shimRegistry_ == nullptr) return core::Status::ok();
+    const auto* descriptor = shimRegistry_->resolveInstallName(installName);
+    if (descriptor == nullptr || descriptor->reexportedLibraries.empty()) {
+        return core::Status::ok();
+    }
+    for (const auto& library : descriptor->reexportedLibraries) {
+        const auto path = resolveSystemRuntimePath(library);
+        if (!path.has_value()) {
+            // The audit must still see the gap: imports stay unresolved and
+            // appear in the provider's row instead of failing preparation.
+            emitInitializationTrace("provider-reexport-missing", library,
+                                    dependency.targetInstallName);
+            continue;
+        }
+        if (std::find(dependency.reexportedImagePaths.begin(),
+                      dependency.reexportedImagePaths.end(), *path) !=
+            dependency.reexportedImagePaths.end()) {
+            continue;
+        }
+        dependency.reexportedImagePaths.push_back(*path);
+        emitInitializationTrace("provider-reexport", *path,
+                                dependency.targetInstallName);
+        // A re-exported overlay still imports from the framework that
+        // re-exports it (libswiftFoundation imports Foundation). dyld treats
+        // that edge as already satisfied; recursing here would report a false
+        // dependency cycle.
+        if (visiting_.contains(*path) || completed_.contains(*path)) continue;
+        auto status = inspectGuestImage(*path, runPaths);
+        if (!status) return status;
+    }
+    return core::Status::ok();
+}
+
 core::Status GuestClosurePlanner::inspectGuestImage(
     const std::string& path,
     const RunPathStack& inheritedRunPaths,
@@ -220,6 +264,16 @@ core::Status GuestClosurePlanner::inspectGuestImage(
         return core::Status::error(core::StatusCode::Unsupported,
                                    "cyclic guest dylib dependencies are not supported");
     }
+    // Audit-all continues after a root fails, so a failed inspection must not
+    // leave its path in visiting_ and make later roots look cyclic.
+    struct VisitingGuard {
+        std::set<std::string>& visiting;
+        const std::string& path;
+        bool committed = false;
+        ~VisitingGuard() {
+            if (!committed) visiting.erase(path);
+        }
+    } visitingGuard{visiting_, path};
 
     GuestImagePlan guest;
     guest.path = path;
@@ -228,10 +282,12 @@ core::Status GuestClosurePlanner::inspectGuestImage(
     status = validateRuntimeArchitecture(guest.image);
     if (!status) return core::Status::error(status.code, status.message + ": " + path);
     if (guest.image.type != loader::ImageType::DynamicLibrary &&
-        !(allowExecutableRoot && guest.image.type == loader::ImageType::Executable)) {
+        !(allowExecutableRoot &&
+          (guest.image.type == loader::ImageType::Executable ||
+           guest.image.type == loader::ImageType::Bundle))) {
         return core::Status::error(core::StatusCode::InvalidFormat,
             allowExecutableRoot
-                ? "dynamic exec root is not a Mach-O executable or dylib"
+                ? "dynamic exec root is not a Mach-O executable, bundle or dylib"
                 : "private bundle dependency is not a Mach-O dylib");
     }
 
@@ -262,6 +318,7 @@ core::Status GuestClosurePlanner::inspectGuestImage(
 
     visiting_.erase(path);
     completed_.insert(path);
+    visitingGuard.committed = true;
     images_.push_back(std::move(guest));
     return core::Status::ok();
 }
@@ -308,6 +365,14 @@ core::Status GuestClosurePlanner::planDynamicExecutable(
 
 std::vector<GuestImagePlan> GuestClosurePlanner::takeImages() {
     return std::move(images_);
+}
+
+core::Status GuestClosurePlanner::planRootImage(const std::string& path,
+                                                bool allowExecutableRoot) {
+    std::error_code error;
+    const auto canonical = std::filesystem::weakly_canonical(path, error);
+    const std::string root = error ? path : canonical.string();
+    return inspectGuestImage(root, {}, allowExecutableRoot);
 }
 
 }  // namespace mosaic::runtime::detail

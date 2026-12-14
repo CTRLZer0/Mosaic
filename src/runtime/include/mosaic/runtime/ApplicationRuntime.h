@@ -44,6 +44,10 @@ struct DependencyPlan {
     std::string installName;
     std::string targetInstallName;
     DependencyDisposition disposition = DependencyDisposition::Unresolved;
+    /// Guest images re-exported by a compatibility provider (for example
+    /// Foundation's Swift overlay). Their exports are part of the provider's
+    /// guest-visible surface and are searched after typed provider symbols.
+    std::vector<std::string> reexportedImagePaths;
 };
 
 struct GuestImagePlan {
@@ -214,7 +218,10 @@ private:
     core::Status populateGuestExports(
         const std::vector<PreparedGuestImage>& images,
         SymbolResolverContext& context) const;
+    // The image path is carried into the resolver so a binding failure names
+    // the importing image, not only the dlopen target that triggered it.
     loader::SymbolResolver makeSymbolResolver(
+        std::string imagePath,
         const std::vector<DependencyPlan>& dependencies,
         SymbolResolverContext& context) const;
     core::Status applyImageFixups(

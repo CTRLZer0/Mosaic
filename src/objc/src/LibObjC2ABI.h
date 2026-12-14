@@ -70,6 +70,7 @@ Method class_getInstanceMethod(Class cls, Selector selector);
 Method class_getClassMethod(Class cls, Selector selector);
 Imp method_getImplementation(Method method);
 const char* method_getTypeEncoding(Method method);
+void method_exchangeImplementations(Method m1, Method m2);
 
 // Direct introspection surface imported by translated Swift/Objective-C
 // guests. The declarations mirror libobjc2's C ABI (BOOL is int on Win32).

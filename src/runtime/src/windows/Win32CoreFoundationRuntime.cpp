@@ -391,6 +391,29 @@ core::Status bindCall(std::string_view symbolName,
                 frame.generalPurpose[0] = state().createURL(std::move(path));
                 return core::Status::ok();
             }
+            if (symbol == "_CFBundleCopyBundleURLForExecutableURL") {
+                std::string executable;
+                if (!objectText(frame.generalPurpose[0], ObjectKind::URL,
+                                executable)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                // Both layouts occur: Foo.app/Foo (iOS) and
+                // Foo.app/Contents/MacOS/Foo (macOS). The bundle is the
+                // innermost enclosing .app directory.
+                std::string bundlePath;
+                const auto marker = executable.rfind(".app");
+                if (marker != std::string::npos &&
+                    (marker + 4 == executable.size() ||
+                     executable[marker + 4] == '/' ||
+                     executable[marker + 4] == '\\')) {
+                    bundlePath = executable.substr(0, marker + 4);
+                }
+                std::lock_guard lock(state().mutex);
+                if (bundlePath.empty()) bundlePath = state().bundlePath;
+                frame.generalPurpose[0] = state().createURL(std::move(bundlePath));
+                return core::Status::ok();
+            }
             if (symbol == "CFURLCopyAbsoluteURL") {
                 std::string path;
                 if (!objectText(frame.generalPurpose[0], ObjectKind::URL, path)) {
@@ -739,6 +762,8 @@ core::Status bindWin32CoreFoundationSymbol(
         symbol == "CFBundleCreate" || symbol == "_CFBundleCreateUnique" ||
         symbol == "CFBundleCopyBuiltInPlugInsURL" ||
         symbol == "CFBundleCopyBundleURL" || symbol == "CFBundleCopyExecutableURL" ||
+        symbol == "CFBundleCopyBundleURLForExecutableURL" ||
+        symbol == "_CFBundleCopyBundleURLForExecutableURL" ||
         symbol == "CFBundleCopyResourcesDirectoryURL" ||
         symbol == "CFURLCopyAbsoluteURL" || symbol == "CFURLCreateFromFileSystemRepresentation" ||
         symbol == "CFURLCreateWithFileSystemPath" || symbol == "CFURLCreateWithString" ||

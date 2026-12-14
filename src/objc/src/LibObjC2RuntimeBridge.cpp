@@ -1040,6 +1040,7 @@ bool isObjectiveCRuntimeSymbol(std::string_view symbol) {
         "class_copyIvarList",
         "class_createInstance",
         "class_getClassMethod",
+        "class_getInstanceMethod",
         "class_getInstanceSize",
         "class_getMethodImplementation",
         "class_getName",
@@ -1049,6 +1050,7 @@ bool isObjectiveCRuntimeSymbol(std::string_view symbol) {
         "class_addProtocol",
         "ivar_getOffset",
         "method_getImplementation",
+        "method_exchangeImplementations",
         "objc_copyWeak",
         "objc_getAssociatedObject",
         "objc_getClass",
@@ -1258,6 +1260,37 @@ core::Status dispatchWindowsObjCRuntimeSymbol(
             ? 0
             : reinterpret_cast<uint64_t>(runtime::method_getImplementation(
                   reinterpret_cast<runtime::Method>(x[0])));
+        return core::Status::ok();
+    }
+    if (symbolName == "class_getInstanceMethod") {
+        x[0] = (x[0] != 0 && x[1] != 0)
+            ? reinterpret_cast<uint64_t>(runtime::class_getInstanceMethod(
+                  reinterpret_cast<runtime::Class>(x[0]),
+                  reinterpret_cast<runtime::Selector>(x[1])))
+            : 0;
+        return core::Status::ok();
+    }
+    if (symbolName == "method_exchangeImplementations") {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        const auto first = state.guestMethods.find(
+            reinterpret_cast<runtime::Method>(x[0]));
+        const auto second = state.guestMethods.find(
+            reinterpret_cast<runtime::Method>(x[1]));
+        if (first == state.guestMethods.end() ||
+            second == state.guestMethods.end()) {
+            // libobjc2 swaps the published IMP, which is the same trampoline
+            // for every guest method here. Swapping the guest payload is the
+            // only representation that changes behaviour, and it exists only
+            // for methods registered from a guest image.
+            return core::Status::error(
+                core::StatusCode::Unsupported,
+                "method_exchangeImplementations requires two guest-registered "
+                "methods");
+        }
+        const uint64_t implementation = first->second.implementation;
+        first->second.implementation = second->second.implementation;
+        second->second.implementation = implementation;
         return core::Status::ok();
     }
     if (symbolName == "objc_getAssociatedObject") {

@@ -81,6 +81,12 @@ core::Status resolveWin32FoundationProviderSymbol(
         className = symbol.substr(kMetaClassPrefix.size());
         metaclass = true;
     } else {
+        // NSString constants (NSURL resource keys, locale/calendar keys) and
+        // Foundation scalars are Foundation data exports; only unknown symbols
+        // fall through to the CoreFoundation data resolver.
+        if (win32FoundationDataSymbol(symbolName, guestAddress)) {
+            return core::Status::ok();
+        }
         return resolveWin32CoreFoundationDataSymbol(
             symbolName, guestAddress, handled);
     }

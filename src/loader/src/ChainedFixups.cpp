@@ -65,21 +65,6 @@ int64_t signExtend(uint64_t value, unsigned int bits) {
     return static_cast<int64_t>((value ^ sign) - sign);
 }
 
-std::optional<uint64_t> addSigned(uint64_t value, int64_t addend) {
-    if (addend >= 0) {
-        const auto positive = static_cast<uint64_t>(addend);
-        if (value > std::numeric_limits<uint64_t>::max() - positive) {
-            return std::nullopt;
-        }
-        return value + positive;
-    }
-    const uint64_t magnitude = static_cast<uint64_t>(-(addend + 1)) + 1;
-    if (value < magnitude) {
-        return std::nullopt;
-    }
-    return value - magnitude;
-}
-
 core::Status invalid(std::string_view message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
 }
@@ -285,15 +270,16 @@ core::Status processChain(uint64_t preferredStart, uint64_t pageEnd, uint16_t fo
                 }
                 record.targetAddress = 0;
             } else {
-                const auto withImportAddend = addSigned(*resolved, imported.addend);
-                const auto withPointerAddend =
-                    withImportAddend.has_value()
-                        ? addSigned(*withImportAddend, pointer.addend)
-                        : std::nullopt;
-                if (!withPointerAddend.has_value()) {
-                    return invalid("chained bind target overflows after addends");
-                }
-                record.targetAddress = *withPointerAddend;
+                // dyld applies chained bind addends with uintptr_t arithmetic
+                // (MachOLoaded::fixupAllChainedFixups) and never validates the
+                // result, so the wrap is intentional rather than a malformed
+                // image: Apple/Clang tag non-unique C++ RTTI name pointers with
+                // INT64_MIN so the top address bit keeps otherwise identical
+                // names distinct. Refusing the wrap here would reject images
+                // that macOS itself loads.
+                record.targetAddress =
+                    *resolved + static_cast<uint64_t>(imported.addend) +
+                    static_cast<uint64_t>(pointer.addend);
             }
             record.importIndex = pointer.ordinal;
             record.symbolName = imported.name;

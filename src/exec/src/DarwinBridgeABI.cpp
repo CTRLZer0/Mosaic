@@ -751,6 +751,8 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
             "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKcm",
             "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEmc",
             "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6insertEmPKc",
+            "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE5eraseEmm",
+            "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6resizeEmc",
             "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE7reserveEm",
         })) {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
@@ -761,7 +763,8 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
                     {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
     }
     if (symbolIsAny(symbol, {"_ZNSt3__19to_stringEi", "_ZNSt3__19to_stringEj",
-                             "_ZNSt3__19to_stringEm", "_ZNSt3__19to_stringEy"})) {
+                             "_ZNSt3__19to_stringEl", "_ZNSt3__19to_stringEm",
+                             "_ZNSt3__19to_stringEx", "_ZNSt3__19to_stringEy"})) {
         return cABI(Value::GPR, {Value::GPR});
     }
     if (symbol ==
@@ -797,6 +800,55 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::GPR,
                     {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR},
                     true);
+    }
+
+    // libc++abi RTTI, exception and refcount entry points imported by dynamically
+    // loaded frameworks (DebugSymbolsDT and its dependents). These follow the
+    // Itanium C++ ABI: `this`/exception pointers are ordinary GPR arguments.
+    if (symbolIsAny(symbol, {
+            "_ZNSt9exceptionD0Ev", "_ZNSt9exceptionD1Ev", "_ZNSt9exceptionD2Ev",
+            "_ZNSt12length_errorD1Ev", "_ZNSt12length_errorD2Ev",
+            "_ZNSt20bad_array_new_lengthC1Ev", "_ZNSt20bad_array_new_lengthC2Ev",
+            "_ZNSt20bad_array_new_lengthD1Ev", "_ZNSt20bad_array_new_lengthD2Ev",
+            "_ZNSt3__119__shared_weak_countD2Ev",
+            "_ZNSt3__119__shared_weak_count14__release_weakEv",
+            "__cxa_free_exception",
+        })) {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"__cxa_begin_catch",
+                             "__cxa_get_exception_ptr"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"__cxa_rethrow", "__cxa_end_catch",
+                             "_ZSt9terminatev",
+                             "__cxa_throw_bad_array_new_length",
+                             "__cxa_deleted_virtual"})) {
+        return cABI(Value::Void, {});
+    }
+    if (symbol == "_ZNSt11logic_errorC2EPKc") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "_ZNKSt9exception4whatEv") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "_ZNKSt3__119__shared_weak_count13__get_deleterERKSt9type_info") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "__cxa_allocate_exception") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "__cxa_throw") {
+        return cABI(Value::Void,
+                    {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"__cxa_current_exception_type",
+                             "__cxa_bad_cast", "__cxa_bad_typeid"})) {
+        return cABI(Value::GPR, {});
+    }
+    if (symbolIsAny(symbol, {"__cxa_call_unexpected",
+                             "__cxa_call_terminate"})) {
+        return cABI(Value::Void, {Value::GPR});
     }
 
     return {};

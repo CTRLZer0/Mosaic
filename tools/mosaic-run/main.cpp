@@ -5,8 +5,10 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <optional>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -389,12 +391,58 @@ std::optional<int> runLegacy32IfNeeded(std::string_view bundlePath, int argc, ch
 }
 #endif
 
+void printImportAuditProviderSummary(const std::string& path) {
+    std::ifstream file(path);
+    if (!file) return;
+    size_t rows = 0;
+    std::set<std::string> images;
+    std::map<std::string, size_t> providers;
+    std::string line;
+    while (std::getline(file, line)) {
+        std::vector<std::string_view> fields;
+        std::string_view remaining(line);
+        for (;;) {
+            const auto tab = remaining.find('\t');
+            if (tab == std::string_view::npos) {
+                fields.push_back(remaining);
+                break;
+            }
+            fields.push_back(remaining.substr(0, tab));
+            remaining.remove_prefix(tab + 1);
+        }
+        if (fields.size() < 4) continue;
+        ++rows;
+        images.emplace(fields[0]);
+        const auto provider = fields.size() >= 5 ? fields[4] : fields[1];
+        ++providers[std::string(provider)];
+    }
+    std::vector<std::pair<size_t, std::string>> ranked;
+    ranked.reserve(providers.size());
+    for (const auto& [provider, count] : providers) {
+        ranked.emplace_back(count, provider);
+    }
+    std::sort(ranked.begin(), ranked.end(),
+              [](const auto& left, const auto& right) {
+                  return left.first != right.first
+                      ? left.first > right.first
+                      : left.second < right.second;
+              });
+    std::cout << "Import audit: " << rows << " unresolved imports across "
+              << images.size() << " images\n";
+    constexpr size_t kMaximumProviders = 12;
+    for (size_t index = 0; index < ranked.size() && index < kMaximumProviders;
+         ++index) {
+        std::cout << "  " << ranked[index].first << '\t'
+                  << ranked[index].second << '\n';
+    }
+}
+
 void printUsage(std::ostream& stream) {
     stream << "Usage: mosaic-run [--host-appkit] [--imported-guest] [--initialization-trace] "
               "[--darwin-runtime-root DIR] [--prepare|--execute|--initialization-probe] "
               "[--aot FILE|--aot-auto] [--objc-abi-catalog FILE] [--c-abi-catalog FILE] "
               "[--guest-system-root DIR] [--preload-guest-image SOURCE=GUEST] "
-              "[--import-audit FILE] <application.app> "
+              "[--import-audit FILE] [--import-audit-all] <application.app> "
               "[arguments...]\n"
               "\n"
               "Validate a macOS application bundle and print Mosaic's launch preflight.\n"
@@ -411,8 +459,10 @@ void printUsage(std::ostream& stream) {
               "prepared guest image set. The option may be repeated.\n"
               "With --host-appkit, forward AppKit to macOS instead of the headless shim.\n"
               "With --prepare --import-audit FILE, record every unresolved strong import of the "
-              "prepared closure in FILE (TSV: image, library, ordinal, symbol) instead of "
+              "prepared closure in FILE (TSV: image, library, ordinal, symbol, provider) instead of "
               "stopping at the first one.\n"
+              "With --import-audit-all, additionally plan every Mach-O below Contents/Frameworks, "
+              "Contents/SharedFrameworks and Contents/PlugIns as a closure root before auditing.\n"
               "With --initialization-trace, emit compatibility-centric first-use events for model "
               "learning.\n"
               "With --darwin-runtime-root DIR, resolve Darwin system guest dylibs from DIR before "
@@ -436,6 +486,7 @@ int main(int argc, char** argv) {
     std::string guestSystemRoot;
     std::vector<std::string> preloadGuestImages;
     std::string importAuditPath;
+    bool importAuditAll = false;
     int bundleIndex = 1;
     for (; bundleIndex < argc; ++bundleIndex) {
         const std::string_view option(argv[bundleIndex]);
@@ -498,6 +549,10 @@ int main(int argc, char** argv) {
             importAuditPath = argv[++bundleIndex];
             continue;
         }
+        if (option == "--import-audit-all" && !importAuditAll) {
+            importAuditAll = true;
+            continue;
+        }
         if (option == "--preload-guest-image" && bundleIndex + 1 < argc) {
             preloadGuestImages.emplace_back(argv[++bundleIndex]);
             continue;
@@ -525,12 +580,22 @@ int main(int argc, char** argv) {
             std::cerr << "mosaic-run: --import-audit requires --prepare\n";
             return 64;
         }
+        if (importAuditAll) {
+#ifdef _WIN32
+            _putenv_s("MOSAIC_IMPORT_AUDIT_ALL", "1");
+#else
+            setenv("MOSAIC_IMPORT_AUDIT_ALL", "1", 1);
+#endif
+        }
         std::remove(importAuditPath.c_str());
 #ifdef _WIN32
         _putenv_s("MOSAIC_IMPORT_AUDIT", importAuditPath.c_str());
 #else
         setenv("MOSAIC_IMPORT_AUDIT", importAuditPath.c_str(), 1);
 #endif
+    } else if (importAuditAll) {
+        std::cerr << "mosaic-run: --import-audit-all requires --import-audit FILE\n";
+        return 64;
     }
 
     if (!darwinRuntimeRoot.empty()) {
@@ -626,6 +691,9 @@ int main(int argc, char** argv) {
             std::cout << "Import audit: " << execution.guestImageCount << " guest images, "
                       << execution.fixupCount << " fixups linked; unresolved imports in "
                       << importAuditPath << '\n';
+            if (importAuditAll) {
+                printImportAuditProviderSummary(importAuditPath);
+            }
             return 0;
         }
     } else if (prepare) {

@@ -7,10 +7,13 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -30,6 +33,11 @@ namespace mosaic::runtime::detail {
 namespace {
 
 constexpr size_t kStringArenaSize = 128U * 1024U;
+
+// Darwin arm64 uses 16 KiB pages. Guests size and align buffers with the
+// Foundation page helpers, so report the platform page size even though the
+// Win32 allocation granularity is smaller.
+constexpr uint64_t kFoundationPageSize = 16U * 1024U;
 
 enum class ObjectKind {
     String,
@@ -628,6 +636,211 @@ uint64_t win32FoundationStringConstant(std::string_view text) {
     return createString(std::string(text));
 }
 
+namespace {
+
+// Exact values of the Foundation NSString constants that the Darwin
+// Foundation ABI exports as data. A constant's value is not derivable from
+// its name: NSLocaleCurrencyCode is "currency", NSURLErrorKey is "NSURL" and
+// NSHelpAnchorErrorKey is "NSHelpAnchor". The values come from Apple's
+// swift-corelibs-foundation (URLResourceKey.swift, NSLocale.swift,
+// NSCalendar.swift, NSURLError.swift and NSError.swift); the KVO change keys
+// match GNUstep libs-base Source/externs.m, which mirrors the Darwin ABI.
+constexpr std::pair<std::string_view, std::string_view>
+    kFoundationStringConstants[] = {
+    {"NSCalendarIdentifierBuddhist", "buddhist"},
+    {"NSCalendarIdentifierChinese", "chinese"},
+    {"NSCalendarIdentifierCoptic", "coptic"},
+    {"NSCalendarIdentifierEthiopicAmeteAlem", "ethiopic-amete-alem"},
+    {"NSCalendarIdentifierEthiopicAmeteMihret", "ethiopic"},
+    {"NSCalendarIdentifierGregorian", "gregorian"},
+    {"NSCalendarIdentifierHebrew", "hebrew"},
+    {"NSCalendarIdentifierIndian", "indian"},
+    {"NSCalendarIdentifierIslamic", "islamic"},
+    {"NSCalendarIdentifierIslamicCivil", "islamic-civil"},
+    {"NSCalendarIdentifierISO8601", "iso8601"},
+    {"NSCalendarIdentifierJapanese", "japanese"},
+    {"NSCalendarIdentifierPersian", "persian"},
+    {"NSCalendarIdentifierRepublicOfChina", "roc"},
+    {"NSHelpAnchorErrorKey", "NSHelpAnchor"},
+    {"NSKeyValueChangeIndexesKey", "indexes"},
+    {"NSKeyValueChangeKindKey", "kind"},
+    {"NSKeyValueChangeNewKey", "new"},
+    {"NSKeyValueChangeNotificationIsPriorKey", "notificationIsPrior"},
+    {"NSKeyValueChangeOldKey", "old"},
+    {"NSLocaleAlternateQuotationBeginDelimiterKey", "kCFLocaleAlternateQuotationBeginDelimiterKey"},
+    {"NSLocaleAlternateQuotationEndDelimiterKey", "kCFLocaleAlternateQuotationEndDelimiterKey"},
+    {"NSLocaleCalendar", "kCFLocaleCalendarKey"},
+    {"NSLocaleCollationIdentifier", "collation"},
+    {"NSLocaleCollatorIdentifier", "kCFLocaleCollatorIdentifierKey"},
+    {"NSLocaleCountryCode", "kCFLocaleCountryCodeKey"},
+    {"NSLocaleCurrencyCode", "currency"},
+    {"NSLocaleCurrencySymbol", "kCFLocaleCurrencySymbolKey"},
+    {"NSLocaleDecimalSeparator", "kCFLocaleDecimalSeparatorKey"},
+    {"NSLocaleExemplarCharacterSet", "kCFLocaleExemplarCharacterSetKey"},
+    {"NSLocaleGroupingSeparator", "kCFLocaleGroupingSeparatorKey"},
+    {"NSLocaleIdentifier", "kCFLocaleIdentifierKey"},
+    {"NSLocaleLanguageCode", "kCFLocaleLanguageCodeKey"},
+    {"NSLocaleQuotationBeginDelimiterKey", "kCFLocaleQuotationBeginDelimiterKey"},
+    {"NSLocaleQuotationEndDelimiterKey", "kCFLocaleQuotationEndDelimiterKey"},
+    {"NSLocaleScriptCode", "kCFLocaleScriptCodeKey"},
+    {"NSLocaleUsesMetricSystem", "kCFLocaleUsesMetricSystemKey"},
+    {"NSLocaleVariantCode", "kCFLocaleVariantCodeKey"},
+    {"NSMachErrorDomain", "NSMachErrorDomain"},
+    {"NSPOSIXErrorDomain", "NSPOSIXErrorDomain"},
+    {"NSStringEncodingErrorKey", "NSStringEncodingErrorKey"},
+    {"NSURLAttributeModificationDateKey", "NSURLAttributeModificationDateKey"},
+    {"NSURLContentAccessDateKey", "NSURLContentAccessDateKey"},
+    {"NSURLContentModificationDateKey", "NSURLContentModificationDateKey"},
+    {"NSURLCreationDateKey", "NSURLCreationDateKey"},
+    {"NSURLErrorDomain", "NSURLErrorDomain"},
+    {"NSURLErrorFailingURLErrorKey", "NSErrorFailingURLKey"},
+    {"NSURLErrorFailingURLPeerTrustErrorKey", "NSURLErrorFailingURLPeerTrustErrorKey"},
+    {"NSURLErrorFailingURLStringErrorKey", "NSErrorFailingURLStringKey"},
+    {"NSURLErrorKey", "NSURL"},
+    {"NSURLFileAllocatedSizeKey", "NSURLFileAllocatedSizeKey"},
+    {"NSURLFileResourceIdentifierKey", "NSURLFileResourceIdentifierKey"},
+    {"NSURLFileResourceTypeKey", "NSURLFileResourceTypeKey"},
+    {"NSURLFileSecurityKey", "NSURLFileSecurityKey"},
+    {"NSURLFileSizeKey", "NSURLFileSizeKey"},
+    {"NSURLHasHiddenExtensionKey", "NSURLHasHiddenExtensionKey"},
+    {"NSURLIsAliasFileKey", "NSURLIsAliasFileKey"},
+    {"NSURLIsDirectoryKey", "NSURLIsDirectoryKey"},
+    {"NSURLIsExcludedFromBackupKey", "NSURLIsExcludedFromBackupKey"},
+    {"NSURLIsExecutableKey", "NSURLIsExecutableKey"},
+    {"NSURLIsHiddenKey", "NSURLIsHiddenKey"},
+    {"NSURLIsMountTriggerKey", "NSURLIsMountTriggerKey"},
+    {"NSURLIsPackageKey", "NSURLIsPackageKey"},
+    {"NSURLIsReadableKey", "NSURLIsReadableKey"},
+    {"NSURLIsRegularFileKey", "NSURLIsRegularFileKey"},
+    {"NSURLIsSymbolicLinkKey", "NSURLIsSymbolicLinkKey"},
+    {"NSURLIsSystemImmutableKey", "NSURLIsSystemImmutableKey"},
+    {"NSURLIsUbiquitousItemKey", "NSURLIsUbiquitousItemKey"},
+    {"NSURLIsUserImmutableKey", "NSURLIsUserImmutableKey"},
+    {"NSURLIsVolumeKey", "NSURLIsVolumeKey"},
+    {"NSURLIsWritableKey", "NSURLIsWritableKey"},
+    {"NSURLLabelNumberKey", "NSURLLabelNumberKey"},
+    {"NSURLLinkCountKey", "NSURLLinkCountKey"},
+    {"NSURLLocalizedLabelKey", "NSURLLocalizedLabelKey"},
+    {"NSURLLocalizedNameKey", "NSURLLocalizedNameKey"},
+    {"NSURLLocalizedTypeDescriptionKey", "NSURLLocalizedTypeDescriptionKey"},
+    {"NSURLNameKey", "NSURLNameKey"},
+    {"NSURLParentDirectoryURLKey", "NSURLParentDirectoryURLKey"},
+    {"NSURLPathKey", "NSURLPathKey"},
+    {"NSURLPreferredIOBlockSizeKey", "NSURLPreferredIOBlockSizeKey"},
+    {"NSURLTotalFileAllocatedSizeKey", "NSURLTotalFileAllocatedSizeKey"},
+    {"NSURLTotalFileSizeKey", "NSURLTotalFileSizeKey"},
+    {"NSURLTypeIdentifierKey", "NSURLTypeIdentifierKey"},
+    {"NSURLUbiquitousItemDownloadingErrorKey", "NSURLUbiquitousItemDownloadingErrorKey"},
+    {"NSURLUbiquitousItemDownloadingStatusKey", "NSURLUbiquitousItemDownloadingStatusKey"},
+    {"NSURLUbiquitousItemHasUnresolvedConflictsKey", "NSURLUbiquitousItemHasUnresolvedConflictsKey"},
+    {"NSURLUbiquitousItemIsDownloadingKey", "NSURLUbiquitousItemIsDownloadingKey"},
+    {"NSURLUbiquitousItemIsUploadedKey", "NSURLUbiquitousItemIsUploadedKey"},
+    {"NSURLUbiquitousItemIsUploadingKey", "NSURLUbiquitousItemIsUploadingKey"},
+    {"NSURLUbiquitousItemUploadingErrorKey", "NSURLUbiquitousItemUploadingErrorKey"},
+    {"NSURLVolumeAvailableCapacityKey", "NSURLVolumeAvailableCapacityKey"},
+    {"NSURLVolumeCreationDateKey", "NSURLVolumeCreationDateKey"},
+    {"NSURLVolumeIdentifierKey", "NSURLVolumeIdentifierKey"},
+    {"NSURLVolumeIsAutomountedKey", "NSURLVolumeIsAutomountedKey"},
+    {"NSURLVolumeIsBrowsableKey", "NSURLVolumeIsBrowsableKey"},
+    {"NSURLVolumeIsEjectableKey", "NSURLVolumeIsEjectableKey"},
+    {"NSURLVolumeIsInternalKey", "NSURLVolumeIsInternalKey"},
+    {"NSURLVolumeIsJournalingKey", "NSURLVolumeIsJournalingKey"},
+    {"NSURLVolumeIsLocalKey", "NSURLVolumeIsLocalKey"},
+    {"NSURLVolumeIsReadOnlyKey", "NSURLVolumeIsReadOnlyKey"},
+    {"NSURLVolumeIsRemovableKey", "NSURLVolumeIsRemovableKey"},
+    {"NSURLVolumeLocalizedFormatDescriptionKey", "NSURLVolumeLocalizedFormatDescriptionKey"},
+    {"NSURLVolumeLocalizedNameKey", "NSURLVolumeLocalizedNameKey"},
+    {"NSURLVolumeMaximumFileSizeKey", "NSURLVolumeMaximumFileSizeKey"},
+    {"NSURLVolumeNameKey", "NSURLVolumeNameKey"},
+    {"NSURLVolumeResourceCountKey", "NSURLVolumeResourceCountKey"},
+    {"NSURLVolumeSupportsAdvisoryFileLockingKey", "NSURLVolumeSupportsAdvisoryFileLockingKey"},
+    {"NSURLVolumeSupportsCasePreservedNamesKey", "NSURLVolumeSupportsCasePreservedNamesKey"},
+    {"NSURLVolumeSupportsCaseSensitiveNamesKey", "NSURLVolumeSupportsCaseSensitiveNamesKey"},
+    {"NSURLVolumeSupportsExtendedSecurityKey", "NSURLVolumeSupportsExtendedSecurityKey"},
+    {"NSURLVolumeSupportsHardLinksKey", "NSURLVolumeSupportsHardLinksKey"},
+    {"NSURLVolumeSupportsJournalingKey", "NSURLVolumeSupportsJournalingKey"},
+    {"NSURLVolumeSupportsPersistentIDsKey", "NSURLVolumeSupportsPersistentIDsKey"},
+    {"NSURLVolumeSupportsRenamingKey", "NSURLVolumeSupportsRenamingKey"},
+    {"NSURLVolumeSupportsRootDirectoryDatesKey", "NSURLVolumeSupportsRootDirectoryDatesKey"},
+    {"NSURLVolumeSupportsSparseFilesKey", "NSURLVolumeSupportsSparseFilesKey"},
+    {"NSURLVolumeSupportsSymbolicLinksKey", "NSURLVolumeSupportsSymbolicLinksKey"},
+    {"NSURLVolumeSupportsVolumeSizesKey", "NSURLVolumeSupportsVolumeSizesKey"},
+    {"NSURLVolumeSupportsZeroRunsKey", "NSURLVolumeSupportsZeroRunsKey"},
+    {"NSURLVolumeTotalCapacityKey", "NSURLVolumeTotalCapacityKey"},
+    {"NSURLVolumeURLForRemountingKey", "NSURLVolumeURLForRemountingKey"},
+    {"NSURLVolumeURLKey", "NSURLVolumeURLKey"},
+    {"NSURLVolumeUUIDStringKey", "NSURLVolumeUUIDStringKey"},
+};
+
+/// A data import resolves to the address of the exported variable, not to the
+/// object itself, so every constant needs one stable pointer-sized slot.
+struct DataSlotState {
+    std::mutex mutex;
+    std::unordered_map<std::string, uint64_t> slots;
+};
+
+DataSlotState& dataSlotState() {
+    static DataSlotState value;
+    return value;
+}
+
+uint64_t allocateDataSlot(std::string_view symbol, uint64_t value) {
+    auto& slots = dataSlotState();
+    std::lock_guard lock(slots.mutex);
+    if (const auto existing = slots.slots.find(std::string(symbol));
+        existing != slots.slots.end()) {
+        return existing->second;
+    }
+    auto* slot = new (std::nothrow) uint64_t(value);
+    if (slot == nullptr) return 0;
+    const auto address = reinterpret_cast<uint64_t>(slot);
+    slots.slots.emplace(std::string(symbol), address);
+    return address;
+}
+
+bool foundationStringConstantSlot(std::string_view symbol, uint64_t& address) {
+    const auto found = std::find_if(
+        std::begin(kFoundationStringConstants), std::end(kFoundationStringConstants),
+        [&](const auto& entry) { return entry.first == symbol; });
+    if (found == std::end(kFoundationStringConstants)) return false;
+    const uint64_t object = createString(std::string(found->second));
+    if (object == 0) return false;
+    address = allocateDataSlot(symbol, object);
+    return address != 0;
+}
+
+bool nullDataSlot(std::string_view symbol, uint64_t& address) {
+    // NSDataDeallocatorFree/Unmap/VM are exported block objects, not
+    // functions. A NULL slot keeps the image linkable; allocating NSData with
+    // an explicit deallocator stays unsupported until host block trampolines
+    // exist.
+    constexpr std::string_view kSymbols[] = {
+        "NSDataDeallocatorFree", "NSDataDeallocatorUnmap", "NSDataDeallocatorVM"};
+    if (std::find(std::begin(kSymbols), std::end(kSymbols), symbol) ==
+        std::end(kSymbols)) {
+        return false;
+    }
+    address = allocateDataSlot(symbol, 0);
+    return address != 0;
+}
+
+}  // namespace
+
+bool win32FoundationDataSymbol(std::string_view symbolName,
+                               uint64_t& guestAddress) {
+    const auto symbol = bareSymbol(symbolName);
+    if (foundationStringConstantSlot(symbol, guestAddress)) return true;
+    if (nullDataSlot(symbol, guestAddress)) return true;
+    if (symbol == "NSFoundationVersionNumber") {
+        // Deprecated coarse version gate. Mosaic presents a modern Foundation
+        // generation so guests take their current-OS paths.
+        static const double value = 2000.0;
+        guestAddress = reinterpret_cast<uint64_t>(&value);
+        return true;
+    }
+    return false;
+}
+
 uint64_t win32FoundationEmptyArray() {
     return createArray({});
 }
@@ -776,6 +989,89 @@ core::Status dispatchWin32FoundationMessage(
     uint64_t& guestAddress,
     bool& handled) {
     const auto symbol = bareSymbol(symbolName);
+
+    if (symbol == "NSPageSize") {
+        handled = true;
+        return bindWin32ProviderCall(
+            "Foundation", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = kFoundationPageSize;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "NSRoundUpToMultipleOfPageSize" ||
+        symbol == "NSRoundDownToMultipleOfPageSize") {
+        handled = true;
+        const bool roundUp = symbol == "NSRoundUpToMultipleOfPageSize";
+        return bindWin32ProviderCall(
+            "Foundation", symbolName, bridge,
+            [roundUp](auto& frame) {
+                const uint64_t bytes = frame.generalPurpose[0];
+                frame.generalPurpose[0] = roundUp
+                    ? (bytes + kFoundationPageSize - 1U) &
+                          ~(kFoundationPageSize - 1U)
+                    : bytes & ~(kFoundationPageSize - 1U);
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "NSCopyMemoryPages") {
+        handled = true;
+        return bindWin32ProviderCall(
+            "Foundation", symbolName, bridge,
+            [](auto& frame) {
+                const auto count = static_cast<size_t>(frame.generalPurpose[2]);
+                if (count == 0) return core::Status::ok();
+                const auto* source =
+                    readableGuestBytes(frame, frame.generalPurpose[0], count);
+                auto* destination =
+                    writableGuestBytes(frame, frame.generalPurpose[1], count);
+                if (source == nullptr || destination == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "NSCopyMemoryPages range is not mapped");
+                }
+                std::memcpy(destination, source, count);
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "NSLog" || symbol == "NSLogv") {
+        handled = true;
+        // Varargs cannot be consumed safely from the bridge frame: %@ and
+        // pointer-sized arguments have no portable va_list representation.
+        // Emit the format text itself and leave the arguments untouched.
+        return bindWin32ProviderCall(
+            "Foundation", symbolName, bridge,
+            [](auto& frame) {
+                std::string format;
+                if (win32FoundationStringValue(
+                        frame, frame.generalPurpose[0], format)) {
+                    std::fprintf(stderr, "%s\n", format.c_str());
+                }
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    constexpr std::string_view kDecimalFunctions[] = {
+        "NSDecimalAdd",       "NSDecimalSubtract", "NSDecimalMultiply",
+        "NSDecimalDivide",    "NSDecimalPower",    "NSDecimalCompare",
+        "NSDecimalCompact",   "NSDecimalString",
+    };
+    {
+        const auto decimal = std::find(std::begin(kDecimalFunctions),
+                                       std::end(kDecimalFunctions), symbol);
+        if (decimal != std::end(kDecimalFunctions)) {
+            handled = true;
+            const std::string name(*decimal);
+            return bindWin32ProviderCall(
+                "Foundation", symbolName, bridge,
+                [name](auto&) {
+                    return core::Status::error(
+                        core::StatusCode::Unsupported,
+                        "Foundation decimal arithmetic is not implemented on "
+                        "Win32: " + name);
+                }, guestAddress);
+        }
+    }
+
     if (symbol != "NSSearchPathForDirectoriesInDomains" &&
         symbol != "NSTemporaryDirectory" &&
         symbol != "NSStringFromClass") {
