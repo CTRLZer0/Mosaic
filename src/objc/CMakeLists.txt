@@ -1,4 +1,4 @@
-mosaic_add_module(mosaic_objc DEPS core loader)
+mosaic_add_module(mosaic_objc DEPS core exec loader)
 
 if(APPLE)
     find_library(MOSAIC_OBJC_LIBRARY objc REQUIRED)

@@ -490,6 +490,13 @@ ApplicationRuntime::ApplicationRuntime(
     : executionProvider_(std::move(executionProvider)),
       protectedImageMaterializer_(std::move(protectedImageMaterializer)) {
 #if defined(_WIN32)
+    // DVTSystemPrerequisitesUI is macOS's component-installer UI, a private
+    // SwiftUI application layer. Windows has neither the component database
+    // nor SwiftUI, so replace the image with a typed facade instead of
+    // loading hundreds of SwiftUI imports that cannot execute here.
+    router_.addRoute(
+        "@rpath/DVTSystemPrerequisitesUI.framework/Versions/A/DVTSystemPrerequisitesUI",
+        {"@mosaic/DVTSystemPrerequisitesUI", false});
     shimRegistry_ = compatibility::ShimRegistry::makeDefault();
 #else
     router_.addRoute("/usr/lib/libSystem.B.dylib", {"/usr/lib/libSystem.B.dylib", true});
@@ -741,8 +748,32 @@ ApplicationRuntime::ApplicationRuntime(
             method = objc::resolveMethod(isa, selector, false);
         }
         if (!method.has_value() || method->implementation == 0) {
-            return core::Status::error(core::StatusCode::Unsupported,
-                                       "objc_msgSend could not resolve guest method");
+            // Name the selector and both addresses: an unresolved guest method
+            // is the first executable blocker for many guests, and "could not
+            // resolve" alone does not identify the class the loader should have
+            // registered.
+            uint64_t isa = 0;
+            (void)readGuestU64(frame, receiver, isa);
+            std::string className;
+#if defined(_WIN32)
+            (void)objc::windowsRuntimeClassName(isa, className);
+#endif
+            char receiverText[24] = {};
+            char isaText[24] = {};
+            char returnText[24] = {};
+            std::snprintf(receiverText, sizeof(receiverText), "0x%llx",
+                          static_cast<unsigned long long>(receiver));
+            std::snprintf(isaText, sizeof(isaText), "0x%llx",
+                          static_cast<unsigned long long>(isa));
+            std::snprintf(returnText, sizeof(returnText), "0x%llx",
+                          static_cast<unsigned long long>(frame.linkRegister));
+            return core::Status::error(
+                core::StatusCode::Unsupported,
+                "objc_msgSend could not resolve guest method " +
+                    std::string(objc::selectorName(selector)) +
+                    " receiver=" + receiverText + " isa=" + isaText +
+                    (className.empty() ? std::string() : " class=" + className) +
+                    " lr=" + returnText);
         }
         frame.scratch16 = method->implementation;
         return core::Status::ok();
@@ -1165,6 +1196,15 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     for (const char* entry : environmentEntries) {
         mainEnvironmentPointers.push_back(const_cast<char*>(entry));
     }
+#if defined(_WIN32)
+    if (win32SystemProviderState != nullptr) {
+        detail::configureWin32LibSystemProcessInfo(
+            win32SystemProviderState, &initializerArgumentCount,
+            &initializerArguments, mainEnvironmentPointers.data(),
+            programNamePointer,
+            reinterpret_cast<const void*>(prepared.image.loadAddress()));
+    }
+#endif
 
     emitInitializationTrace("foundation-context-enter", "@main");
 #if defined(_WIN32)
@@ -1348,6 +1388,21 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 appendReadOnlyHostRegion(
                     reinterpret_cast<const void*>(data.dispatchMainQueueAddress),
                     data.dispatchMainQueueSize, translatedMemory);
+            }
+            if (data.environAddress != 0 && data.environSize != 0) {
+                appendReadWriteHostRegion(
+                    reinterpret_cast<void*>(data.environAddress),
+                    data.environSize, translatedMemory);
+            }
+            if (data.prognameAddress != 0 && data.prognameSize != 0) {
+                appendReadWriteHostRegion(
+                    reinterpret_cast<void*>(data.prognameAddress),
+                    data.prognameSize, translatedMemory);
+            }
+            if (data.errnoAddress != 0 && data.errnoSize != 0) {
+                appendReadWriteHostRegion(
+                    reinterpret_cast<void*>(data.errnoAddress),
+                    data.errnoSize, translatedMemory);
             }
             if (data.resolverStateAddress != 0 && data.resolverStateSize != 0) {
                 appendReadWriteHostRegion(

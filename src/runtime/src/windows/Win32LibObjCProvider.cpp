@@ -454,6 +454,31 @@ core::Status bindWin32LibObjCProviderCall(
             return core::Status::ok();
         }, guestAddress);
     }
+    if (objc::isWindowsObjCRuntimeSymbol(symbol)) {
+        // The Swift runtime imports the libobjc introspection surface directly.
+        // libobjc2 owns the implementation; the bridge marshals guest strings
+        // through the provider arena because libobjc2's own tables are
+        // host-only.
+        const std::string runtimeSymbol(symbol);
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [runtimeSymbol](exec::AArch64GuestServiceCallFrame& frame) {
+                std::string argument;
+                if (objc::windowsObjCRuntimeSymbolTakesString(runtimeSymbol)) {
+                    auto status = readGuestCString(
+                        frame, frame.generalPurpose[0], argument,
+                        "Objective-C runtime name");
+                    if (!status) return status;
+                }
+                std::string result;
+                auto status = objc::dispatchWindowsObjCRuntimeSymbol(
+                    runtimeSymbol, frame, argument, result);
+                if (!status) return status;
+                if (objc::windowsObjCRuntimeSymbolReturnsString(runtimeSymbol)) {
+                    frame.generalPurpose[0] = providerState().cString(result);
+                }
+                return core::Status::ok();
+            }, guestAddress);
+    }
     handled = false;
     return core::Status::ok();
 }

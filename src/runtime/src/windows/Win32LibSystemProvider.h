@@ -42,6 +42,12 @@ struct Win32LibSystemProviderData {
     size_t machTaskSelfSize = 0;
     uint64_t dispatchMainQueueAddress = 0;
     size_t dispatchMainQueueSize = 0;
+    uint64_t environAddress = 0;
+    size_t environSize = 0;
+    uint64_t prognameAddress = 0;
+    size_t prognameSize = 0;
+    uint64_t errnoAddress = 0;
+    size_t errnoSize = 0;
     uint64_t resolverStateAddress = 0;
     size_t resolverStateSize = 0;
 };
@@ -89,7 +95,24 @@ core::Status configureWin32LibSystemDynamicLoader(
     const std::shared_ptr<Win32LibSystemProviderState>& state,
     Win32GuestDynamicLoader loader);
 
+// Publishes the process-wide argv/environment/program-name storage owned by
+// the launch path so `_NSGetArgc`, `_NSGetArgv`, `environ`, and `__progname`
+// observe the same values the guest main() receives.
+void configureWin32LibSystemProcessInfo(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    int* argumentCount, const char*** argumentValues, char** environment,
+    const char* programName, const void* machHeader) noexcept;
+
 bool isWin32LibSystemInstallName(std::string_view installName) noexcept;
+
+// Guest-heap access for providers that need to allocate guest-visible memory
+// with the same allocator malloc/free use, so the resulting pointers belong to
+// the registered guest heap region.
+uint64_t win32LibSystemAllocateGuestMemory(
+    const std::shared_ptr<Win32LibSystemProviderState>& state, size_t size,
+    size_t alignment = alignof(std::max_align_t));
+bool win32LibSystemReleaseGuestMemory(
+    const std::shared_ptr<Win32LibSystemProviderState>& state, uint64_t address);
 
 core::Status bindWin32LibSystemLazyTrap(
     std::string_view symbolName,

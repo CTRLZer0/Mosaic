@@ -512,6 +512,34 @@ core::Status Win32LibSystemPrimitives::bind(
         symbol == "free" || symbol == "aligned_alloc" || symbol == "malloc_size") {
         return bindHeap(symbolName, bridge, impl_->heap, guestAddress);
     }
+    if (symbol == "posix_memalign") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [&heap = impl_->heap](auto& frame) {
+                const uint64_t out = frame.generalPurpose[0];
+                const size_t alignment = static_cast<size_t>(frame.generalPurpose[1]);
+                const size_t size = static_cast<size_t>(frame.generalPurpose[2]);
+                if (out == 0 || alignment == 0 ||
+                    (alignment & (alignment - 1)) != 0 ||
+                    alignment % sizeof(void*) != 0) {
+                    frame.generalPurpose[0] = 22;  // EINVAL
+                    return core::Status::ok();
+                }
+                auto* slot = writableGuestBytes(frame, out, sizeof(uint64_t));
+                if (slot == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "posix_memalign out-parameter is unmapped");
+                }
+                const uint64_t memory = heap.allocate(size == 0 ? 1 : size, alignment);
+                if (memory == 0) {
+                    frame.generalPurpose[0] = 12;  // ENOMEM
+                    return core::Status::ok();
+                }
+                std::memcpy(slot, &memory, sizeof(memory));
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
     if (symbol == "bzero" || symbol == "memcpy" || symbol == "memmove" ||
         symbol == "memset" || symbol == "memcmp" || symbol == "memchr" ||
         symbol == "strlen" || symbol == "strcmp") {
@@ -647,6 +675,20 @@ uint64_t Win32LibSystemPrimitives::heapAddress() const noexcept {
 
 size_t Win32LibSystemPrimitives::heapSize() const noexcept {
     return impl_ ? impl_->heap.capacity() : 0;
+}
+
+uint64_t Win32LibSystemPrimitives::allocateGuestMemory(size_t size,
+                                                       size_t alignment) {
+    return impl_ ? impl_->heap.allocate(size, alignment) : 0;
+}
+
+uint64_t Win32LibSystemPrimitives::reallocateGuestMemory(uint64_t address,
+                                                         size_t size) {
+    return impl_ ? impl_->heap.reallocate(address, size) : 0;
+}
+
+bool Win32LibSystemPrimitives::releaseGuestMemory(uint64_t address) {
+    return impl_ ? impl_->heap.release(address) : false;
 }
 
 uint64_t Win32LibSystemPrimitives::currentThreadToken() {

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -19,6 +20,7 @@
 
 #include <mosaic/core/Log.h>
 #include <mosaic/core/Status.h>
+#include <mosaic/exec/AArch64GuestExecutor.h>
 
 namespace mosaic::objc {
 namespace {
@@ -981,6 +983,435 @@ core::Status registerImage(const loader::MappedImage& image, ObjectiveCImageInfo
         if (!installed) state.pendingCategories.push_back(category);
     }
     return applyPendingCategories(state, &info);
+}
+
+namespace {
+
+// Runtime hooks installed by the Swift runtime. Their bodies live in guest
+// arm64 images, so the host bridge can only retain them until a translated
+// invocation path exists. Lookups still use the libobjc2 tables.
+std::mutex gObjectiveCRuntimeHookMutex;
+uint64_t gGetClassHook = 0;
+uint64_t gGetImageNameHook = 0;
+uint64_t gLazyClassNamerHook = 0;
+std::vector<uint64_t> gLoadImageFunctions;
+
+uint8_t* writableRuntimeGuestBytes(exec::AArch64GuestServiceCallFrame& frame,
+                                   uint64_t address, size_t length) noexcept {
+    for (const auto& region : frame.memory) {
+        if (region.hostBase == nullptr ||
+            !exec::hasAccess(region.access, exec::GuestMemoryAccess::Write) ||
+            address < region.guestBase) continue;
+        const uint64_t offset = address - region.guestBase;
+        if (offset > region.size || length > region.size - static_cast<size_t>(offset)) {
+            continue;
+        }
+        return region.hostBase + static_cast<size_t>(offset);
+    }
+    return nullptr;
+}
+
+core::Status writeHookOutValue(exec::AArch64GuestServiceCallFrame& frame,
+                               uint64_t address, uint64_t value) {
+    if (address == 0) return core::Status::ok();
+    auto* bytes = writableRuntimeGuestBytes(frame, address, sizeof(value));
+    if (bytes == nullptr) {
+        return core::Status::error(
+            core::StatusCode::InvalidFormat,
+            "Objective-C runtime hook out-parameter is outside writable guest memory");
+    }
+    std::memcpy(bytes, &value, sizeof(value));
+    return core::Status::ok();
+}
+
+core::Status installGuestRuntimeHook(exec::AArch64GuestServiceCallFrame& frame,
+                                     uint64_t& hookSlot) {
+    std::lock_guard lock(gObjectiveCRuntimeHookMutex);
+    auto status = writeHookOutValue(frame, frame.generalPurpose[1], hookSlot);
+    if (!status) return status;
+    hookSlot = frame.generalPurpose[0];
+    frame.generalPurpose[0] = 0;
+    return core::Status::ok();
+}
+
+bool isObjectiveCRuntimeSymbol(std::string_view symbol) {
+    static constexpr std::string_view kSymbols[] = {
+        "class_conformsToProtocol",
+        "class_copyIvarList",
+        "class_createInstance",
+        "class_getClassMethod",
+        "class_getInstanceSize",
+        "class_getMethodImplementation",
+        "class_getName",
+        "class_isMetaClass",
+        "class_respondsToSelector",
+        "class_setSuperclass",
+        "class_addProtocol",
+        "ivar_getOffset",
+        "method_getImplementation",
+        "objc_copyWeak",
+        "objc_getAssociatedObject",
+        "objc_getClass",
+        "objc_getProtocol",
+        "objc_initWeak",
+        "objc_lookUpClass",
+        "objc_moveWeak",
+        "objc_sync_enter",
+        "objc_sync_exit",
+        "object_dispose",
+        "object_setClass",
+        "protocol_conformsToProtocol",
+        "protocol_getName",
+        "sel_getName",
+        "sel_isEqual",
+        "sel_registerName",
+        "objc_retainBlock",
+        "objc_readClassPair",
+        "_objc_realizeClassFromSwift",
+        "_objc_rootAutorelease",
+        "objc_constructInstance",
+        "objc_destructInstance",
+        "objc_setHook_getClass",
+        "objc_setHook_getImageName",
+        "objc_setHook_lazyClassNamer",
+        "objc_addLoadImageFunc",
+    };
+    for (const auto candidate : kSymbols) {
+        if (candidate == symbol) return true;
+    }
+    return false;
+}
+
+bool objectiveCRuntimeSymbolTakesCString(std::string_view symbol) {
+    return symbol == "objc_getClass" || symbol == "objc_lookUpClass" ||
+           symbol == "objc_getProtocol" || symbol == "sel_registerName";
+}
+
+}  // namespace
+
+bool isWindowsObjCRuntimeSymbol(std::string_view symbolName) {
+    return isObjectiveCRuntimeSymbol(symbolName);
+}
+
+bool windowsObjCRuntimeSymbolTakesString(std::string_view symbolName) {
+    return objectiveCRuntimeSymbolTakesCString(symbolName);
+}
+
+bool windowsObjCRuntimeSymbolReturnsString(std::string_view symbolName) {
+    return symbolName == "class_getName" || symbolName == "sel_getName" ||
+           symbolName == "protocol_getName";
+}
+
+core::Status dispatchWindowsObjCRuntimeSymbol(
+    std::string_view symbolName, exec::AArch64GuestServiceCallFrame& frame,
+    const std::string& stringArgument, std::string& stringResult) {
+    runtime::ensureRuntimeInitialized();
+    auto& x = frame.generalPurpose;
+    stringResult.clear();
+
+    // Functions that return a C string copy it into the provider's
+    // guest-readable arena; libobjc2's own string tables are host-only.
+    if (symbolName == "class_getName") {
+        if (x[0] == 0) {
+            stringResult = "nil";
+            return core::Status::ok();
+        }
+        std::string name;
+        if (windowsRuntimeClassName(x[0], name)) {
+            stringResult = std::move(name);
+            return core::Status::ok();
+        }
+        const char* raw = runtime::class_getName(reinterpret_cast<runtime::Class>(x[0]));
+        if (raw != nullptr) stringResult = raw;
+        return core::Status::ok();
+    }
+    if (symbolName == "sel_getName") {
+        const char* raw = runtime::sel_getName(
+            reinterpret_cast<runtime::Selector>(x[0]));
+        if (raw != nullptr) stringResult = raw;
+        return core::Status::ok();
+    }
+    if (symbolName == "protocol_getName") {
+        const char* raw = runtime::protocol_getName(
+            reinterpret_cast<runtime::Protocol*>(x[0]));
+        if (raw != nullptr) stringResult = raw;
+        return core::Status::ok();
+    }
+
+    if (symbolName == "objc_getClass" || symbolName == "objc_lookUpClass") {
+        const auto* cls = symbolName == "objc_getClass"
+            ? reinterpret_cast<runtime::Class>(
+                  runtime::objc_getClass(stringArgument.c_str()))
+            : reinterpret_cast<runtime::Class>(
+                  runtime::objc_lookUpClass(stringArgument.c_str()));
+        x[0] = reinterpret_cast<uint64_t>(cls);
+        return core::Status::ok();
+    }
+    if (symbolName == "objc_getProtocol") {
+        x[0] = reinterpret_cast<uint64_t>(
+            runtime::objc_getProtocol(stringArgument.c_str()));
+        return core::Status::ok();
+    }
+    if (symbolName == "sel_registerName") {
+        x[0] = reinterpret_cast<uint64_t>(
+            runtime::sel_registerName(stringArgument.c_str()));
+        return core::Status::ok();
+    }
+
+    if (symbolName == "class_conformsToProtocol") {
+        x[0] = (x[0] != 0 && x[1] != 0)
+            ? static_cast<uint64_t>(runtime::class_conformsToProtocol(
+                  reinterpret_cast<runtime::Class>(x[0]),
+                  reinterpret_cast<runtime::Protocol*>(x[1])))
+            : 0;
+        return core::Status::ok();
+    }
+    if (symbolName == "class_copyIvarList") {
+        if (x[0] == 0) {
+            if (x[1] != 0) {
+                auto* count = writableRuntimeGuestBytes(frame, x[1], sizeof(unsigned int));
+                if (count != nullptr) {
+                    unsigned int zero = 0;
+                    std::memcpy(count, &zero, sizeof(zero));
+                }
+            }
+            x[0] = 0;
+            return core::Status::ok();
+        }
+        x[0] = reinterpret_cast<uint64_t>(runtime::class_copyIvarList(
+            reinterpret_cast<runtime::Class>(x[0]),
+            reinterpret_cast<unsigned int*>(x[1])));
+        return core::Status::ok();
+    }
+    if (symbolName == "class_createInstance") {
+        x[0] = x[0] == 0
+            ? 0
+            : reinterpret_cast<uint64_t>(runtime::class_createInstance(
+                  reinterpret_cast<runtime::Class>(x[0]),
+                  static_cast<size_t>(x[1])));
+        return core::Status::ok();
+    }
+    if (symbolName == "class_getClassMethod") {
+        x[0] = (x[0] != 0 && x[1] != 0)
+            ? reinterpret_cast<uint64_t>(runtime::class_getClassMethod(
+                  reinterpret_cast<runtime::Class>(x[0]),
+                  reinterpret_cast<runtime::Selector>(x[1])))
+            : 0;
+        return core::Status::ok();
+    }
+    if (symbolName == "class_getInstanceSize") {
+        x[0] = x[0] == 0
+            ? 0
+            : static_cast<uint64_t>(runtime::class_getInstanceSize(
+                  reinterpret_cast<runtime::Class>(x[0])));
+        return core::Status::ok();
+    }
+    if (symbolName == "class_getMethodImplementation") {
+        x[0] = (x[0] != 0 && x[1] != 0)
+            ? reinterpret_cast<uint64_t>(runtime::method_getImplementation(
+                  runtime::class_getInstanceMethod(
+                      reinterpret_cast<runtime::Class>(x[0]),
+                      reinterpret_cast<runtime::Selector>(x[1]))))
+            : 0;
+        return core::Status::ok();
+    }
+    if (symbolName == "class_isMetaClass") {
+        x[0] = x[0] == 0
+            ? 0
+            : static_cast<uint64_t>(runtime::class_isMetaClass(
+                  reinterpret_cast<runtime::Class>(x[0])));
+        return core::Status::ok();
+    }
+    if (symbolName == "class_respondsToSelector") {
+        x[0] = (x[0] != 0 && x[1] != 0)
+            ? static_cast<uint64_t>(runtime::class_respondsToSelector(
+                  reinterpret_cast<runtime::Class>(x[0]),
+                  reinterpret_cast<runtime::Selector>(x[1])))
+            : 0;
+        return core::Status::ok();
+    }
+    if (symbolName == "class_setSuperclass") {
+        x[0] = (x[0] != 0 && x[1] != 0)
+            ? reinterpret_cast<uint64_t>(runtime::class_setSuperclass(
+                  reinterpret_cast<runtime::Class>(x[0]),
+                  reinterpret_cast<runtime::Class>(x[1])))
+            : 0;
+        return core::Status::ok();
+    }
+    if (symbolName == "class_addProtocol") {
+        x[0] = (x[0] != 0 && x[1] != 0)
+            ? static_cast<uint64_t>(runtime::class_addProtocol(
+                  reinterpret_cast<runtime::Class>(x[0]),
+                  reinterpret_cast<runtime::Protocol*>(x[1])))
+            : 0;
+        return core::Status::ok();
+    }
+    if (symbolName == "ivar_getOffset") {
+        x[0] = x[0] == 0
+            ? 0
+            : static_cast<uint64_t>(runtime::ivar_getOffset(
+                  reinterpret_cast<runtime::Ivar>(x[0])));
+        return core::Status::ok();
+    }
+    if (symbolName == "method_getImplementation") {
+        x[0] = x[0] == 0
+            ? 0
+            : reinterpret_cast<uint64_t>(runtime::method_getImplementation(
+                  reinterpret_cast<runtime::Method>(x[0])));
+        return core::Status::ok();
+    }
+    if (symbolName == "objc_getAssociatedObject") {
+        x[0] = x[0] == 0
+            ? 0
+            : reinterpret_cast<uint64_t>(runtime::objc_getAssociatedObject(
+                  reinterpret_cast<runtime::Object>(x[0]),
+                  reinterpret_cast<const void*>(x[1])));
+        return core::Status::ok();
+    }
+    if (symbolName == "objc_copyWeak") {
+        if (x[0] != 0 && x[1] != 0) {
+            runtime::objc_copyWeak(
+                reinterpret_cast<runtime::Object*>(x[0]),
+                reinterpret_cast<runtime::Object*>(x[1]));
+        }
+        x[0] = 0;
+        return core::Status::ok();
+    }
+    if (symbolName == "objc_initWeak") {
+        x[0] = x[0] == 0
+            ? 0
+            : reinterpret_cast<uint64_t>(runtime::objc_initWeak(
+                  reinterpret_cast<runtime::Object*>(x[0]),
+                  reinterpret_cast<runtime::Object>(x[1])));
+        return core::Status::ok();
+    }
+    if (symbolName == "objc_moveWeak") {
+        if (x[0] != 0 && x[1] != 0) {
+            runtime::objc_moveWeak(
+                reinterpret_cast<runtime::Object*>(x[0]),
+                reinterpret_cast<runtime::Object*>(x[1]));
+        }
+        x[0] = 0;
+        return core::Status::ok();
+    }
+    if (symbolName == "objc_sync_enter") {
+        x[0] = x[0] == 0
+            ? 0
+            : static_cast<uint64_t>(runtime::objc_sync_enter(
+                  reinterpret_cast<runtime::Object>(x[0])));
+        return core::Status::ok();
+    }
+    if (symbolName == "objc_sync_exit") {
+        x[0] = x[0] == 0
+            ? 0
+            : static_cast<uint64_t>(runtime::objc_sync_exit(
+                  reinterpret_cast<runtime::Object>(x[0])));
+        return core::Status::ok();
+    }
+    if (symbolName == "object_dispose") {
+        x[0] = x[0] == 0
+            ? 0
+            : reinterpret_cast<uint64_t>(runtime::object_dispose(
+                  reinterpret_cast<runtime::Object>(x[0])));
+        return core::Status::ok();
+    }
+    if (symbolName == "object_setClass") {
+        x[0] = (x[0] != 0 && x[1] != 0)
+            ? reinterpret_cast<uint64_t>(runtime::object_setClass(
+                  reinterpret_cast<runtime::Object>(x[0]),
+                  reinterpret_cast<runtime::Class>(x[1])))
+            : 0;
+        return core::Status::ok();
+    }
+    if (symbolName == "protocol_conformsToProtocol") {
+        x[0] = (x[0] != 0 && x[1] != 0)
+            ? static_cast<uint64_t>(runtime::protocol_conformsToProtocol(
+                  reinterpret_cast<runtime::Protocol*>(x[0]),
+                  reinterpret_cast<runtime::Protocol*>(x[1])))
+            : 0;
+        return core::Status::ok();
+    }
+    if (symbolName == "sel_isEqual") {
+        x[0] = (x[0] != 0 && x[1] != 0)
+            ? static_cast<uint64_t>(runtime::sel_isEqual(
+                  reinterpret_cast<runtime::Selector>(x[0]),
+                  reinterpret_cast<runtime::Selector>(x[1])))
+            : 0;
+        return core::Status::ok();
+    }
+    if (symbolName == "objc_retainBlock") {
+        x[0] = x[0] == 0
+            ? 0
+            : reinterpret_cast<uint64_t>(runtime::objc_retainBlock(
+                  reinterpret_cast<runtime::Object>(x[0])));
+        return core::Status::ok();
+    }
+
+    // Swift-facing SPI. Swift allocates ObjC class metadata inside guest
+    // images and relies on Mosaic's translated resolver for realization, so
+    // the in-place contract (objc_readClassPair returns its argument) is the
+    // observable behaviour that matters here.
+    if (symbolName == "objc_readClassPair") {
+        return core::Status::ok();
+    }
+    if (symbolName == "_objc_realizeClassFromSwift") {
+        // Case #1/#2: realization in place or new class. Mosaic never
+        // relocates guest class metadata, so the class keeps its address.
+        return core::Status::ok();
+    }
+    if (symbolName == "_objc_rootAutorelease") {
+        uint64_t result = 0;
+        if (x[0] != 0 && autoreleaseWindowsHostObject(x[0], result)) {
+            x[0] = result;
+        }
+        return core::Status::ok();
+    }
+    if (symbolName == "objc_constructInstance") {
+        if (x[0] == 0 || x[1] == 0) {
+            x[0] = 0;
+            return core::Status::ok();
+        }
+        auto* bytes = writableRuntimeGuestBytes(frame, x[1], sizeof(uint64_t));
+        if (bytes == nullptr) {
+            return core::Status::error(
+                core::StatusCode::InvalidFormat,
+                "objc_constructInstance bytes are outside writable guest memory");
+        }
+        std::memcpy(bytes, &x[0], sizeof(uint64_t));
+        x[0] = x[1];
+        return core::Status::ok();
+    }
+    if (symbolName == "objc_destructInstance") {
+        if (x[0] != 0) {
+            uint64_t hostClass = 0;
+            if (windowsHostObjectClass(x[0], hostClass)) {
+                const auto object = reinterpret_cast<runtime::Object>(x[0]);
+                runtime::call_cxx_destruct(object);
+                runtime::objc_removeAssociatedObjects(object);
+                runtime::objc_delete_weak_refs(object);
+            }
+        }
+        return core::Status::ok();
+    }
+    if (symbolName == "objc_setHook_getClass") {
+        return installGuestRuntimeHook(frame, gGetClassHook);
+    }
+    if (symbolName == "objc_setHook_getImageName") {
+        return installGuestRuntimeHook(frame, gGetImageNameHook);
+    }
+    if (symbolName == "objc_setHook_lazyClassNamer") {
+        return installGuestRuntimeHook(frame, gLazyClassNamerHook);
+    }
+    if (symbolName == "objc_addLoadImageFunc") {
+        std::lock_guard lock(gObjectiveCRuntimeHookMutex);
+        if (x[0] != 0) gLoadImageFunctions.push_back(x[0]);
+        x[0] = 0;
+        return core::Status::ok();
+    }
+
+    return core::Status::error(core::StatusCode::Unsupported,
+                               "unhandled libobjc2 runtime symbol: " +
+                                   std::string(symbolName));
 }
 
 }  // namespace mosaic::objc

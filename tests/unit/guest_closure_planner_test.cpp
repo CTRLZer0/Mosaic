@@ -307,6 +307,41 @@ int main(int argc, char** argv) {
                       "libSystem still falls through to the host provider");
     }
 
+    // Toolchain system overlays are built with @rpath install names; the
+    // runtime root is their bundle replacement.
+    writeDylib(systemRoot / "usr" / "lib" / "swift" / "libswiftOverlay.dylib",
+               "@rpath/libswiftOverlay.dylib", {"@rpath/libswiftCore.dylib"});
+    writeDylib(systemRoot / "usr" / "lib" / "swift" / "libswiftCore.dylib",
+               "/usr/lib/swift/libswiftCore.dylib", {});
+    auto overlayRequester = requester;
+    overlayRequester.dependencies = {"@rpath/libswiftOverlay.dylib"};
+    mosaic::runtime::detail::GuestClosurePlanner overlayPlanner(
+        application, loader, verifier, systemRoutes, true, systemRoot.string());
+    std::vector<mosaic::runtime::DependencyPlan> overlayDependencies;
+    const auto overlayStatus = overlayPlanner.classifyDependencies(
+        executable.string(), overlayRequester, overlayDependencies);
+    auto overlayClosure = overlayPlanner.takeImages();
+    ok &= require(static_cast<bool>(overlayStatus), overlayStatus.message.c_str());
+    ok &= require(overlayDependencies.size() == 1 &&
+                      overlayDependencies[0].disposition ==
+                          mosaic::runtime::DependencyDisposition::GuestImage,
+                  "@rpath system overlay resolves inside the runtime root");
+    if (!overlayDependencies.empty()) {
+        ok &= require(isNamed(overlayDependencies[0].targetInstallName, "swift",
+                              "libswiftOverlay.dylib"),
+                      "@rpath system overlay resolves below usr/lib/swift");
+    }
+    ok &= require(overlayClosure.size() == 2,
+                  "system overlay closes over its @rpath Swift core dependency");
+    if (overlayClosure.size() == 2) {
+        ok &= require(isNamed(overlayClosure[0].path, "swift", "libswiftCore.dylib"),
+                      "@rpath Swift core dependency is ordered first");
+        ok &= require(overlayClosure[1].dependencies.size() == 1 &&
+                          overlayClosure[1].dependencies[0].disposition ==
+                              mosaic::runtime::DependencyDisposition::GuestImage,
+                      "@rpath Swift core dependency stays a guest image");
+    }
+
     std::error_code ignored;
     std::filesystem::remove_all(root, ignored);
     std::filesystem::remove(outside, ignored);

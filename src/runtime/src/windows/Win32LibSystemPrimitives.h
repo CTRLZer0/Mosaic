@@ -40,6 +40,10 @@ public:
 
     uint64_t heapAddress() const noexcept;
     size_t heapSize() const noexcept;
+    uint64_t allocateGuestMemory(size_t size,
+                                 size_t alignment = alignof(std::max_align_t));
+    uint64_t reallocateGuestMemory(uint64_t address, size_t size);
+    bool releaseGuestMemory(uint64_t address);
     uint64_t currentThreadToken();
     uint64_t allocateThreadToken();
     void adoptCurrentThreadToken(uint64_t token);

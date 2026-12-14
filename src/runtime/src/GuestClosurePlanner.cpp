@@ -71,23 +71,40 @@ GuestClosurePlanner::GuestClosurePlanner(
 
 std::optional<std::string> GuestClosurePlanner::resolveSystemRuntimePath(
     std::string_view installName) const {
-    if (systemRuntimeRoot_.empty() || installName.empty() ||
-        installName.front() != '/') return std::nullopt;
+    if (systemRuntimeRoot_.empty() || installName.empty()) return std::nullopt;
 
-    while (!installName.empty() && installName.front() == '/')
-        installName.remove_prefix(1);
-    if (installName.empty()) return std::nullopt;
+    // Toolchain copies of Darwin system overlays carry an @rpath install name
+    // (e.g. "@rpath/libswiftDispatch.dylib") because they are meant to be
+    // embedded in an application bundle. A Darwin system runtime root is the
+    // bundle replacement for those libraries, so resolve them from the same
+    // locations dyld would search for a system runtime.
+    constexpr std::string_view kRPath = "@rpath/";
+    std::vector<std::filesystem::path> relativeCandidates;
+    if (installName.starts_with(kRPath)) {
+        const std::filesystem::path name(installName.substr(kRPath.size()));
+        if (name.empty() || name.is_absolute()) return std::nullopt;
+        relativeCandidates.emplace_back(std::filesystem::path("usr/lib/swift") / name);
+        relativeCandidates.emplace_back(std::filesystem::path("usr/lib") / name);
+    } else {
+        while (!installName.empty() && installName.front() == '/')
+            installName.remove_prefix(1);
+        if (installName.empty()) return std::nullopt;
+        relativeCandidates.emplace_back(std::filesystem::path(installName));
+    }
 
     std::error_code error;
     const auto root = std::filesystem::weakly_canonical(systemRuntimeRoot_, error);
     if (error || !std::filesystem::is_directory(root, error) || error)
         return std::nullopt;
-    const auto candidate = std::filesystem::weakly_canonical(
-        root / std::filesystem::path(installName), error);
-    if (error || !pathIsWithin(root, candidate) ||
-        !std::filesystem::is_regular_file(candidate, error) || error)
-        return std::nullopt;
-    return candidate.string();
+    for (const auto& relative : relativeCandidates) {
+        const auto candidate =
+            std::filesystem::weakly_canonical(root / relative, error);
+        if (!error && pathIsWithin(root, candidate) &&
+            std::filesystem::is_regular_file(candidate, error) && !error)
+            return candidate.string();
+        error.clear();
+    }
+    return std::nullopt;
 }
 
 std::optional<std::string> GuestClosurePlanner::resolvePath(

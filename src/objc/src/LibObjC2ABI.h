@@ -12,11 +12,15 @@ struct ObjcClass;
 struct ObjcSelector;
 struct ObjcMethod;
 struct ObjcObject;
+struct ObjcProtocol;
+struct ObjcIvar;
 
 using Class = ObjcClass*;
 using Selector = ObjcSelector*;
 using Method = ObjcMethod*;
 using Object = ObjcObject*;
+using Protocol = ObjcProtocol*;
+using Ivar = ObjcIvar*;
 using Imp = Object (*)(Object, Selector, ...);
 
 extern "C" {
@@ -66,6 +70,34 @@ Method class_getInstanceMethod(Class cls, Selector selector);
 Method class_getClassMethod(Class cls, Selector selector);
 Imp method_getImplementation(Method method);
 const char* method_getTypeEncoding(Method method);
+
+// Direct introspection surface imported by translated Swift/Objective-C
+// guests. The declarations mirror libobjc2's C ABI (BOOL is int on Win32).
+int class_conformsToProtocol(Class cls, Protocol* protocol);
+Ivar* class_copyIvarList(Class cls, unsigned int* outCount);
+int class_isMetaClass(Class cls);
+int class_respondsToSelector(Class cls, Selector selector);
+int class_addProtocol(Class cls, Protocol* protocol);
+ptrdiff_t ivar_getOffset(Ivar ivar);
+Class objc_lookUpClass(const char* name);
+Protocol* objc_getProtocol(const char* name);
+Object objc_getAssociatedObject(Object object, const void* key);
+void objc_removeAssociatedObjects(Object object);
+int objc_delete_weak_refs(Object object);
+void call_cxx_destruct(Object object);
+void objc_copyWeak(Object* to, Object* from);
+Object objc_initWeak(Object* location, Object value);
+void objc_moveWeak(Object* to, Object* from);
+int objc_sync_enter(Object object);
+int objc_sync_exit(Object object);
+Object object_dispose(Object object);
+Class object_setClass(Object object, Class cls);
+int protocol_conformsToProtocol(Protocol* protocol, Protocol* other);
+const char* protocol_getName(Protocol* protocol);
+int sel_isEqual(Selector lhs, Selector rhs);
+Object objc_retainBlock(Object object);
+int objc_sync_enter(Object object);
+int objc_sync_exit(Object object);
 }
 
 inline void ensureRuntimeInitialized() {

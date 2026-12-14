@@ -58,6 +58,7 @@ struct State {
     void* nsDictionaryClass = nullptr;
     void* nsUserDefaultsClass = nullptr;
     void* nsProcessInfoClass = nullptr;
+    void* nsConstantStringClass = nullptr;
     uint64_t standardUserDefaults = 0;
     uint64_t processInfo = 0;
     uint64_t processEnvironment = 0;
@@ -82,11 +83,18 @@ core::Status ensureClasses() {
     auto& value = state();
     if (value.nsObjectClass != nullptr && value.nsStringClass != nullptr &&
         value.nsArrayClass != nullptr && value.nsDictionaryClass != nullptr &&
-        value.nsUserDefaultsClass != nullptr && value.nsProcessInfoClass != nullptr)
+        value.nsUserDefaultsClass != nullptr && value.nsProcessInfoClass != nullptr &&
+        value.nsConstantStringClass != nullptr)
         return core::Status::ok();
 
     auto status = objc::ensureWindowsHostClass(
         "NSObject", {}, value.nsObjectClass);
+    if (!status) return status;
+    // Guest __cfstring constants carry CFConstantStringClassReference in their
+    // isa slot; the loader binds that data import to this host class. The
+    // constant's text is read from the guest struct, not from an object map.
+    status = objc::ensureWindowsHostClass(
+        "NSConstantString", "NSObject", value.nsConstantStringClass);
     if (!status) return status;
     status = objc::ensureWindowsHostClass(
         "NSString", "NSObject", value.nsStringClass);
@@ -102,6 +110,15 @@ core::Status ensureClasses() {
     if (!status) return status;
     return objc::ensureWindowsHostClass(
         "NSProcessInfo", "NSObject", value.nsProcessInfoClass);
+}
+
+template <typename T>
+bool readGuestScalar(const exec::AArch64GuestServiceCallFrame& frame,
+                     uint64_t address, T& out) noexcept {
+    const auto* bytes = readableGuestBytes(frame, address, sizeof(T));
+    if (bytes == nullptr) return false;
+    std::memcpy(&out, bytes, sizeof(T));
+    return true;
 }
 
 uint64_t allocateUtf8Locked(State& value, std::string_view text) {
@@ -414,6 +431,32 @@ core::Status dispatchStringMessage(
         frame.generalPurpose[0] = object.text.size();
         return core::Status::ok();
     }
+    if (selector == "boolValue") {
+        const bool truthy = object.text == "YES" || object.text == "true" ||
+                            object.text == "TRUE" ||
+                            std::strtoll(object.text.c_str(), nullptr, 10) != 0;
+        frame.generalPurpose[0] = truthy ? 1U : 0U;
+        return core::Status::ok();
+    }
+    if (selector == "integerValue" || selector == "intValue" ||
+        selector == "longLongValue") {
+        frame.generalPurpose[0] = static_cast<uint64_t>(
+            std::strtoll(object.text.c_str(), nullptr, 10));
+        return core::Status::ok();
+    }
+    if (selector == "isEqualToString:" || selector == "isEqual:") {
+        std::string other;
+        frame.generalPurpose[0] =
+            win32FoundationStringValue(frame, frame.generalPurpose[2], other) &&
+                    other == object.text
+                ? 1U
+                : 0U;
+        return core::Status::ok();
+    }
+    if (selector == "hash") {
+        frame.generalPurpose[0] = std::hash<std::string>{}(object.text);
+        return core::Status::ok();
+    }
     handled = false;
     return core::Status::ok();
 }
@@ -672,11 +715,44 @@ core::Status dispatchWin32FoundationMessage(
     }
 
     ObjectPayload payload;
+    bool tracked = false;
     {
         std::lock_guard lock(state().mutex);
         const auto found = state().objects.find(receiver);
-        if (found == state().objects.end()) return core::Status::ok();
-        payload = found->second;
+        if (found != state().objects.end()) {
+            payload = found->second;
+            tracked = true;
+        }
+    }
+    if (!tracked) {
+        // NSString constants live in the guest's __cfstring section as
+        // {isa, flags, cString, length}. The isa slot is a relocated
+        // CFConstantStringClassReference data import, so compare it against
+        // the host class instead of expecting an object-map entry.
+        uint64_t isa = 0;
+        auto& value = state();
+        if (!readGuestScalar(frame, receiver, isa) ||
+            value.nsConstantStringClass == nullptr ||
+            isa != reinterpret_cast<uint64_t>(value.nsConstantStringClass)) {
+            return core::Status::ok();
+        }
+        uint64_t bytes = 0;
+        int64_t length = 0;
+        if (!readGuestScalar(frame, receiver + 2U * sizeof(uint64_t), bytes) ||
+            !readGuestScalar(frame, receiver + 3U * sizeof(uint64_t), length) ||
+            length < 0 || length > (1 << 20)) {
+            return core::Status::ok();
+        }
+        payload.kind = ObjectKind::String;
+        payload.utf8Address = bytes;
+        if (bytes != 0) {
+            if (const auto* text = readableGuestBytes(
+                    frame, bytes, static_cast<size_t>(length));
+                text != nullptr) {
+                payload.text.assign(reinterpret_cast<const char*>(text),
+                                    static_cast<size_t>(length));
+            }
+        }
     }
 
     if (payload.kind == ObjectKind::String)

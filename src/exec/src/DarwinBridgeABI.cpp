@@ -74,6 +74,11 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         // and is therefore carried in v0-v3; the compositing operation uses x0.
         return cABI(Value::Void, {Value::Aggregate, Value::GPR});
     }
+    if (symbol == "DVTRunModalFirstLaunchRepair") {
+        // IDEApplication calls it with no arguments and consumes the
+        // DVTFirstLaunchRepairResult enum from x0.
+        return cABI(Value::GPR, {});
+    }
 
     if (symbolIsAny(symbol, {"TISCopyCurrentKeyboardInputSource",
                              "TISCopyInputMethodKeyboardLayoutOverride"})) {
@@ -264,8 +269,19 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     if (symbolIsAny(symbol, {"getpid", "getppid", "getuid", "geteuid", "getgid",
                              "getegid", "arc4random", "mach_absolute_time",
                              "mach_continuous_time", "pthread_self", "dlerror",
-                             "dispatch_get_main_queue", "dispatch_group_create"})) {
+                             "dispatch_get_main_queue", "dispatch_group_create",
+                             "__error", "_NSGetArgc", "_NSGetArgv",
+                             "_NSGetMachExecuteHeader",
+                             "pthread_main_np", "issetugid", "qos_class_self"})) {
         return cABI(Value::GPR, {});
+    }
+    if (symbolIsAny(symbol, {"pthread_get_stackaddr_np",
+                             "pthread_get_stacksize_np",
+                             "pthread_getspecific"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"pthread_setspecific", "pthread_key_init_np"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
     if (symbol == "getaddrinfo") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
@@ -305,8 +321,63 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     if (symbol == "mprotect") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
     }
-    if (symbol == "gettimeofday" || symbol == "clock_gettime") {
+    if (symbol == "gettimeofday" || symbol == "clock_gettime" ||
+        symbol == "clock_getres") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "nanosleep") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"strtol", "strtoll"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "strtold_l") {
+        return cABI(Value::FPR64, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "fopen") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "fclose") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "fread") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "fseek") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "ftell") return cABI(Value::GPR, {Value::GPR});
+    if (symbolIsAny(symbol, {"rewind", "flockfile", "funlockfile"})) {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbol == "putc") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "getline") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "stat") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "posix_spawn") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR,
+                                 Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "waitpid") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "sigaction") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "sigaltstack") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "asprintf") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR}, true);
+    }
+    if (symbol == "vsnprintf") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR}, true);
+    }
+    if (symbol == "sscanf") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR}, true);
+    }
+    if (symbol == "asl_log") {
+        return cABI(Value::Void,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR}, true);
     }
     if (symbol == "setenv") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
@@ -514,11 +585,22 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
 
-    if (symbolIsAny(symbol, {"asin", "cos", "exp2", "log10", "sin"})) {
+    if (symbolIsAny(symbol, {"asin", "cos", "exp", "exp2", "log", "log10",
+                             "log2", "sin"})) {
         return cABI(Value::FPR64, {Value::FPR64});
     }
-    if (symbolIsAny(symbol, {"atan2", "hypot", "pow"})) {
+    if (symbolIsAny(symbol, {"atan2", "fmod", "hypot", "pow", "remainder"})) {
         return cABI(Value::FPR64, {Value::FPR64, Value::FPR64});
+    }
+    if (symbolIsAny(symbol, {"cosf", "exp2f", "expf", "log10f", "log2f",
+                             "logf", "sinf"})) {
+        return cABI(Value::FPR32, {Value::FPR32});
+    }
+    if (symbolIsAny(symbol, {"fmodf", "remainderf"})) {
+        return cABI(Value::FPR32, {Value::FPR32, Value::FPR32});
+    }
+    if (symbol == "jn" || symbol == "yn") {
+        return cABI(Value::FPR64, {Value::GPR, Value::FPR64});
     }
 
     if (symbol == "FSEventStreamCreate") {
@@ -615,6 +697,106 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     if (symbol == "objc_setAssociatedObject") {
         return cABI(Value::Void,
                     {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+
+    // libobjc introspection surface imported directly by the Swift runtime.
+    if (symbolIsAny(symbol, {"class_getInstanceSize", "class_isMetaClass",
+                             "ivar_getOffset", "objc_retainBlock",
+                             "protocol_getName", "_objc_rootAutorelease"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"class_conformsToProtocol", "class_copyIvarList",
+                             "class_createInstance", "class_getClassMethod",
+                             "class_getMethodImplementation",
+                             "class_respondsToSelector", "class_setSuperclass",
+                             "class_addProtocol", "objc_getAssociatedObject",
+                             "objc_getProtocol", "objc_initWeak",
+                             "objc_lookUpClass", "object_setClass",
+                             "protocol_conformsToProtocol", "objc_constructInstance",
+                             "objc_readClassPair"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"objc_copyWeak", "objc_moveWeak",
+                             "_objc_realizeClassFromSwift",
+                             "objc_setHook_getClass", "objc_setHook_getImageName",
+                             "objc_setHook_lazyClassNamer"})) {
+        return cABI(Value::Void, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "objc_destructInstance" || symbol == "objc_addLoadImageFunc") {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbol == "objc_sync_enter" || symbol == "objc_sync_exit" ||
+        symbol == "object_dispose") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+
+    // libc++ runtime surface imported by the Swift runtime. String members
+    // return `this`; the two by-value returns use the AAPCS64 x8 hidden
+    // result pointer (the handler writes it and returns it in x0).
+    if (symbol == "_ZNSt3__112__next_primeEm") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "_ZNSt3__16thread20hardware_concurrencyEv") {
+        return cABI(Value::GPR, {});
+    }
+    if (symbolIsAny(symbol, {
+            "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKc",
+            "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6assignEPKc",
+            "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE9push_backEc",
+            "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEaSERKS5_",
+        })) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {
+            "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKcm",
+            "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEmc",
+            "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6insertEmPKc",
+            "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE7reserveEm",
+        })) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol ==
+        "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6insertEmPKcm") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"_ZNSt3__19to_stringEi", "_ZNSt3__19to_stringEj",
+                             "_ZNSt3__19to_stringEm", "_ZNSt3__19to_stringEy"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol ==
+        "_ZNSt3__1plIcNS_11char_traitsIcEENS_9allocatorIcEEEENS_12basic_stringIT_T0_T1_EEPKS6_RKS9_") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "_Znwm" || symbol == "__cxa_guard_acquire") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "_ZnwmSt11align_val_t") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "_ZdlPvm") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "_ZdlPvmSt11align_val_t") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "_ZdlPv" || symbol == "_ZdaPv") {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbol == "__cxa_guard_release" || symbol == "__cxa_guard_abort") {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbol == "__cxa_pure_virtual") {
+        return cABI(Value::Void, {});
+    }
+    if (symbol == "__cxa_demangle") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "__gxx_personality_v0") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR},
+                    true);
     }
 
     return {};

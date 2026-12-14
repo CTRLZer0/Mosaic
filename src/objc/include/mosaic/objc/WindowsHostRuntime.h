@@ -47,6 +47,18 @@ std::optional<ObjectiveCMethodResolution> resolveWindowsHostMethod(
     uint64_t receiver, uint64_t selector);
 core::Status dispatchWindowsHostRuntimeMessage(
     exec::AArch64GuestServiceCallFrame& frame, bool& handled);
+bool isWindowsObjCRuntimeSymbol(std::string_view symbolName);
+bool windowsObjCRuntimeSymbolTakesString(std::string_view symbolName);
+bool windowsObjCRuntimeSymbolReturnsString(std::string_view symbolName);
+// Executes a directly imported libobjc2 entry point. String arguments are
+// marshalled by the caller because only the runtime provider owns the guest
+// memory map. A non-empty stringResult asks the caller to publish the text
+// through its guest-readable arena.
+core::Status dispatchWindowsObjCRuntimeSymbol(
+    std::string_view symbolName,
+    exec::AArch64GuestServiceCallFrame& frame,
+    const std::string& stringArgument,
+    std::string& stringResult);
 bool retainWindowsHostObject(uint64_t object, uint64_t& result);
 bool getWindowsHostProperty(uint64_t object, uint64_t selector,
                             ptrdiff_t offset, bool atomic, uint64_t& result);

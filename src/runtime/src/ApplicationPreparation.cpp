@@ -52,6 +52,8 @@
 #include "windows/Win32LibObjCProvider.h"
 #include "windows/Win32LibSystemProvider.h"
 #include "windows/Win32PackageKitProvider.h"
+#include "windows/Win32DVTSystemPrerequisitesProvider.h"
+#include "windows/Win32LibCxxProvider.h"
 #endif
 
 namespace mosaic::runtime {
@@ -669,6 +671,24 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                         }
                         if (handled) return providerAddress;
                     }
+                    if ((dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32DVTSystemPrerequisitesInstallName(
+                            dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = context.translatedBridge != nullptr
+                            ? detail::bindWin32DVTSystemPrerequisitesProviderSymbol(
+                                  imported.name, *context.translatedBridge,
+                                  providerAddress, handled)
+                            : detail::resolveWin32DVTSystemPrerequisitesProviderSymbol(
+                                  imported.name, providerAddress, handled);
+                        if (!providerStatus) {
+                            context.bridgeFailure = providerStatus;
+                            return std::nullopt;
+                        }
+                        if (handled) return providerAddress;
+                    }
                     if (context.translatedBridge != nullptr &&
                         dependency.disposition == DependencyDisposition::HostForward &&
                         detail::isWin32LibObjCInstallName(dependency.targetInstallName)) {
@@ -706,6 +726,25 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                             if (!lazyStatus) { context.bridgeFailure = lazyStatus; return std::nullopt; }
                             return providerAddress;
                         }
+                    }
+                    if (context.translatedBridge != nullptr &&
+                        context.platformSystemProviderState != nullptr &&
+                        (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32LibCxxInstallName(dependency.targetInstallName)) {
+                        auto providerState = std::static_pointer_cast<
+                            detail::Win32LibSystemProviderState>(
+                                context.platformSystemProviderState);
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = detail::bindWin32LibCxxProviderSymbol(
+                            imported.name, *context.translatedBridge, providerState,
+                            providerAddress, handled);
+                        if (!providerStatus) {
+                            context.bridgeFailure = providerStatus;
+                            return std::nullopt;
+                        }
+                        if (handled) return providerAddress;
                     }
 #endif
                     if (context.translatedBridge != nullptr &&
@@ -763,6 +802,26 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                             symbol != exports.end()) {
                             return symbol->second;
                         }
+                    }
+                    // Import ordinals of -3 (flat namespace) carry no library
+                    // identity. The Swift runtime imports its Itanium
+                    // allocation functions that way, so route the libc++
+                    // surface by symbol before reporting a missing bridge.
+                    if (context.translatedBridge != nullptr &&
+                        context.platformSystemProviderState != nullptr) {
+                        auto providerState = std::static_pointer_cast<
+                            detail::Win32LibSystemProviderState>(
+                                context.platformSystemProviderState);
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus = detail::bindWin32LibCxxProviderSymbol(
+                            imported.name, *context.translatedBridge, providerState,
+                            providerAddress, handled);
+                        if (!providerStatus) {
+                            context.bridgeFailure = providerStatus;
+                            return std::nullopt;
+                        }
+                        if (handled) return providerAddress;
                     }
                     if (context.translatedBridge != nullptr) {
                         if (!imported.weakImport) {
