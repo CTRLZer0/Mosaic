@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Win32GuestSynchronization.h"
 
+#include <chrono>
 #include <condition_variable>
+#include <limits>
 #include <mutex>
 #include <new>
 #include <stdexcept>
@@ -16,6 +18,7 @@ constexpr int kEPERM = 1;
 constexpr int kENOMEM = 12;
 constexpr int kEBUSY = 16;
 constexpr int kEINVAL = 22;
+constexpr int kETIMEDOUT = 60;
 
 core::Status lockFailure(std::string_view operation) {
     return core::Status::error(core::StatusCode::InternalError,
@@ -106,6 +109,57 @@ struct Win32GuestSynchronization::Impl {
             return lockFailure("mutex erase");
         }
     }
+
+    core::Status conditionWaitInternal(
+        uint64_t conditionAddress, uint64_t mutexAddress,
+        const std::chrono::system_clock::time_point* deadline, int& result) {
+        std::shared_ptr<std::condition_variable_any> condition;
+        auto status = conditionFor(conditionAddress, condition, result);
+        if (!status || result != 0) return status;
+        std::shared_ptr<MutexState> mutex;
+        status = mutexFor(mutexAddress, false, mutex, result);
+        if (!status || result != 0) return status;
+
+        try {
+            std::lock_guard metadata(mutex->metadata);
+            if (mutex->destroyed || mutex->depth != 1 ||
+                mutex->owner != std::this_thread::get_id()) {
+                result = kEPERM;
+                return core::Status::ok();
+            }
+            mutex->owner = {};
+            mutex->depth = 0;
+        } catch (const std::system_error&) {
+            return lockFailure("condition wait metadata release");
+        }
+
+        try {
+            std::unique_lock nativeLock(mutex->native, std::adopt_lock);
+            bool timedOut = false;
+            if (deadline == nullptr) {
+                condition->wait(nativeLock);
+            } else {
+                timedOut = condition->wait_until(nativeLock, *deadline) ==
+                    std::cv_status::timeout;
+            }
+            {
+                std::lock_guard metadata(mutex->metadata);
+                if (mutex->destroyed) {
+                    result = kEINVAL;
+                    return core::Status::ok();
+                }
+                mutex->owner = std::this_thread::get_id();
+                mutex->depth = 1;
+            }
+            nativeLock.release();
+            // The mutex has been reacquired even when the deadline expired;
+            // ETIMEDOUT is the wait result, not a lock failure.
+            if (timedOut) result = kETIMEDOUT;
+            return core::Status::ok();
+        } catch (const std::system_error&) {
+            return lockFailure("condition wait");
+        }
+    }
 };
 
 Win32GuestSynchronization::Win32GuestSynchronization() : impl_(std::make_unique<Impl>()) {}
@@ -190,43 +244,39 @@ core::Status Win32GuestSynchronization::conditionBroadcast(uint64_t address, int
 
 core::Status Win32GuestSynchronization::conditionWait(
     uint64_t conditionAddress, uint64_t mutexAddress, int& result) {
-    std::shared_ptr<std::condition_variable_any> condition;
-    auto status = impl_->conditionFor(conditionAddress, condition, result);
-    if (!status || result != 0) return status;
-    std::shared_ptr<Impl::MutexState> mutex;
-    status = impl_->mutexFor(mutexAddress, false, mutex, result);
-    if (!status || result != 0) return status;
+    return impl_->conditionWaitInternal(conditionAddress, mutexAddress, nullptr, result);
+}
 
-    try {
-        std::lock_guard metadata(mutex->metadata);
-        if (mutex->destroyed || mutex->depth != 1 ||
-            mutex->owner != std::this_thread::get_id()) {
-            result = kEPERM;
-            return core::Status::ok();
-        }
-        mutex->owner = {};
-        mutex->depth = 0;
-    } catch (const std::system_error&) {
-        return lockFailure("condition wait metadata release");
-    }
-
-    try {
-        std::unique_lock nativeLock(mutex->native, std::adopt_lock);
-        condition->wait(nativeLock);
-        {
-            std::lock_guard metadata(mutex->metadata);
-            if (mutex->destroyed) {
-                result = kEINVAL;
-                return core::Status::ok();
-            }
-            mutex->owner = std::this_thread::get_id();
-            mutex->depth = 1;
-        }
-        nativeLock.release();
+core::Status Win32GuestSynchronization::conditionTimedWait(
+    uint64_t conditionAddress, uint64_t mutexAddress,
+    int64_t deadlineSeconds, int64_t deadlineNanoseconds, int& result) {
+    if (deadlineNanoseconds < 0 || deadlineNanoseconds >= 1'000'000'000) {
+        result = kEINVAL;
         return core::Status::ok();
-    } catch (const std::system_error&) {
-        return lockFailure("condition wait");
     }
+    // Convert the Darwin absolute timespec to a system_clock deadline with
+    // saturating arithmetic; a guest cannot overflow the host time point.
+    constexpr int64_t kNanosecondsPerSecond = 1'000'000'000;
+    constexpr int64_t kMaximum = (std::numeric_limits<int64_t>::max)();
+    constexpr int64_t kMinimum = (std::numeric_limits<int64_t>::min)();
+    int64_t totalNanoseconds = 0;
+    if (deadlineSeconds > kMaximum / kNanosecondsPerSecond) {
+        totalNanoseconds = kMaximum;
+    } else if (deadlineSeconds < kMinimum / kNanosecondsPerSecond) {
+        totalNanoseconds = kMinimum;
+    } else {
+        totalNanoseconds = deadlineSeconds * kNanosecondsPerSecond;
+        if (totalNanoseconds > kMaximum - deadlineNanoseconds) {
+            totalNanoseconds = kMaximum;
+        } else {
+            totalNanoseconds += deadlineNanoseconds;
+        }
+    }
+    const auto deadline = std::chrono::system_clock::time_point(
+        std::chrono::duration_cast<std::chrono::system_clock::duration>(
+            std::chrono::nanoseconds(totalNanoseconds)));
+    return impl_->conditionWaitInternal(conditionAddress, mutexAddress, &deadline,
+                                        result);
 }
 
 }  // namespace mosaic::runtime::detail

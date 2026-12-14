@@ -776,6 +776,18 @@ if(WIN32)
     add_test(NAME win32_libsystem_provider_contracts COMMAND mosaic_win32_libsystem_provider_test)
     set_tests_properties(win32_libsystem_provider_contracts PROPERTIES
         LABELS "runtime;compatibility;provider;unit;host")
+
+    add_executable(mosaic_win32_guest_synchronization_test
+        windows/win32_guest_synchronization_test.cpp)
+    target_link_libraries(mosaic_win32_guest_synchronization_test PRIVATE
+        mosaic::runtime mosaic::core)
+    target_include_directories(mosaic_win32_guest_synchronization_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/runtime/src")
+    mosaic_enable_warnings(mosaic_win32_guest_synchronization_test)
+    add_test(NAME win32_guest_synchronization_contracts
+        COMMAND mosaic_win32_guest_synchronization_test)
+    set_tests_properties(win32_guest_synchronization_contracts PROPERTIES
+        LABELS "runtime;compatibility;threads;unit;host")
 endif()
 
 add_executable(mosaic_win32_guest_return_arena_test

@@ -23,6 +23,14 @@ core::Status bindWin32CoreServicesProviderSymbol(
     uint64_t& guestAddress,
     bool& handled);
 
+// Data exports (Spotlight attribute-name constants) have no typed call bridge;
+// they resolve to a stable pointer slot and are reachable without a translated
+// bridge, like Foundation's data resolver.
+core::Status resolveWin32CoreServicesDataSymbol(
+    std::string_view symbolName,
+    uint64_t& guestAddress,
+    bool& handled);
+
 }  // namespace mosaic::runtime::detail
 
 #endif

@@ -10,12 +10,18 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <filesystem>
 #include <intrin.h>
 #include <io.h>
+#include <sys/stat.h>
 #include <limits>
 #include <memory>
 #include <new>
@@ -264,10 +270,30 @@ struct Win32PThreadRecord {
 struct Win32PThreadAttr {
     int detachState = 1;
     size_t stackSize = 0;
+    // Darwin records a QoS class on the attribute block; Mosaic honours the
+    // stored value only as far as its scheduler can (currently it is
+    // informational, like the accepted-but-ignored relative priority).
+    uint32_t qosClass = 0;
+    int relativePriority = 0;
 };
 
 struct DispatchToken {
     alignas(16) std::array<uint64_t, 2> value{0, 1};
+};
+
+// A Darwin DIR* is an opaque token the guest only passes back to
+// `readdir`/`closedir`; it is never dereferenced. `readdir` returns a pointer
+// into a per-stream guest buffer, matching Darwin's "valid until the next call
+// on the same stream" contract.
+struct Win32DirEntry {
+    std::string name;
+    uint8_t type = 0;
+};
+
+struct Win32DirectoryStream {
+    std::vector<Win32DirEntry> entries;
+    size_t next = 0;
+    uint64_t guestBuffer = 0;
 };
 
 struct Win32LibSystemProviderState {
@@ -344,6 +370,9 @@ struct Win32LibSystemProviderState {
     std::unordered_map<uint64_t, SavedJumpContext> jumpContexts;
     std::unordered_map<uint64_t, std::shared_ptr<Win32PThreadRecord>> pthreads;
     std::unordered_map<uint64_t, Win32PThreadAttr> pthreadAttrs;
+    std::unordered_map<uint64_t, std::shared_ptr<Win32DirectoryStream>> directories;
+    uint64_t nextDirectoryToken = 0x4d4f534149435f64ULL;  // "MOSAIC_d"
+    uint64_t errorMessageSlot = 0;
     Win32GuestDynamicLinker dynamicLinker;
     Win32LibCxxAbiState libCxxAbi;
 };
@@ -1354,6 +1383,13 @@ core::Status bindPThreadAttr(
                 return core::Status::ok();
             }
             found->second.stackSize = static_cast<size_t>(requested);
+        } else if (symbol == "pthread_attr_set_qos_class_np") {
+            // Darwin's QoS class is an advisory scheduling attribute. The value
+            // is recorded so a later thread start can observe it; the host
+            // scheduler has no equivalent class today.
+            found->second.qosClass = static_cast<uint32_t>(frame.generalPurpose[1]);
+            found->second.relativePriority =
+                static_cast<int>(frame.generalPurpose[2]);
         }
         frame.generalPurpose[0] = 0;
         return core::Status::ok();
@@ -1783,6 +1819,560 @@ core::Status bindPThreadTls(
         }, guestAddress);
 }
 
+// ---- POSIX file, directory and process surface ----------------------------
+//
+// Guest file descriptors are host CRT descriptors: `write`, `close` and the
+// stdio facade already share that convention, so a descriptor returned by
+// `open` is passed verbatim to `_read`, `_lseeki64` and `_close`. Paths pass
+// through verbatim as well, exactly like `fopen`: Mosaic does not translate the
+// Darwin filesystem namespace for translated guests yet.
+
+constexpr int kDarwinEPERM = 1;
+constexpr int kDarwinENOENT = 2;
+constexpr int kDarwinEBADF = 9;
+constexpr int kDarwinENOMEM = 12;
+constexpr int kDarwinEACCES = 13;
+constexpr int kDarwinEEXIST = 17;
+constexpr int kDarwinENOTDIR = 20;
+constexpr int kDarwinEISDIR = 21;
+constexpr int kDarwinEINVAL = 22;
+constexpr int kDarwinEMFILE = 24;
+constexpr int kDarwinENOSPC = 28;
+constexpr int kDarwinETIMEDOUT = 60;
+constexpr int kDarwinELOOP = 62;
+constexpr int kDarwinENOSYS = 78;
+
+constexpr uint16_t kDarwinSIFIFO = 0x1000;
+constexpr uint16_t kDarwinSIFCHR = 0x2000;
+constexpr uint16_t kDarwinSIFDIR = 0x4000;
+constexpr uint16_t kDarwinSIFREG = 0x8000;
+constexpr uint16_t kDarwinSIFLNK = 0xA000;
+
+// Darwin arm64 `struct stat` is 144 bytes; `struct dirent` is 1048 bytes with
+// `d_name` at offset 21.
+constexpr size_t kDarwinStatSize = 144;
+constexpr size_t kDarwinDirentSize = 1048;
+constexpr size_t kDarwinDirentNameOffset = 21;
+constexpr uint16_t kDarwinDirentRecordLength = 1048;
+constexpr size_t kDarwinDirentNameCapacity = kDarwinDirentSize -
+                                             kDarwinDirentNameOffset - 1;
+
+constexpr int kDarwinOAccMode = 0x3;
+constexpr int kDarwinOWriteOnly = 0x1;
+constexpr int kDarwinOReadWrite = 0x2;
+constexpr int kDarwinOAppend = 0x8;
+constexpr int kDarwinONoFollow = 0x100;
+constexpr int kDarwinOCreate = 0x200;
+constexpr int kDarwinOTruncate = 0x400;
+constexpr int kDarwinOExclusive = 0x800;
+constexpr int kDarwinODirectory = 0x100000;
+constexpr int kDarwinOCloExec = 0x1000000;
+
+constexpr uint32_t kDarwinInteractiveUid = 501;
+// macOS gives the first interactive user the "staff" group.
+constexpr uint32_t kDarwinInteractiveGid = 20;
+
+int darwinErrnoFromHost(int hostValue) noexcept {
+    // The CRT and Darwin agree on the ANSI C values that this layer produces;
+    // keep the mapping explicit so a host-specific value cannot leak through.
+    switch (hostValue) {
+        case EPERM: return kDarwinEPERM;
+        case ENOENT: return kDarwinENOENT;
+        case EBADF: return kDarwinEBADF;
+        case ENOMEM: return kDarwinENOMEM;
+        case EACCES: return kDarwinEACCES;
+        case EEXIST: return kDarwinEEXIST;
+        case ENOTDIR: return kDarwinENOTDIR;
+        case EISDIR: return kDarwinEISDIR;
+        case EINVAL: return kDarwinEINVAL;
+        case EMFILE: return kDarwinEMFILE;
+        case ENOSPC: return kDarwinENOSPC;
+        case ETIMEDOUT: return kDarwinETIMEDOUT;
+        case ELOOP: return kDarwinELOOP;
+        default: return hostValue;
+    }
+}
+
+bool hostPathIsDirectory(const std::string& path) noexcept {
+    const DWORD attributes = GetFileAttributesA(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES &&
+           (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+bool hostPathIsReparsePoint(const std::string& path) noexcept {
+    // GetFileAttributes reports the attributes of the link itself, so this is
+    // the "lstat" view of the entry.
+    const DWORD attributes = GetFileAttributesA(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES &&
+           (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+uint16_t darwinModeFromHost(uint16_t hostMode, bool symbolicLink) noexcept {
+    uint16_t mode = kDarwinSIFREG;
+    if (symbolicLink) {
+        mode = kDarwinSIFLNK;
+    } else if ((hostMode & _S_IFMT) == _S_IFDIR) {
+        mode = kDarwinSIFDIR;
+    } else if ((hostMode & _S_IFMT) == _S_IFCHR) {
+        mode = kDarwinSIFCHR;
+    } else if ((hostMode & _S_IFMT) == _S_IFIFO) {
+        mode = kDarwinSIFIFO;
+    }
+    const uint16_t type = mode;
+    mode |= 0444;
+    if ((hostMode & _S_IWRITE) != 0) mode |= 0200;
+    // Directories (and symbolic links, which Darwin reports as 0777) need
+    // their execute bits; test the saved type, not the perms-merged value.
+    if (type == kDarwinSIFDIR || type == kDarwinSIFLNK) mode |= 0111;
+    return mode;
+}
+
+// MSVC rejects an elaborated `struct __stat64` declaration inside a generic
+// lambda body (C3878); naming the CRT struct through a file-scope alias keeps
+// the provider bindings free of that parser workaround at every use site. The
+// alias is written with an explicit global qualifier because an unqualified
+// elaborated specifier inside `mosaic::runtime::detail` would declare a new,
+// incomplete nested `_stat64` tag instead of referring to the CRT's.
+using Win32HostStat = struct ::_stat64;
+
+void storeDarwinStat(uint8_t* out, const Win32HostStat& host,
+                     bool symbolicLink) noexcept {
+    std::memset(out, 0, kDarwinStatSize);
+    const auto put32 = [out](size_t offset, uint32_t value) {
+        std::memcpy(out + offset, &value, sizeof(value));
+    };
+    const auto put16 = [out](size_t offset, uint16_t value) {
+        std::memcpy(out + offset, &value, sizeof(value));
+    };
+    const auto put64 = [out](size_t offset, uint64_t value) {
+        std::memcpy(out + offset, &value, sizeof(value));
+    };
+    const uint16_t mode = darwinModeFromHost(host.st_mode, symbolicLink);
+    put32(0, static_cast<uint32_t>(host.st_dev));
+    put16(4, mode);
+    put16(6, mode == kDarwinSIFDIR ? 2 : 1);
+    put64(8, static_cast<uint64_t>(host.st_ino));
+    put32(16, kDarwinInteractiveUid);
+    put32(20, kDarwinInteractiveGid);
+    put32(24, static_cast<uint32_t>(host.st_dev));
+    const auto putTimespec = [&](size_t offset, int64_t seconds) {
+        put64(offset, static_cast<uint64_t>(seconds));
+        put64(offset + 8, 0);
+    };
+    putTimespec(32, static_cast<int64_t>(host.st_atime));
+    putTimespec(48, static_cast<int64_t>(host.st_mtime));
+    putTimespec(64, static_cast<int64_t>(host.st_ctime));
+    // Windows creation time is only reachable through the Win32 attribute
+    // APIs; zero is Darwin's "unknown" value instead of a fabricated time.
+    putTimespec(80, 0);
+    const uint64_t size = symbolicLink ? 0 : static_cast<uint64_t>(host.st_size);
+    put64(96, size);
+    put64(104, (size + 511U) / 512U);
+    put32(112, 4096);
+}
+
+uint8_t darwinDirentType(std::filesystem::file_type type) noexcept {
+    switch (type) {
+        case std::filesystem::file_type::fifo: return 1;       // DT_FIFO
+        case std::filesystem::file_type::character: return 2;  // DT_CHR
+        case std::filesystem::file_type::directory: return 4;  // DT_DIR
+        case std::filesystem::file_type::block: return 6;      // DT_BLK
+        case std::filesystem::file_type::regular: return 8;    // DT_REG
+        case std::filesystem::file_type::symlink: return 10;   // DT_LNK
+        case std::filesystem::file_type::socket: return 12;    // DT_SOCK
+        default: return 0;                                     // DT_UNKNOWN
+    }
+}
+
+/// Enumerates one directory for `opendir`. Returns 0 or a Darwin errno.
+int buildDirectoryEntries(const std::string& path,
+                          std::vector<Win32DirEntry>& entries) {
+    entries.clear();
+    entries.push_back({".", 4});
+    entries.push_back({"..", 4});
+    std::error_code error;
+    std::filesystem::directory_iterator iterator(path, error);
+    if (error) {
+        return error == std::errc::no_such_file_or_directory
+            ? kDarwinENOENT : darwinErrnoFromHost(error.value());
+    }
+    const std::filesystem::directory_iterator end;
+    while (iterator != end) {
+        std::error_code statusError;
+        const auto status = iterator->symlink_status(statusError);
+        const auto name = iterator->path().filename().u8string();
+        entries.push_back({
+            std::string(name.begin(), name.end()),
+            statusError ? uint8_t{0} : darwinDirentType(status.type())});
+        iterator.increment(error);
+        if (error) return darwinErrnoFromHost(error.value());
+    }
+    // Darwin leaves readdir order unspecified; sorting keeps guest output and
+    // tests deterministic.
+    std::sort(entries.begin() + 2, entries.end(),
+              [](const Win32DirEntry& left, const Win32DirEntry& right) {
+                  return left.name < right.name;
+              });
+    return 0;
+}
+
+const char* darwinErrorText(int value) noexcept {
+    switch (value) {
+        case kDarwinEPERM: return "Operation not permitted";
+        case kDarwinENOENT: return "No such file or directory";
+        case 5: return "Input/output error";
+        case kDarwinEBADF: return "Bad file descriptor";
+        case kDarwinENOMEM: return "Cannot allocate memory";
+        case kDarwinEACCES: return "Permission denied";
+        case kDarwinEEXIST: return "File exists";
+        case kDarwinENOTDIR: return "Not a directory";
+        case kDarwinEISDIR: return "Is a directory";
+        case kDarwinEINVAL: return "Invalid argument";
+        case kDarwinEMFILE: return "Too many open files";
+        case kDarwinENOSPC: return "No space left on device";
+        case kDarwinETIMEDOUT: return "Operation timed out";
+        case kDarwinELOOP: return "Too many levels of symbolic links";
+        case kDarwinENOSYS: return "Function not implemented";
+        default: return nullptr;
+    }
+}
+
+core::Status invalidGuestMemory(std::string_view operation) {
+    return core::Status::error(
+        core::StatusCode::InvalidFormat,
+        std::string(operation) + " touches unmapped guest memory");
+}
+
+core::Status bindPosixFileSurface(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress) {
+    const std::string symbol(bareSymbol(identity));
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [state, symbol](auto& frame) -> core::Status {
+            if (symbol == "open") {
+                std::string path;
+                auto status = readGuestCString(frame, frame.generalPurpose[0], path,
+                                               "open path");
+                if (!status) return status;
+                const int flags = static_cast<int>(frame.generalPurpose[1]);
+                const int mode = static_cast<int>(frame.generalPurpose[2]);
+                int hostFlags = _O_BINARY;
+                switch (flags & kDarwinOAccMode) {
+                    case 0: hostFlags |= _O_RDONLY; break;
+                    case kDarwinOWriteOnly: hostFlags |= _O_WRONLY; break;
+                    case kDarwinOReadWrite: hostFlags |= _O_RDWR; break;
+                    default:
+                        setDarwinErrno(state, kDarwinEINVAL);
+                        frame.generalPurpose[0] = ~uint64_t{0};
+                        return core::Status::ok();
+                }
+                if ((flags & kDarwinOAppend) != 0) hostFlags |= _O_APPEND;
+                if ((flags & kDarwinOCreate) != 0) hostFlags |= _O_CREAT;
+                if ((flags & kDarwinOTruncate) != 0) hostFlags |= _O_TRUNC;
+                if ((flags & kDarwinOExclusive) != 0) hostFlags |= _O_EXCL;
+                if ((flags & kDarwinOCloExec) != 0) hostFlags |= _O_NOINHERIT;
+                if ((flags & kDarwinONoFollow) != 0 &&
+                    hostPathIsReparsePoint(path)) {
+                    setDarwinErrno(state, kDarwinELOOP);
+                    frame.generalPurpose[0] = ~uint64_t{0};
+                    return core::Status::ok();
+                }
+                if ((flags & kDarwinODirectory) != 0 &&
+                    !hostPathIsDirectory(path)) {
+                    setDarwinErrno(state, hostPathIsReparsePoint(path) ||
+                            GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES
+                        ? kDarwinENOTDIR : kDarwinENOENT);
+                    frame.generalPurpose[0] = ~uint64_t{0};
+                    return core::Status::ok();
+                }
+                const int hostMode = _S_IREAD |
+                    (((mode & 0200) != 0 || (flags & kDarwinOCreate) == 0)
+                         ? _S_IWRITE : 0);
+                errno = 0;
+                const int descriptor = _open(path.c_str(), hostFlags, hostMode);
+                if (descriptor < 0) {
+                    setDarwinErrno(state, darwinErrnoFromHost(errno));
+                    frame.generalPurpose[0] = ~uint64_t{0};
+                    return core::Status::ok();
+                }
+                frame.generalPurpose[0] = static_cast<uint64_t>(descriptor);
+                return core::Status::ok();
+            }
+            if (symbol == "read") {
+                const int descriptor = static_cast<int>(frame.generalPurpose[0]);
+                size_t count = static_cast<size_t>(frame.generalPurpose[2]);
+                count = (std::min)(count, static_cast<size_t>(INT_MAX));
+                if (count == 0) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                auto* destination = writableGuestBytes(
+                    frame, frame.generalPurpose[1], count);
+                if (destination == nullptr) return invalidGuestMemory("read");
+                errno = 0;
+                const int result = _read(descriptor, destination,
+                                         static_cast<unsigned int>(count));
+                if (result < 0) {
+                    setDarwinErrno(state, darwinErrnoFromHost(errno));
+                    frame.generalPurpose[0] = ~uint64_t{0};
+                    return core::Status::ok();
+                }
+                frame.generalPurpose[0] = static_cast<uint64_t>(result);
+                return core::Status::ok();
+            }
+            if (symbol == "lseek") {
+                const int descriptor = static_cast<int>(frame.generalPurpose[0]);
+                const auto offset = static_cast<int64_t>(frame.generalPurpose[1]);
+                const int whence = static_cast<int>(frame.generalPurpose[2]);
+                if (whence < 0 || whence > 2) {
+                    setDarwinErrno(state, kDarwinEINVAL);
+                    frame.generalPurpose[0] = ~uint64_t{0};
+                    return core::Status::ok();
+                }
+                errno = 0;
+                const __int64 result = _lseeki64(descriptor, offset, whence);
+                if (result < 0) {
+                    setDarwinErrno(state, darwinErrnoFromHost(errno));
+                    frame.generalPurpose[0] = ~uint64_t{0};
+                    return core::Status::ok();
+                }
+                frame.generalPurpose[0] = static_cast<uint64_t>(result);
+                return core::Status::ok();
+            }
+            if (symbol == "fstat") {
+                Win32HostStat host {};
+                errno = 0;
+                if (_fstat64(static_cast<int>(frame.generalPurpose[0]), &host) != 0) {
+                    setDarwinErrno(state, darwinErrnoFromHost(errno));
+                    frame.generalPurpose[0] = ~uint64_t{0};
+                    return core::Status::ok();
+                }
+                auto* out = writableGuestBytes(
+                    frame, frame.generalPurpose[1], kDarwinStatSize);
+                if (out == nullptr) return invalidGuestMemory("fstat");
+                storeDarwinStat(out, host, false);
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            // stat / lstat
+            std::string path;
+            auto status = readGuestCString(frame, frame.generalPurpose[0], path,
+                                           "stat path");
+            if (!status) return status;
+            Win32HostStat host {};
+            errno = 0;
+            if (_stat64(path.c_str(), &host) != 0) {
+                setDarwinErrno(state, darwinErrnoFromHost(errno));
+                frame.generalPurpose[0] = ~uint64_t{0};
+                return core::Status::ok();
+            }
+            const bool symbolicLink =
+                symbol == "lstat" && hostPathIsReparsePoint(path);
+            auto* out = writableGuestBytes(
+                frame, frame.generalPurpose[1], kDarwinStatSize);
+            if (out == nullptr) return invalidGuestMemory(symbol);
+            storeDarwinStat(out, host, symbolicLink);
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+core::Status bindPosixDirectorySurface(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress) {
+    const std::string symbol(bareSymbol(identity));
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [state, symbol](auto& frame) -> core::Status {
+            if (symbol == "opendir") {
+                std::string path;
+                auto status = readGuestCString(frame, frame.generalPurpose[0],
+                                               path, "opendir path");
+                if (!status) return status;
+                if (!hostPathIsDirectory(path)) {
+                    const DWORD attributes = GetFileAttributesA(path.c_str());
+                    setDarwinErrno(state,
+                                   attributes == INVALID_FILE_ATTRIBUTES
+                                       ? kDarwinENOENT : kDarwinENOTDIR);
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                std::vector<Win32DirEntry> entries;
+                const int failure = buildDirectoryEntries(path, entries);
+                if (failure != 0) {
+                    setDarwinErrno(state, failure);
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                auto stream = std::make_shared<Win32DirectoryStream>();
+                stream->entries = std::move(entries);
+                std::lock_guard lock(state->mutex);
+                const uint64_t token = state->nextDirectoryToken++;
+                state->directories.emplace(token, std::move(stream));
+                frame.generalPurpose[0] = token;
+                return core::Status::ok();
+            }
+            if (symbol == "readdir") {
+                std::shared_ptr<Win32DirectoryStream> stream;
+                {
+                    std::lock_guard lock(state->mutex);
+                    const auto found = state->directories.find(
+                        frame.generalPurpose[0]);
+                    if (found != state->directories.end()) stream = found->second;
+                }
+                if (stream == nullptr) {
+                    setDarwinErrno(state, kDarwinEBADF);
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                if (stream->next >= stream->entries.size()) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                const auto& entry = stream->entries[stream->next++];
+                if (stream->guestBuffer == 0) {
+                    stream->guestBuffer =
+                        state->primitives.allocateGuestMemory(kDarwinDirentSize);
+                    if (stream->guestBuffer == 0) {
+                        setDarwinErrno(state, kDarwinENOMEM);
+                        frame.generalPurpose[0] = 0;
+                        return core::Status::ok();
+                    }
+                }
+                auto* out = writableGuestBytes(
+                    frame, stream->guestBuffer, kDarwinDirentSize);
+                if (out == nullptr) return invalidGuestMemory("readdir");
+                std::memset(out, 0, kDarwinDirentSize);
+                const uint64_t seekOffset = static_cast<uint64_t>(stream->next);
+                std::memcpy(out + 8, &seekOffset, sizeof(seekOffset));
+                const uint16_t recordLength = kDarwinDirentRecordLength;
+                std::memcpy(out + 16, &recordLength, sizeof(recordLength));
+                const uint16_t nameLength = static_cast<uint16_t>(
+                    (std::min)(entry.name.size(), kDarwinDirentNameCapacity));
+                std::memcpy(out + 18, &nameLength, sizeof(nameLength));
+                out[20] = entry.type;
+                std::memcpy(out + kDarwinDirentNameOffset, entry.name.data(),
+                            nameLength);
+                frame.generalPurpose[0] = stream->guestBuffer;
+                return core::Status::ok();
+            }
+            // closedir
+            uint64_t buffer = 0;
+            {
+                std::lock_guard lock(state->mutex);
+                const auto found = state->directories.find(frame.generalPurpose[0]);
+                if (found == state->directories.end()) {
+                    setDarwinErrno(state, kDarwinEBADF);
+                    frame.generalPurpose[0] = ~uint64_t{0};
+                    return core::Status::ok();
+                }
+                buffer = found->second->guestBuffer;
+                state->directories.erase(found);
+            }
+            if (buffer != 0) state->primitives.releaseGuestMemory(buffer);
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+core::Status bindPosixProcessSurface(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t& guestAddress) {
+    const std::string symbol(bareSymbol(identity));
+    return bindWin32ProviderCall("libSystem", identity, bridge,
+        [state, symbol](auto& frame) -> core::Status {
+            if (symbol == "getgid") {
+                frame.generalPurpose[0] = kDarwinInteractiveGid;
+                return core::Status::ok();
+            }
+            if (symbol == "seteuid" || symbol == "setegid") {
+                // Mosaic models one interactive identity. Changing to that
+                // identity is a no-op success; any other identity change would
+                // be a privilege operation the host cannot honour.
+                const uint64_t current = symbol == "seteuid"
+                    ? kDarwinInteractiveUid : kDarwinInteractiveGid;
+                if (frame.generalPurpose[0] == current) {
+                    frame.generalPurpose[0] = 0;
+                } else {
+                    setDarwinErrno(state, kDarwinEPERM);
+                    frame.generalPurpose[0] = ~uint64_t{0};
+                }
+                return core::Status::ok();
+            }
+            if (symbol == "fork" || symbol == "execl") {
+                // A translated guest cannot fork its address space or replace
+                // itself with a Darwin image. ENOSYS is Darwin's own answer for
+                // an unavailable system service and lets callers fall back.
+                setDarwinErrno(state, kDarwinENOSYS);
+                frame.generalPurpose[0] = ~uint64_t{0};
+                return core::Status::ok();
+            }
+            if (symbol == "dup2") {
+                // The CRT returns 0 on success; Darwin returns the new
+                // descriptor, which callers use directly.
+                const int target = static_cast<int>(frame.generalPurpose[1]);
+                errno = 0;
+                if (_dup2(static_cast<int>(frame.generalPurpose[0]), target) != 0) {
+                    setDarwinErrno(state, darwinErrnoFromHost(errno));
+                    frame.generalPurpose[0] = ~uint64_t{0};
+                    return core::Status::ok();
+                }
+                frame.generalPurpose[0] = static_cast<uint64_t>(target);
+                return core::Status::ok();
+            }
+            if (symbol == "pipe") {
+                auto* out = writableGuestBytes(frame, frame.generalPurpose[0],
+                                               2 * sizeof(int32_t));
+                if (out == nullptr) return invalidGuestMemory("pipe");
+                int descriptors[2] = {-1, -1};
+                errno = 0;
+                if (_pipe(descriptors, 4096, _O_BINARY) != 0) {
+                    setDarwinErrno(state, darwinErrnoFromHost(errno));
+                    frame.generalPurpose[0] = ~uint64_t{0};
+                    return core::Status::ok();
+                }
+                std::memcpy(out, descriptors, sizeof(descriptors));
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "strerror") {
+                const int value = static_cast<int>(frame.generalPurpose[0]);
+                if (state->errorMessageSlot == 0) {
+                    state->errorMessageSlot =
+                        state->primitives.allocateGuestMemory(256);
+                    if (state->errorMessageSlot == 0) {
+                        frame.generalPurpose[0] = 0;
+                        return core::Status::ok();
+                    }
+                }
+                auto* out = writableGuestBytes(frame, state->errorMessageSlot, 256);
+                if (out == nullptr) return invalidGuestMemory("strerror");
+                std::string text;
+                if (const char* known = darwinErrorText(value); known != nullptr) {
+                    text = known;
+                } else {
+                    text = "Unknown error: " + std::to_string(value);
+                }
+                std::memset(out, 0, 256);
+                std::memcpy(out, text.data(), (std::min)(text.size(), size_t{255}));
+                frame.generalPurpose[0] = state->errorMessageSlot;
+                return core::Status::ok();
+            }
+            // asl_vlog: deprecated ASL. Client and message objects are not
+            // modelled, and the call has no failure channel, so it is a no-op.
+            static std::atomic<bool> reportedOnce{false};
+            if (!reportedOnce.exchange(true)) {
+                core::logMessage(
+                    core::LogLevel::Debug, "asl",
+                    "guest used the deprecated ASL logging API; messages are not forwarded");
+            }
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
 core::Status bindWin32LibSystemProviderSymbol(
     std::string_view symbolName,
     exec::AArch64HostCallBridge& bridge,
@@ -1977,8 +2567,21 @@ core::Status bindWin32LibSystemProviderSymbol(
     if (symbol == "pthread_attr_init" || symbol == "pthread_attr_destroy" ||
         symbol == "pthread_attr_setdetachstate" || symbol == "pthread_attr_setstacksize" ||
         symbol == "pthread_attr_setinheritsched" || symbol == "pthread_attr_setschedpolicy" ||
-        symbol == "pthread_attr_setschedparam") {
+        symbol == "pthread_attr_setschedparam" ||
+        symbol == "pthread_attr_set_qos_class_np") {
         return bindPThreadAttr(symbolName, bridge, state, guestAddress);
+    }
+    if (symbol == "open" || symbol == "read" || symbol == "lseek" ||
+        symbol == "stat" || symbol == "lstat" || symbol == "fstat") {
+        return bindPosixFileSurface(symbolName, bridge, state, guestAddress);
+    }
+    if (symbol == "opendir" || symbol == "readdir" || symbol == "closedir") {
+        return bindPosixDirectorySurface(symbolName, bridge, state, guestAddress);
+    }
+    if (symbol == "getgid" || symbol == "seteuid" || symbol == "setegid" ||
+        symbol == "fork" || symbol == "execl" || symbol == "dup2" ||
+        symbol == "pipe" || symbol == "strerror" || symbol == "asl_vlog") {
+        return bindPosixProcessSurface(symbolName, bridge, state, guestAddress);
     }
     if (symbol == "timezone") {
         guestAddress = reinterpret_cast<uint64_t>(&state->timezoneData.timezoneSecondsWest);
@@ -2102,6 +2705,27 @@ core::Status bindWin32LibSystemProviderSymbol(
     if (symbol == "clock_gettime" || symbol == "clock_getres") {
         return bindClockSymbols(symbolName, bridge, guestAddress);
     }
+    if (symbol == "time") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // POSIX time(2): seconds since the epoch, optionally stored
+                // through tloc. Darwin's time_t is a signed 64-bit long.
+                const auto seconds = static_cast<int64_t>(std::time(nullptr));
+                const uint64_t destination = frame.generalPurpose[0];
+                if (destination != 0) {
+                    auto* slot = writableGuestBytes(frame, destination,
+                                                    sizeof(seconds));
+                    if (slot == nullptr) {
+                        return core::Status::error(
+                            core::StatusCode::InvalidFormat,
+                            "time touches unmapped guest memory");
+                    }
+                    std::memcpy(slot, &seconds, sizeof(seconds));
+                }
+                frame.generalPurpose[0] = static_cast<uint64_t>(seconds);
+                return core::Status::ok();
+            }, guestAddress);
+    }
     if (symbol == "nanosleep") {
         return bindNanosleep(symbolName, bridge, guestAddress);
     }
@@ -2187,17 +2811,7 @@ core::Status bindWin32LibSystemProviderSymbol(
             }, guestAddress);
     }
     if (symbol == "stat") {
-        return bindWin32ProviderCall("libSystem", symbolName, bridge,
-            [state](auto& frame) {
-                if (frame.generalPurpose[1] != 0) {
-                    auto* buffer = writableGuestBytes(
-                        frame, frame.generalPurpose[1], 144);
-                    if (buffer != nullptr) std::memset(buffer, 0, 144);
-                }
-                setDarwinErrno(state, 2);  // ENOENT
-                frame.generalPurpose[0] = ~uint64_t{0};
-                return core::Status::ok();
-            }, guestAddress);
+        return bindPosixFileSurface(symbolName, bridge, state, guestAddress);
     }
     if (symbol == "posix_spawn") {
         return bindWin32ProviderCall("libSystem", symbolName, bridge,

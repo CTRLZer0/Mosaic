@@ -345,6 +345,29 @@ core::Status bindThreadPrimitive(std::string_view identity, exec::AArch64HostCal
             frame.generalPurpose[0] = static_cast<uint64_t>(result);
             return core::Status::ok();
         }
+        if (symbol == "pthread_cond_timedwait") {
+            const uint64_t condition = frame.generalPurpose[0];
+            const uint64_t mutex = frame.generalPurpose[1];
+            const uint64_t deadlineAddress = frame.generalPurpose[2];
+            if (condition == 0 || mutex == 0 || deadlineAddress == 0 ||
+                writableGuestBytes(frame, condition, 1) == nullptr ||
+                writableGuestBytes(frame, mutex, 1) == nullptr) {
+                frame.generalPurpose[0] = kEINVAL;
+                return core::Status::ok();
+            }
+            // Darwin timespec: int64 tv_sec followed by int64 tv_nsec.
+            const auto* bytes = readableGuestBytes(frame, deadlineAddress, 16);
+            if (bytes == nullptr) return invalidMemory(symbol);
+            int64_t seconds = 0;
+            int64_t nanoseconds = 0;
+            std::memcpy(&seconds, bytes, sizeof(seconds));
+            std::memcpy(&nanoseconds, bytes + sizeof(seconds), sizeof(nanoseconds));
+            auto status = state.synchronization.conditionTimedWait(
+                condition, mutex, seconds, nanoseconds, result);
+            if (!status) return status;
+            frame.generalPurpose[0] = static_cast<uint64_t>(result);
+            return core::Status::ok();
+        }
         return core::Status::error(core::StatusCode::Unsupported,
                                    "unsupported translated pthread primitive: " + symbol);
     }, guestAddress);
@@ -506,7 +529,8 @@ core::Status Win32LibSystemPrimitives::bind(
     if (symbol == "fputc" || symbol == "fputs" || symbol == "vfprintf")
         return bindDiagnosticStdio(symbolName, bridge, guestAddress);
     if (symbol == "pthread_self" || symbol == "pthread_mach_thread_np" ||
-        symbol == "pthread_cond_broadcast" || symbol == "pthread_cond_wait")
+        symbol == "pthread_cond_broadcast" || symbol == "pthread_cond_wait" ||
+        symbol == "pthread_cond_timedwait")
         return bindThreadPrimitive(symbolName, bridge, *impl_, guestAddress);
     if (symbol == "malloc" || symbol == "calloc" || symbol == "realloc" ||
         symbol == "free" || symbol == "aligned_alloc" || symbol == "malloc_size") {

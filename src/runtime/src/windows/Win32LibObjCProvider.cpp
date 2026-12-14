@@ -206,6 +206,15 @@ core::Status bindWin32LibObjCProviderCall(
             return dispatchInitializer(frame, appKit);
         }, guestAddress, true);
     }
+    if (symbol == "objc_alloc") {
+        // Darwin's objc_alloc(cls) is the documented equivalent of
+        // class_createInstance(cls, 0), so it shares objc_allocWithZone's
+        // behaviour for a translated guest.
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [&appKit](auto& frame) {
+            frame.generalPurpose[0] = allocateProviderObject(appKit, frame.generalPurpose[0]);
+            return core::Status::ok();
+        }, guestAddress);
+    }
     if (symbol == "objc_allocWithZone") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [&appKit](auto& frame) {
             frame.generalPurpose[0] = allocateProviderObject(appKit, frame.generalPurpose[0]);

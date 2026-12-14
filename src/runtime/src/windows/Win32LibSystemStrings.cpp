@@ -5,6 +5,7 @@
 #if defined(_WIN32)
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <string>
 
@@ -241,6 +242,86 @@ core::Status bindWin32LibSystemString(
     if (symbol == "strdup" || symbol == "strndup")
         return bindDuplicate(symbolName, bridge, heap, guestAddress);
     if (symbol == "strnlen") return bindLength(symbolName, bridge, guestAddress);
+    if (symbol == "strlcpy") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge, [](auto& frame) {
+            const uint64_t destination = frame.generalPurpose[0];
+            std::string source;
+            auto status = readGuestCString(frame, frame.generalPurpose[1], source,
+                                           "strlcpy source");
+            if (!status) return status;
+            const auto capacity = static_cast<size_t>(frame.generalPurpose[2]);
+            if (capacity != 0) {
+                // BSD strlcpy always terminates a non-empty buffer and never
+                // writes more than capacity bytes, even when truncating.
+                const size_t copied = (std::min)(source.size(), capacity - 1U);
+                status = copyString(frame, destination,
+                                    std::string_view(source).substr(0, copied),
+                                    copied + 1U, "strlcpy");
+                if (!status) return status;
+            }
+            frame.generalPurpose[0] = source.size();
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "strsep") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge, [](auto& frame) {
+            auto* slot = writableGuestBytes(frame, frame.generalPurpose[0],
+                                            sizeof(uint64_t));
+            if (slot == nullptr) return invalidMemory("strsep");
+            uint64_t current = 0;
+            std::memcpy(&current, slot, sizeof(current));
+            if (current == 0) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            std::string remaining;
+            auto status = readGuestCString(frame, current, remaining, "strsep subject");
+            if (!status) return status;
+            std::string delimiters;
+            status = readGuestCString(frame, frame.generalPurpose[1], delimiters,
+                                      "strsep delimiters");
+            if (!status) return status;
+            const auto delimiter = remaining.find_first_of(delimiters);
+            uint64_t next = 0;
+            if (delimiter != std::string::npos) {
+                // strsep replaces the first delimiter with NUL in place and
+                // advances the caller's cursor past it.
+                auto* terminator = writableGuestBytes(frame, current + delimiter, 1);
+                if (terminator == nullptr) return invalidMemory("strsep");
+                *terminator = 0;
+                if (delimiter + 1 < remaining.size()) {
+                    next = current + delimiter + 1;
+                }
+            }
+            std::memcpy(slot, &next, sizeof(next));
+            frame.generalPurpose[0] = current;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "strcasestr") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge, [](auto& frame) {
+            const uint64_t haystackAddress = frame.generalPurpose[0];
+            std::string haystack;
+            auto status = readGuestCString(frame, haystackAddress, haystack,
+                                           "strcasestr haystack");
+            if (!status) return status;
+            std::string needle;
+            status = readGuestCString(frame, frame.generalPurpose[1], needle,
+                                      "strcasestr needle");
+            if (!status) return status;
+            const auto fold = [](char value) {
+                return static_cast<char>(
+                    std::tolower(static_cast<unsigned char>(value)));
+            };
+            const auto found = std::search(
+                haystack.begin(), haystack.end(), needle.begin(), needle.end(),
+                [&](char left, char right) { return fold(left) == fold(right); });
+            frame.generalPurpose[0] = found == haystack.end()
+                ? 0
+                : haystackAddress + static_cast<uint64_t>(found - haystack.begin());
+            return core::Status::ok();
+        }, guestAddress);
+    }
     if (symbol == "strcat" || symbol == "strncat")
         return bindConcatenate(symbolName, bridge, guestAddress);
     handled = false;

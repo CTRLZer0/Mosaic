@@ -204,8 +204,11 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     }
 
     if (symbol == "strlen") return cABI(Value::GPR, {Value::GPR});
+    // POSIX time(2): time_t is a 64-bit long on Darwin arm64 and the argument
+    // is an optional out-pointer.
+    if (symbol == "time") return cABI(Value::GPR, {Value::GPR});
     if (symbolIsAny(symbol, {"strcmp", "strchr", "strrchr", "strstr", "strcpy",
-                             "strcat"})) {
+                             "strcasestr", "strsep", "strcat"})) {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
     if (symbolIsAny(symbol, {"strncmp", "memcmp", "strncpy", "strncat", "strlcpy",
@@ -352,6 +355,41 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
     }
     if (symbol == "stat") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "fstat" || symbol == "lstat") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"opendir", "readdir", "closedir",
+                             "pipe", "seteuid", "setegid", "strerror",
+                             "MDQueryGetResultCount"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    // `void globfree(glob_t *)`, `void MDQueryStop(MDQueryRef)` and the
+    // MDQuery update-enable/disable calls return nothing; declaring a GPR
+    // result would make the executor publish a value the callee never wrote.
+    if (symbolIsAny(symbol, {"globfree", "MDQueryStop", "MDQueryEnableUpdates",
+                             "MDQueryDisableUpdates"})) {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"dup2", "MDItemCopyAttribute",
+                             "MDItemCopyAttributes", "MDItemCopyAttributesBulk",
+                             "MDQueryExecute", "MDQueryGetResultAtIndex"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "MDQueryGetAttributeValueOfResultAtIndex") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "pthread_attr_set_qos_class_np") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "glob" || symbol == "MDQueryCreate") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "asl_vlog") {
+        return cABI(Value::Void,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "fork") return cABI(Value::GPR, {});
+    if (symbol == "execl") return cABI(Value::GPR, {Value::GPR, Value::GPR}, true);
     if (symbol == "posix_spawn") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR,
                                  Value::GPR, Value::GPR, Value::GPR});
@@ -413,6 +451,9 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     }
     if (symbol == "pthread_cond_broadcast") return cABI(Value::GPR, {Value::GPR});
     if (symbol == "pthread_cond_wait") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "pthread_cond_timedwait") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
     if (symbol == "pthread_mach_thread_np") return cABI(Value::GPR, {Value::GPR});
     if (symbol == "pthread_getname_np") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});

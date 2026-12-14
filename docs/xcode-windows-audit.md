@@ -49,15 +49,15 @@ foundation `URLResourceKey.swift`, `NSLocale.swift`, `NSCalendar.swift`,
 `Source/externs.m`). They resolve to ObjC `NSString` objects, not CFStrings,
 because the imported type is `NSString *`.
 
-## Full closure: 74,152 unresolved imports, 584 roots, exit 0
+## Full closure: 73,738 unresolved imports, 584 roots, exit 0
 
 Top providers (rows = distinct `(image, symbol)` imports):
 
 | Provider | Missing |
 |---|---:|
 | `@rpath/MSUI.framework/MSUI` (SwiftUI) | 27,027 |
-| `@rpath/MSys.framework/MSys` (libSystem facade) | 4,532 |
 | `@rpath/MosaicAppKitCompat.framework/MosaicAppKitCompat` | 4,412 |
+| `@rpath/MSys.framework/MSys` (libSystem facade) | 4,140 |
 | `@rpath/MY.framework/MY` (Foundation) | 4,109 |
 | `Combine` | 3,203 |
 | `@rpath/Ganache.framework/Versions/A/Ganache` | 2,588 |
@@ -77,44 +77,46 @@ not a missing host implementation.
 
 `--execute` now reaches Xcode's `LC_MAIN`. Classification: **missing symbol in a
 dynamically loaded guest image** (not a host crash, planner failure or guest
-crash after entry).
+crash after entry). The process then faults (`0xC0000005`) in Xcode's own
+"Error loading required libraries" path, after the missing symbol was reported.
 
 ```
 libSystem: dlopen(@rpath/Frameworks/libIDEApplicationLoader.dylib) failed:
-ARM64 DBT host/compatibility import requires a typed bridge: _MDItemCopyAttribute
+ARM64 DBT host/compatibility import requires a typed bridge:
+_$s10Foundation3URLV13DirectoryHintO13inferFromPathyA2EmFWC
 (imported by ...\Contents\SharedFrameworks\DebugSymbolsDT.framework\Versions\A\DebugSymbolsDT)
 ```
 Xcode's main executable is a thin launcher: `libIDEApplicationLoader.dylib`
 links AppKit, `DVTFoundation`, `DVTUserInterfaceKit` and `IDEKit`. The audit
 already planned all of them as Phase F roots, so this is not an engine gap.
-
 Chained fixups have no lazy path — `mach_o/ChainedFixups.cpp` in dyld contains
 the bind enumeration (`forEachBindTarget`) and zero occurrences of "lazy" — so
 every strong import of every loaded image must bind before the load returns.
 
 ### The first image in the way is small
 
-`DebugSymbolsDT` has 46 unresolved imports:
+`DebugSymbolsDT` is down from 46 to 6 unresolved imports:
 
-| Subsystem | Count | Examples |
+| Subsystem | Count | Symbols |
 |---|---:|---|
-| POSIX (`MSys`) | 25 | `open`, `read`, `opendir`, `readdir`, `glob`, `fork`, `execl`, `time`, `lstat`, `strlcpy`, `strsep`, `asl_vlog` |
-| Spotlight (`MJ`) | 11 | `MDItemCopyAttribute(s)`, `MDItemCopyAttributesBulk`, `MDItemCreateWithURL`, `MDQuery*` |
-| Spotlight data (`MJ`) | 6 | `kMDItemPath`, `kMDQueryDidFinishNotification`, … |
-| Swift `URL` (`MY`) | 4 | `URL.appending(path:directoryHint:)`, `DirectoryHint` metadata |
+| Swift `URL` (`MY`) | 4 | `URL.appending(path:directoryHint:)`, `URL.appending(components:directoryHint:)`, `URL.DirectoryHint` metadata accessor, `inferFromPath` case constructor |
+| POSIX (`MSys`) | 2 | `glob`, `globfree` |
 
-None of the 25 POSIX symbols has an implementation in any Win32 provider;
-`read`/`write`/`open` only have pre-registered ABIs in `DarwinBridgeABI.cpp`.
-The Win32 guest therefore has no POSIX file, directory, time, process or ASL
-layer at all.
+The Spotlight and POSIX gaps that blocked this image are now covered by the
+Win32 providers (see `Closed since the baseline`). The Swift symbols are not
+exported by the Swift 5.0 back-deployment overlay that ships in Xcode's
+toolchain, and the bundle contains no Swift 6.x Foundation overlay or dyld
+cache. They are genuine Swift metadata/ABI surface: a C stand-in would have to
+synthesize a nominal type descriptor and the `URL` struct layout, which the
+audit-first rule forbids.
 
 ### Behind it, the IDE frameworks
 
 | Image | Distinct unresolved imports |
 |---|---:|
-| `IDEKit` | 1,824 |
-| `DVTUserInterfaceKit` | 1,317 |
-| `DVTFoundation` | 880 |
+| `IDEKit` | 1,820 |
+| `DVTUserInterfaceKit` | 1,155 |
+| `DVTFoundation` | 830 |
 
 (The sets overlap; a symbol imported by two of these images is one fixup each.)
 
@@ -145,21 +147,29 @@ Recommended order: 3 → 2 → 1.
 
 ## Work queue, by subsystem
 
-1. **POSIX layer for Win32 guests (MSys, 4,532).** Guest file-descriptor table,
-   POSIX→Win32 flag translation, `.`/`..` filtering for `readdir`, `fork`/`exec`
-   semantics (or an explicit fail-closed policy), `glob`, `strlcpy`/`strsep`,
-   `time`, ASL. `read`/`write`/`open` ABIs already exist in
-   `DarwinBridgeABI.cpp`, so the gap is the implementation, not the contract.
-2. **Spotlight metadata (MJ, 12 functions + 6 constants).** No index exists on
-   Windows: `MDItemCopyAttribute` → `NULL`, `MDItemCopyAttributes` → empty
-   dictionary, `MDQueryGetResultCount` → 0 is the documented "unavailable"
-   answer rather than a stub that lies.
-3. **LaunchServices / UTType / Carbon (MJ, 139 app-wide).** `LSApplicationProxy`
-   and friends are model classes; `LSCopy*` can answer from the installed
-   application set.
+1. **POSIX layer for Win32 guests (MSys, 4,140).** The file, directory, identity,
+   process, string and condition-wait surface is implemented (`open`/`read`/`lseek`,
+   `stat`/`lstat`/`fstat`, `opendir`/`readdir`/`closedir`, `getgid`,
+   `seteuid`/`setegid`, `strerror`, `dup2`, `pipe`, fail-closed `fork`/`execl`,
+   `asl_vlog`, `strlcpy`, `strsep`, `strcasestr`, `time`,
+   `pthread_cond_timedwait`). Deferred: `glob`/`globfree` (host pathname
+   expansion).
+2. **Spotlight metadata (MJ).** Closed for the launch layer: `MDItemCopyAttribute(s)`
+   and the bulk SPI answer `NULL`, queries execute against the empty
+   (indexing-disabled) store with zero results, and data slots use the real
+   `kMDItemPath` attribute CFString plus NULL slots for unpublished keys.
+3. **LaunchServices / UTType / Carbon (MJ, 239 app-wide).** Remaining rows are
+   dominated by `kUTTagClass*`/`kUTType*` data, `UTTypeCreatePreferredIdentifierForTag`,
+   `UTTypeConformsTo`, `UTTypeCopyPreferredTagWithClass`, `LSApplicationRecord`/
+   `LSApplicationWorkspace` classes and private `_LS*` calls, plus the deprecated
+   `FSEventStreamScheduleWithRunLoop`/`UnscheduleFromRunLoop` pair and Carbon
+   `AESendMessage`. `LSCopy*` can answer from the installed application set.
 4. **Swift overlays.** The Swift 5.0 back-deployment overlays cover the launch
-   layer; newer overlays (`os.Logger`, 334 newer Foundation symbols) still have
-   no source. Gate: an arm64 Swift 6.x overlay build.
+   layer; the 4 `DebugSymbolsDT` symbols (`URL.appending(path:directoryHint:)`,
+   `URL.appending(components:directoryHint:)`, `URL.DirectoryHint` metadata and
+   `inferFromPath`) exist only in a Swift 6.x Foundation overlay, which is not
+   in the Xcode bundle (only `swift-5.0` and a `swift-6.2` Span shim are).
+   Gate: an arm64 Swift 6.x overlay build or dyld-cache extraction.
 5. **SwiftUI / Combine metadata + surface (MSUI 27,027).** The wall; see the
    options above.
 6. **AppKit compatibility (4,412).** Existing `MosaicAppKitCompat`; needed for
@@ -176,6 +186,8 @@ Xcode-specific branches were added.
 | Subsystem | Symbols | Where |
 |---|---|---|
 | libobjc | `objc_allocWithZone`, `objc_storeStrong/Weak`, `objc_loadWeakRetained`, `objc_destroyWeak`, `objc_opt_new/self/isKindOfClass`, `objc_retainAutoreleaseReturnValue`, `objc_setProperty_nonatomic_copy`, `objc_unsafeClaimAutoreleasedReturnValue`, `__objc_personality_v0`, `class_getInstanceMethod`, `method_exchangeImplementations` | `Win32LibObjCProvider.cpp` → `LibObjC2RuntimeBridge.cpp` |
+| libSystem POSIX | `open`, `read`, `lseek`, `stat`, `lstat`, `fstat`, `opendir`, `readdir`, `closedir`, `getgid`, `seteuid`, `setegid`, `strerror`, `dup2`, `pipe`, `pthread_cond_timedwait`, `fork`/`execl` (ENOSYS), `asl_vlog`, `strlcpy`, `strsep`, `strcasestr`, `time` | `Win32LibSystemProvider.cpp`, `Win32GuestSynchronization.cpp` |
+| Spotlight (MJ) | `MDItemCopyAttribute(s)`, `MDItemCopyAttributesBulk`, `MDQueryCreate/Execute/Stop/EnableUpdates/DisableUpdates/GetResultCount/GetResultAtIndex/GetAttributeValueOfResultAtIndex`, `kMDItemPath`, 5 MDQuery key slots | `Win32CoreServicesProvider.cpp` |
 | libSystem | libdispatch (`dispatch_async/sync/once`, groups, queues, `OS_dispatch_queue`), os_log including `__os_log_*_impl`, XPC client calls, Blocks runtime, `_Unwind_Resume` | `Win32LibSystemProvider.cpp` |
 | CoreFoundation / Foundation | run-loop modes, empty collection singletons, `kCFBundleShortVersionStringKey`, `_CFBundleCreateUnique`, `NSCocoaErrorDomain`, localized-error keys, `NSFileImmutable`, `NSStringFromClass`, `NSPageSize`, `NSRound*`, `NSCopyMemoryPages`, `NSLog(v)`, 123 NSString constants | `Win32CoreFoundationRuntime.cpp`, `Win32FoundationRuntime.cpp` |
 | AppKit | `NSViewController`, `NSWindowController`, `NSSavePanel`, `NSRunningApplication`, `_NSImageNameApplicationIcon`, `_NSModalPanelRunLoopMode` | `Win32AppKitRuntime.cpp`, `ApplicationRuntime.cpp` |
@@ -185,5 +197,5 @@ Xcode-specific branches were added.
 
 Raw data (git-ignored): `_runtime-fixtures/xcode-27.3-windows-imports.tsv`.
 Working copies used for this report:
-`C:\Users\marco\AppData\Local\Temp\opencode\xcode-audit-all-6.tsv` (74,152 rows)
-and `xcode-audit-static-3.tsv` (0 rows).
+`C:\Users\marco\AppData\Local\Temp\opencode\xcode-audit-all-11.tsv` (73,738 rows)
+and `xcode-audit-static-11.tsv` (0 rows).

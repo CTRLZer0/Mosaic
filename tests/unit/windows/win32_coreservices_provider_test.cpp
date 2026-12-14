@@ -12,6 +12,7 @@
 
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
+#include <mosaic/exec/DarwinBridgeABI.h>
 
 namespace {
 void require(bool condition, std::string_view message) {
@@ -147,6 +148,108 @@ int main() {
             "invalidated FSEvent stream cannot restart");
     require(invoke("_FSEventStreamRelease", {eventStream}) == 0,
             "FSEventStreamRelease disposes the stream");
+
+    // ---- Spotlight metadata: an indexing-disabled store -----------------
+    const uint64_t query = invoke("_MDQueryCreate", {0, 0, 0, 0});
+    require(query != 0, "MDQueryCreate returns an opaque query handle");
+    require(invoke("_MDQueryExecute", {query, 0}) == 1,
+            "MDQueryExecute succeeds against the empty store");
+    require(invoke("_MDQueryGetResultCount", {query}) == 0,
+            "the empty store reports zero results");
+    require(invoke("_MDQueryGetResultAtIndex", {query, 0}) == 0,
+            "the empty store exposes no result at any index");
+    require(invoke("_MDItemCopyAttribute", {0, 0}) == 0,
+            "MDItemCopyAttribute returns NULL without an item");
+    require(invoke("_MDItemCopyAttributes", {0, 0}) == 0,
+            "MDItemCopyAttributes returns NULL without an item");
+    require(invoke("_MDItemCopyAttributesBulk", {0, 0}) == 0,
+            "MDItemCopyAttributesBulk returns NULL for the empty store");
+    require(invoke("_MDQueryGetAttributeValueOfResultAtIndex", {query, 0, 0}) == 0,
+            "no attribute value exists without a result");
+    // MDQueryStop/EnableUpdates/DisableUpdates are void-returning; binding and
+    // executing them is the contract we can assert without inventing a value.
+    invoke("_MDQueryStop", {query});
+    invoke("_MDQueryEnableUpdates", {query});
+    invoke("_MDQueryDisableUpdates", {query});
+
+    uint64_t pathSlot = 0;
+    bool dataHandled = false;
+    auto dataStatus = runtime::resolveWin32CoreServicesDataSymbol(
+        "_kMDItemPath", pathSlot, dataHandled);
+    require(dataStatus && dataHandled && pathSlot != 0,
+            "kMDItemPath resolves to a provider data slot");
+    uint64_t pathString = 0;
+    std::memcpy(&pathString, reinterpret_cast<const void*>(pathSlot),
+                sizeof(pathString));
+    require(pathString != 0, "kMDItemPath carries a CFString attribute name");
+
+    uint64_t repeatedSlot = 0;
+    bool repeatedHandled = false;
+    require(runtime::resolveWin32CoreServicesDataSymbol(
+                "_kMDItemPath", repeatedSlot, repeatedHandled) &&
+                repeatedHandled && repeatedSlot == pathSlot,
+            "the kMDItemPath slot is stable across images");
+
+    for (const char* key : {"_kMDQueryDidFinishNotification",
+                            "_kMDQueryDidUpdateNotification",
+                            "_kMDQueryUpdateAddedItems",
+                            "_kMDQueryUpdateChangedItems",
+                            "_kMDQueryUpdateRemovedItems"}) {
+        uint64_t keySlot = 0;
+        bool keyHandled = false;
+        const auto keyStatus = runtime::resolveWin32CoreServicesDataSymbol(
+            key, keySlot, keyHandled);
+        require(keyStatus && keyHandled && keySlot != 0,
+                "MDQuery notification and update keys resolve to data slots");
+        uint64_t slotValue = 1;
+        std::memcpy(&slotValue, reinterpret_cast<const void*>(keySlot),
+                    sizeof(slotValue));
+        require(slotValue == 0,
+                "unpublished MDQuery key slots hold the documented NULL value");
+    }
+
+    uint64_t unknownSlot = 0;
+    bool unknownDataHandled = true;
+    require(runtime::resolveWin32CoreServicesDataSymbol(
+                "_kMDItemNotARealKey", unknownSlot, unknownDataHandled) &&
+                !unknownDataHandled && unknownSlot == 0,
+            "unknown CoreServices data symbols stay fail-closed");
+
+    const auto requireSpotlightABI =
+        [](std::string_view symbol,
+           mosaic::exec::TranslatedBridgeValueClass result,
+           size_t argumentCount) {
+            const auto abi = mosaic::exec::darwinBridgeABIForSymbol(symbol);
+            require(mosaic::exec::validTranslatedBridgeABI(abi),
+                    "Spotlight ABI entry is a valid contract");
+            require(abi.callingConvention ==
+                        mosaic::exec::TranslatedBridgeCallingConvention::DarwinC,
+                    "Spotlight ABI entry is a Darwin C contract");
+            require(abi.result == result && abi.argumentCount == argumentCount,
+                    "Spotlight ABI matches the documented prototype");
+        };
+    requireSpotlightABI("_MDItemCopyAttribute",
+                        mosaic::exec::TranslatedBridgeValueClass::GPR, 2);
+    requireSpotlightABI("_MDItemCopyAttributes",
+                        mosaic::exec::TranslatedBridgeValueClass::GPR, 2);
+    requireSpotlightABI("_MDItemCopyAttributesBulk",
+                        mosaic::exec::TranslatedBridgeValueClass::GPR, 2);
+    requireSpotlightABI("_MDQueryCreate",
+                        mosaic::exec::TranslatedBridgeValueClass::GPR, 4);
+    requireSpotlightABI("_MDQueryExecute",
+                        mosaic::exec::TranslatedBridgeValueClass::GPR, 2);
+    requireSpotlightABI("_MDQueryGetResultCount",
+                        mosaic::exec::TranslatedBridgeValueClass::GPR, 1);
+    requireSpotlightABI("_MDQueryGetResultAtIndex",
+                        mosaic::exec::TranslatedBridgeValueClass::GPR, 2);
+    requireSpotlightABI("_MDQueryGetAttributeValueOfResultAtIndex",
+                        mosaic::exec::TranslatedBridgeValueClass::GPR, 3);
+    requireSpotlightABI("_MDQueryStop",
+                        mosaic::exec::TranslatedBridgeValueClass::Void, 1);
+    requireSpotlightABI("_MDQueryEnableUpdates",
+                        mosaic::exec::TranslatedBridgeValueClass::Void, 1);
+    requireSpotlightABI("_MDQueryDisableUpdates",
+                        mosaic::exec::TranslatedBridgeValueClass::Void, 1);
 
     uint64_t unknown = 0;
     bool handled = true;

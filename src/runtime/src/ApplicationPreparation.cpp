@@ -620,8 +620,11 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                         detail::isWin32CoreServicesInstallName(dependency.targetInstallName)) {
                         uint64_t providerAddress = 0;
                         bool handled = false;
-                        const auto providerStatus = detail::bindWin32CoreServicesProviderSymbol(
-                            imported.name, *context.translatedBridge, providerAddress, handled);
+                        const auto providerStatus = context.translatedBridge != nullptr
+                            ? detail::bindWin32CoreServicesProviderSymbol(
+                                  imported.name, *context.translatedBridge, providerAddress, handled)
+                            : detail::resolveWin32CoreServicesDataSymbol(
+                                  imported.name, providerAddress, handled);
                         if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
                         if (handled) return providerAddress;
                     }

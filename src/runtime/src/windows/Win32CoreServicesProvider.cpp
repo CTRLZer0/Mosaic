@@ -9,12 +9,14 @@
 #endif
 #include <Windows.h>
 
+#include <algorithm>
 #include <climits>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -22,6 +24,7 @@
 #include <mosaic/exec/AArch64HostCallBridge.h>
 
 #include "Win32DarwinMath.h"
+#include "Win32CoreFoundationRuntime.h"
 #include "Win32ProviderBridge.h"
 #include "Win32ProviderMemory.h"
 
@@ -395,6 +398,104 @@ core::Status bindFSEventStream(
         }, guestAddress);
 }
 
+// ---- Spotlight metadata ----------------------------------------------------
+//
+// Windows has no Spotlight index. Mosaic models an empty (indexing-disabled)
+// store: queries execute successfully with zero results, and items never carry
+// attributes. Every answer below is the documented "no result" value for the
+// API instead of fabricated metadata.
+
+std::mutex& spotlightSlotMutex() {
+    static std::mutex value;
+    return value;
+}
+
+std::unordered_map<std::string, uint64_t>& spotlightSlots() {
+    static std::unordered_map<std::string, uint64_t> value;
+    return value;
+}
+
+uint64_t allocateSpotlightSlot(std::string_view symbol, uint64_t value) {
+    std::lock_guard lock(spotlightSlotMutex());
+    auto& slots = spotlightSlots();
+    if (const auto existing = slots.find(std::string(symbol));
+        existing != slots.end()) {
+        return existing->second;
+    }
+    auto* slot = new (std::nothrow) uint64_t(value);
+    if (slot == nullptr) return 0;
+    const auto address = reinterpret_cast<uint64_t>(slot);
+    slots.emplace(std::string(symbol), address);
+    return address;
+}
+
+bool spotlightDataSymbol(std::string_view symbol, uint64_t& address) {
+    if (symbol == "kMDItemPath") {
+        // The Spotlight query language and `mdls` print attribute names
+        // verbatim ("kMDItemPath"), and Foundation documents
+        // NSMetadataItemPathKey as this attribute; the exported CFString holds
+        // that attribute name.
+        const uint64_t string = win32CoreFoundationCreateString("kMDItemPath");
+        if (string == 0) return false;
+        address = allocateSpotlightSlot(symbol, string);
+        return address != 0;
+    }
+    // Apple does not publish the CFString values of the MDQuery notification
+    // and update keys, and Mosaic never posts an MDQuery notification, so these
+    // slots exist only to keep the importing image linkable. A NULL slot follows
+    // AGENTS.md's rule against a name-derived guess.
+    constexpr std::string_view kUnverifiedValues[] = {
+        "kMDQueryDidFinishNotification", "kMDQueryDidUpdateNotification",
+        "kMDQueryUpdateAddedItems", "kMDQueryUpdateChangedItems",
+        "kMDQueryUpdateRemovedItems"};
+    if (std::find(std::begin(kUnverifiedValues), std::end(kUnverifiedValues),
+                  symbol) == std::end(kUnverifiedValues)) {
+        return false;
+    }
+    address = allocateSpotlightSlot(symbol, 0);
+    return address != 0;
+}
+
+core::Status bindSpotlightMetadata(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress) {
+    const std::string symbol(bareSymbol(identity));
+    return bindWin32ProviderCall("CoreServices", identity, bridge,
+        [symbol](auto& frame) {
+            if (symbol == "MDItemCopyAttribute" ||
+                symbol == "MDItemCopyAttributes" ||
+                symbol == "MDItemCopyAttributesBulk" ||
+                symbol == "MDQueryGetResultAtIndex" ||
+                symbol == "MDQueryGetAttributeValueOfResultAtIndex") {
+                // No item or result exists in an empty store.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "MDQueryGetResultCount") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "MDQueryCreate") {
+                // MDQueryRef is a CF object; reusing one immortal CFString
+                // keeps CFRetain/CFRelease balanced and the token stable.
+                static const uint64_t queryToken =
+                    win32CoreFoundationCreateString("MDQuery");
+                frame.generalPurpose[0] = queryToken;
+                return core::Status::ok();
+            }
+            if (symbol == "MDQueryExecute") {
+                // Executing against an empty (indexing-disabled) store
+                // succeeds and yields no results; failing would push callers
+                // into error paths for a configuration macOS supports.
+                frame.generalPurpose[0] = 1;
+                return core::Status::ok();
+            }
+            // MDQueryStop, MDQueryEnableUpdates, MDQueryDisableUpdates are void.
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
 }  // namespace
 
 bool isWin32CoreServicesInstallName(std::string_view installName) noexcept {
@@ -409,6 +510,10 @@ core::Status bindWin32CoreServicesProviderSymbol(
     uint64_t& guestAddress,
     bool& handled) {
     const auto symbol = bareSymbol(symbolName);
+    if (spotlightDataSymbol(symbol, guestAddress)) {
+        handled = true;
+        return core::Status::ok();
+    }
     {
         bool mathHandled = false;
         auto mathStatus = bindWin32DarwinMathSymbol(
@@ -435,9 +540,25 @@ core::Status bindWin32CoreServicesProviderSymbol(
         symbol == "FSEventStreamFlushSync" || symbol == "FSEventStreamGetLatestEventId" ||
         symbol == "FSEventsGetCurrentEventId")
         return bindFSEventStream(symbolName, bridge, guestAddress);
+    if (symbol == "MDItemCopyAttribute" || symbol == "MDItemCopyAttributes" ||
+        symbol == "MDItemCopyAttributesBulk" ||
+        symbol == "MDQueryCreate" || symbol == "MDQueryExecute" ||
+        symbol == "MDQueryStop" || symbol == "MDQueryEnableUpdates" ||
+        symbol == "MDQueryDisableUpdates" || symbol == "MDQueryGetResultCount" ||
+        symbol == "MDQueryGetResultAtIndex" ||
+        symbol == "MDQueryGetAttributeValueOfResultAtIndex")
+        return bindSpotlightMetadata(symbolName, bridge, guestAddress);
 
     handled = false;
     guestAddress = 0;
+    return core::Status::ok();
+}
+
+core::Status resolveWin32CoreServicesDataSymbol(
+    std::string_view symbolName,
+    uint64_t& guestAddress,
+    bool& handled) {
+    handled = spotlightDataSymbol(bareSymbol(symbolName), guestAddress);
     return core::Status::ok();
 }
 

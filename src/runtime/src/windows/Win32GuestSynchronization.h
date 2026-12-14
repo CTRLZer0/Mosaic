@@ -27,6 +27,13 @@ public:
 
     core::Status conditionBroadcast(uint64_t address, int& result);
     core::Status conditionWait(uint64_t conditionAddress, uint64_t mutexAddress, int& result);
+    // `pthread_cond_timedwait` takes the Darwin absolute CLOCK_REALTIME deadline
+    // split into its two 64-bit timespec fields.
+    core::Status conditionTimedWait(uint64_t conditionAddress,
+                                    uint64_t mutexAddress,
+                                    int64_t deadlineSeconds,
+                                    int64_t deadlineNanoseconds,
+                                    int& result);
 
 private:
     struct Impl;
