@@ -880,6 +880,61 @@ bool windowsRuntimeClassName(uint64_t cls, std::string& result) {
     return true;
 }
 
+std::vector<uint64_t> windowsRuntimeClasses() {
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    std::vector<uint64_t> classes;
+    classes.reserve(state.hostClasses.size() + state.shadowByGuest.size());
+    for (const auto cls : state.hostClasses) {
+        if (cls != nullptr) classes.push_back(reinterpret_cast<uint64_t>(cls));
+    }
+    for (const auto& entry : state.shadowByGuest) {
+        if (entry.first != 0) classes.push_back(entry.first);
+    }
+    return classes;
+}
+
+bool windowsRuntimeClassConformsToProtocol(uint64_t cls, uint64_t protocol) {
+    if (cls == 0 || protocol == 0) return false;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    runtime::Class runtimeClass = nullptr;
+    const auto hostClass = reinterpret_cast<runtime::Class>(cls);
+    if (state.hostClasses.contains(hostClass)) {
+        runtimeClass = hostClass;
+    } else if (const auto guest = state.shadowByGuest.find(cls);
+               guest != state.shadowByGuest.end()) {
+        runtimeClass = guest->second;
+    }
+    if (runtimeClass == nullptr) return false;
+    return runtime::class_conformsToProtocol(
+        runtimeClass, reinterpret_cast<runtime::Protocol*>(protocol));
+}
+
+std::optional<uint64_t> windowsSuperclassToken(uint64_t cls) {
+    if (cls == 0) return std::nullopt;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    const auto hostClass = reinterpret_cast<runtime::Class>(cls);
+    if (state.hostClasses.contains(hostClass)) {
+        const auto superclass = runtime::class_getSuperclass(hostClass);
+        return superclass == nullptr ? uint64_t{0}
+                                     : reinterpret_cast<uint64_t>(superclass);
+    }
+    const auto shadow = state.shadowByGuest.find(cls);
+    if (shadow == state.shadowByGuest.end()) return std::nullopt;
+    const auto superclass = runtime::class_getSuperclass(shadow->second);
+    if (superclass == nullptr) return uint64_t{0};
+    if (const auto guest = state.guestByShadow.find(superclass);
+        guest != state.guestByShadow.end()) {
+        return guest->second;
+    }
+    return reinterpret_cast<uint64_t>(superclass);
+}
+
 bool releaseWindowsHostObject(uint64_t object) {
     if (object == 0) return true;
     runtime::ensureRuntimeInitialized();

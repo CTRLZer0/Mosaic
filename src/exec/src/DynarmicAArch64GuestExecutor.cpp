@@ -330,6 +330,9 @@ public:
                 frame.vectors[index] = jit_->GetVector(index);
             }
             frame.indirectResult = jit_->GetRegister(8);
+            for (size_t index = 0; index < frame.scratchGeneralPurpose.size(); ++index) {
+                frame.scratchGeneralPurpose[index] = jit_->GetRegister(9 + index);
+            }
             for (size_t index = 0; index < frame.calleeSavedGeneralPurpose.size(); ++index) {
                 frame.calleeSavedGeneralPurpose[index] = jit_->GetRegister(19 + index);
             }
@@ -353,6 +356,9 @@ public:
                 jit_->SetVector(index, frame.vectors[index]);
             }
             jit_->SetRegister(8, frame.indirectResult);
+            for (size_t index = 0; index < frame.scratchGeneralPurpose.size(); ++index) {
+                jit_->SetRegister(9 + index, frame.scratchGeneralPurpose[index]);
+            }
             for (size_t index = 0; index < frame.calleeSavedGeneralPurpose.size(); ++index) {
                 jit_->SetRegister(19 + index, frame.calleeSavedGeneralPurpose[index]);
             }

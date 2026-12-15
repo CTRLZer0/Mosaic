@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <mosaic/core/Status.h>
 #include <mosaic/objc/RuntimeBridge.h>
@@ -74,6 +75,11 @@ bool windowsHostObjectClass(uint64_t object, uint64_t& result);
 bool windowsHostObjectIsKindOfClass(uint64_t object, uint64_t cls);
 bool windowsHostClassSuperclass(uint64_t cls, uint64_t& result);
 bool windowsRuntimeClassName(uint64_t cls, std::string& result);
+// Guest-visible class tokens known to the bridge: host-created classes plus
+// guest classes backed by a libobjc2 shadow class.
+std::vector<uint64_t> windowsRuntimeClasses();
+bool windowsRuntimeClassConformsToProtocol(uint64_t cls, uint64_t protocol);
+std::optional<uint64_t> windowsSuperclassToken(uint64_t cls);
 bool releaseWindowsHostObject(uint64_t object);
 bool handleWindowsEnumerationMutation(uint64_t object);
 

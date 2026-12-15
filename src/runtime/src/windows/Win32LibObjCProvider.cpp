@@ -10,6 +10,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include <mosaic/appkit/AppKitCompat.h>
 #include <mosaic/exec/AArch64GuestExecutor.h>
@@ -30,11 +31,20 @@ std::string_view bareSymbol(std::string_view symbol) {
     return symbol;
 }
 
+struct ClassEnumeration {
+    std::vector<uint64_t> classes;
+    std::string prefix;
+    size_t next = 0;
+    uint64_t conformingTo = 0;
+    uint64_t subclassing = 0;
+};
+
 struct ProviderState {
     std::mutex mutex;
     alignas(16) std::array<uint8_t, 4096> arena{};
     size_t offset = 32;
     std::unordered_map<std::string, uint64_t> strings;
+    std::unordered_map<uint64_t, ClassEnumeration> enumerations;
 
     uint64_t cString(std::string_view text) {
         const std::string key(text);
@@ -60,6 +70,37 @@ core::Status unsupportedObject(std::string_view symbol) {
         core::StatusCode::Unsupported,
         "libobjc provider received an object outside the Win32 host runtime: " +
             std::string(symbol));
+}
+
+// objc_retain_xN / objc_release_xN take their object in xN and move it to x0
+// internally (objc4 retain-release-helpers-arm64.s). Parse the register index.
+bool parseRegisterVariant(std::string_view symbol, std::string_view prefix,
+                          unsigned& registerIndex) {
+    if (!symbol.starts_with(prefix)) return false;
+    const auto suffix = symbol.substr(prefix.size());
+    if (suffix.empty()) return false;
+    unsigned value = 0;
+    for (const char ch : suffix) {
+        if (ch < '0' || ch > '9') return false;
+        value = value * 10U + static_cast<unsigned>(ch - '0');
+        if (value > 31U) return false;
+    }
+    if (!((value >= 1U && value <= 15U) || (value >= 19U && value <= 28U)))
+        return false;
+    registerIndex = value;
+    return true;
+}
+
+uint64_t variantObjectArgument(
+    const exec::AArch64GuestServiceCallFrame& frame,
+    unsigned registerIndex) {
+    if (registerIndex <= 7U) return frame.generalPurpose[registerIndex];
+    if (registerIndex == 8U) return frame.indirectResult;
+    if (registerIndex >= 9U && registerIndex <= 15U)
+        return frame.scratchGeneralPurpose[registerIndex - 9U];
+    if (registerIndex >= 19U && registerIndex <= 28U)
+        return frame.calleeSavedGeneralPurpose[registerIndex - 19U];
+    return 0;
 }
 
 uint64_t allocateProviderObject(const appkit::AppKitCompat& appKit,
@@ -306,13 +347,15 @@ core::Status bindWin32LibObjCProviderCall(
             return core::Status::ok();
         }, guestAddress);
     }
-    if (symbol == "objc_autoreleasePoolPush") {
+    if (symbol == "objc_autoreleasePoolPush" ||
+        symbol == "_objc_autoreleasePoolPush") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
             frame.generalPurpose[0] = objc::pushWindowsAutoreleasePool();
             return core::Status::ok();
         }, guestAddress);
     }
-    if (symbol == "objc_autoreleasePoolPop") {
+    if (symbol == "objc_autoreleasePoolPop" ||
+        symbol == "_objc_autoreleasePoolPop") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
             objc::popWindowsAutoreleasePool(frame.generalPurpose[0]);
             return core::Status::ok();
@@ -452,6 +495,131 @@ core::Status bindWin32LibObjCProviderCall(
             if (!objc::releaseWindowsHostObject(frame.generalPurpose[0])) {
                 return unsupportedObject("objc_release");
             }
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    {
+        unsigned variantRegister = 0;
+        if (parseRegisterVariant(symbol, "objc_retain_x", variantRegister)) {
+            return bindWin32ProviderCall("libobjc", symbolName, bridge,
+                [symbol, variantRegister](auto& frame) {
+                    uint64_t result = 0;
+                    if (!objc::retainWindowsHostObject(
+                            variantObjectArgument(frame, variantRegister), result)) {
+                        return unsupportedObject(symbol);
+                    }
+                    frame.generalPurpose[0] = result;
+                    return core::Status::ok();
+                }, guestAddress);
+        }
+        if (parseRegisterVariant(symbol, "objc_release_x", variantRegister)) {
+            return bindWin32ProviderCall("libobjc", symbolName, bridge,
+                [symbol, variantRegister](auto& frame) {
+                    if (!objc::releaseWindowsHostObject(
+                            variantObjectArgument(frame, variantRegister))) {
+                        return unsupportedObject(symbol);
+                    }
+                    return core::Status::ok();
+                }, guestAddress);
+        }
+    }
+    if (symbol == "_objc_beginClassEnumeration") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            const uint64_t image = frame.generalPurpose[0];
+            const uint64_t namePrefix = frame.generalPurpose[1];
+            const uint64_t conformingTo = frame.generalPurpose[2];
+            const uint64_t subclassing = frame.generalPurpose[3];
+            const uint64_t enumerator = frame.generalPurpose[4];
+            std::string prefix;
+            if (namePrefix != 0) {
+                auto status = readGuestCString(frame, namePrefix, prefix,
+                                               "Objective-C enumeration prefix");
+                if (!status) return status;
+            }
+            auto* bytes = enumerator == 0 ? nullptr
+                : writableGuestBytes(frame, enumerator, 64);
+            if (bytes == nullptr) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "objc_class_enumerator_t is unmapped");
+            }
+            std::memset(bytes, 0, 64);
+            const uint64_t namePrefixLength = prefix.size();
+            std::memcpy(bytes + 0, &image, sizeof(image));
+            std::memcpy(bytes + 8, &namePrefix, sizeof(namePrefix));
+            std::memcpy(bytes + 16, &conformingTo, sizeof(conformingTo));
+            std::memcpy(bytes + 24, &subclassing, sizeof(subclassing));
+            std::memcpy(bytes + 32, &namePrefixLength, sizeof(namePrefixLength));
+            auto& state = providerState();
+            std::lock_guard lock(state.mutex);
+            auto& enumeration = state.enumerations[enumerator];
+            enumeration = ClassEnumeration{};
+            enumeration.classes = objc::windowsRuntimeClasses();
+            enumeration.prefix = std::move(prefix);
+            enumeration.conformingTo = conformingTo;
+            enumeration.subclassing = subclassing;
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "_objc_enumerateNextClass") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            const uint64_t enumerator = frame.generalPurpose[0];
+            ClassEnumeration snapshot;
+            bool found = false;
+            {
+                auto& state = providerState();
+                std::lock_guard lock(state.mutex);
+                const auto it = state.enumerations.find(enumerator);
+                if (it != state.enumerations.end()) {
+                    snapshot = it->second;
+                    found = true;
+                }
+            }
+            uint64_t result = 0;
+            if (found) {
+                while (snapshot.next < snapshot.classes.size()) {
+                    const uint64_t cls = snapshot.classes[snapshot.next++];
+                    std::string name;
+                    if (!objc::windowsRuntimeClassName(cls, name)) continue;
+                    if (!snapshot.prefix.empty() &&
+                        name.compare(0, snapshot.prefix.size(), snapshot.prefix) != 0)
+                        continue;
+                    if (snapshot.conformingTo != 0 &&
+                        !objc::windowsRuntimeClassConformsToProtocol(
+                            cls, snapshot.conformingTo))
+                        continue;
+                    if (snapshot.subclassing != 0) {
+                        bool matches = false;
+                        uint64_t current = cls;
+                        for (size_t depth = 0; depth < 256 && current != 0; ++depth) {
+                            if (current == snapshot.subclassing) { matches = true; break; }
+                            const auto superclass = objc::windowsSuperclassToken(current);
+                            if (!superclass.has_value() || *superclass == 0) break;
+                            current = *superclass;
+                        }
+                        if (!matches) continue;
+                    }
+                    result = cls;
+                    break;
+                }
+                auto& state = providerState();
+                std::lock_guard lock(state.mutex);
+                const auto it = state.enumerations.find(enumerator);
+                if (it != state.enumerations.end()) {
+                    it->second.next = snapshot.next;
+                    if (result == 0) state.enumerations.erase(it);
+                }
+            }
+            frame.generalPurpose[0] = result;
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "_objc_endClassEnumeration") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            auto& state = providerState();
+            std::lock_guard lock(state.mutex);
+            state.enumerations.erase(frame.generalPurpose[0]);
+            frame.generalPurpose[0] = 0;
             return core::Status::ok();
         }, guestAddress);
     }

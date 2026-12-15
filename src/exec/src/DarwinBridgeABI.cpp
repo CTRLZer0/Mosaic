@@ -26,6 +26,19 @@ bool symbolIsAny(std::string_view symbol,
     return false;
 }
 
+// objc_retain_xN / objc_release_xN take the object in xN and return it in x0.
+// The catalog records the value classes; the executing bridge reads the
+// numbered register explicitly.
+bool isObjcRegisterVariant(std::string_view symbol, std::string_view prefix) {
+    if (!symbol.starts_with(prefix)) return false;
+    const auto suffix = symbol.substr(prefix.size());
+    if (suffix.empty()) return false;
+    for (const char ch : suffix) {
+        if (ch < '0' || ch > '9') return false;
+    }
+    return true;
+}
+
 TranslatedBridgeABI cABI(Value result,
                          std::initializer_list<Value> arguments,
                          bool variadic = false) {
@@ -627,21 +640,51 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     }
 
     if (symbolIsAny(symbol, {"asin", "cos", "exp", "exp2", "log", "log10",
-                             "log2", "sin"})) {
+                             "log2", "sin", "atan", "acos", "__exp10"})) {
         return cABI(Value::FPR64, {Value::FPR64});
     }
-    if (symbolIsAny(symbol, {"atan2", "fmod", "hypot", "pow", "remainder"})) {
+    if (symbolIsAny(symbol, {"atan2", "fmod", "hypot", "pow", "remainder",
+                             "copysign", "fdim", "nextafter"})) {
         return cABI(Value::FPR64, {Value::FPR64, Value::FPR64});
     }
     if (symbolIsAny(symbol, {"cosf", "exp2f", "expf", "log10f", "log2f",
-                             "logf", "sinf"})) {
+                             "logf", "sinf", "acosf", "acoshf", "asinf",
+                             "asinhf", "atanf", "atanhf", "cbrtf", "coshf",
+                             "erfcf", "erff", "expm1f", "log1pf", "logbf",
+                             "sinhf", "tanf", "tanhf", "tgammaf"})) {
         return cABI(Value::FPR32, {Value::FPR32});
     }
-    if (symbolIsAny(symbol, {"fmodf", "remainderf"})) {
+    if (symbolIsAny(symbol, {"fmodf", "remainderf", "atan2f", "copysignf",
+                             "fdimf", "hypotf", "nextafterf", "powf"})) {
         return cABI(Value::FPR32, {Value::FPR32, Value::FPR32});
     }
     if (symbol == "jn" || symbol == "yn") {
         return cABI(Value::FPR64, {Value::GPR, Value::FPR64});
+    }
+    if (symbol == "lgamma_r") {
+        return cABI(Value::FPR64, {Value::FPR64, Value::GPR});
+    }
+    if (symbol == "lgammaf_r") {
+        return cABI(Value::FPR32, {Value::FPR32, Value::GPR});
+    }
+    if (symbol == "remquo") {
+        return cABI(Value::FPR64, {Value::FPR64, Value::FPR64, Value::GPR});
+    }
+    if (symbol == "remquof") {
+        return cABI(Value::FPR32, {Value::FPR32, Value::FPR32, Value::GPR});
+    }
+    if (symbol == "modf") {
+        return cABI(Value::FPR64, {Value::FPR64, Value::GPR});
+    }
+    if (symbol == "nanf") {
+        return cABI(Value::FPR32, {Value::GPR});
+    }
+    if (symbol == "__sincos_stret") {
+        // struct { double sin; double cos; } is returned as an HFA in v0/v1.
+        return cABI(Value::Aggregate, {Value::FPR64});
+    }
+    if (symbol == "div") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
 
     if (symbol == "FSEventStreamCreate") {
@@ -678,12 +721,28 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
                              "objc_retainAutoreleaseReturnValue",
                              "objc_retainAutoreleasedReturnValue",
                              "objc_claimAutoreleasedReturnValue",
-                             "objc_unsafeClaimAutoreleasedReturnValue", "objc_opt_class"})) {
+                             "objc_unsafeClaimAutoreleasedReturnValue", "objc_opt_class"}) ||
+        isObjcRegisterVariant(symbol, "objc_retain_x")) {
         return cABI(Value::GPR, {Value::GPR});
     }
     if (symbolIsAny(symbol, {"objc_release", "objc_destroyWeak", "objc_autoreleasePoolPop",
+                             "_objc_autoreleasePoolPop",
                              "objc_registerClassPair", "objc_disposeClassPair",
-                             "objc_enumerationMutation", "_Block_release"})) {
+                             "objc_enumerationMutation", "_Block_release"}) ||
+        isObjcRegisterVariant(symbol, "objc_release_x")) {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbol == "_objc_autoreleasePoolPush") {
+        return cABI(Value::GPR, {});
+    }
+    if (symbol == "_objc_beginClassEnumeration") {
+        return cABI(Value::Void,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "_objc_enumerateNextClass") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "_objc_endClassEnumeration") {
         return cABI(Value::Void, {Value::GPR});
     }
     if (symbolIsAny(symbol, {"objc_storeWeak", "objc_initWeak"})) {
@@ -890,6 +949,27 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     if (symbolIsAny(symbol, {"__cxa_call_unexpected",
                              "__cxa_call_terminate"})) {
         return cABI(Value::Void, {Value::GPR});
+    }
+
+    // libc++ synchronisation primitives imported by the Swift Foundation
+    // overlay. mutex/condition_variable objects are opaque guest storage; the
+    // provider maps each address to a host primitive.
+    if (symbolIsAny(symbol, {"_ZNSt3__15mutex4lockEv",
+                             "_ZNSt3__15mutex6unlockEv",
+                             "_ZNSt3__15mutexD1Ev",
+                             "_ZNSt3__118condition_variableD1Ev",
+                             "_ZNSt3__118condition_variable10notify_allEv"})) {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbol == "_ZNSt3__118condition_variable4waitERNS_11unique_lockINS_5mutexEEE") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "_ZNSt3__111__call_onceERVmPvPFvS2_E") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "__dynamic_cast") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
     }
 
     return {};

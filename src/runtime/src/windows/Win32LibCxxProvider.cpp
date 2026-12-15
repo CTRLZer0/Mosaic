@@ -10,13 +10,16 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <intrin.h>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 
 #include <mosaic/core/Log.h>
@@ -55,6 +58,67 @@ struct Heap {
         }
     }
 };
+
+// Host-side synchronization primitives keyed by the guest object address.
+// A guest std::mutex / std::condition_variable is a fixed-size pthread
+// structure (64 / 48 bytes on Darwin arm64) that Mosaic never inspects; it
+// only passes the same address back to lock/unlock/wait/notify.
+struct LibCxxOnceState {
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool running = false;
+    bool done = false;
+};
+
+struct LibCxxConditionState {
+    std::condition_variable condition;
+};
+
+struct LibCxxSyncState {
+    std::mutex mutex;
+    std::unordered_map<uint64_t, std::shared_ptr<std::mutex>> mutexes;
+    std::unordered_map<uint64_t, std::shared_ptr<LibCxxConditionState>> conditions;
+    std::unordered_map<uint64_t, std::shared_ptr<LibCxxOnceState>> onceFlags;
+};
+
+LibCxxSyncState& libCxxSyncState() {
+    static auto* state = new LibCxxSyncState;
+    return *state;
+}
+
+std::shared_ptr<std::mutex> libCxxMutexFor(uint64_t address, bool create) {
+    if (address == 0) return nullptr;
+    auto& sync = libCxxSyncState();
+    std::lock_guard lock(sync.mutex);
+    auto it = sync.mutexes.find(address);
+    if (it != sync.mutexes.end()) return it->second;
+    if (!create) return nullptr;
+    auto value = std::make_shared<std::mutex>();
+    sync.mutexes.emplace(address, value);
+    return value;
+}
+
+std::shared_ptr<LibCxxConditionState> libCxxConditionFor(uint64_t address,
+                                                         bool create) {
+    if (address == 0) return nullptr;
+    auto& sync = libCxxSyncState();
+    std::lock_guard lock(sync.mutex);
+    auto it = sync.conditions.find(address);
+    if (it != sync.conditions.end()) return it->second;
+    if (!create) return nullptr;
+    auto value = std::make_shared<LibCxxConditionState>();
+    sync.conditions.emplace(address, value);
+    return value;
+}
+
+std::shared_ptr<LibCxxOnceState> libCxxOnceFor(uint64_t address) {
+    if (address == 0) return nullptr;
+    auto& sync = libCxxSyncState();
+    std::lock_guard lock(sync.mutex);
+    auto& slot = sync.onceFlags[address];
+    if (!slot) slot = std::make_shared<LibCxxOnceState>();
+    return slot;
+}
 
 // libc++ std::string representation on little-endian arm64 without
 // _LIBCPP_ABI_ALTERNATE_STRING_LAYOUT:
@@ -1276,6 +1340,180 @@ core::Status bindWin32LibCxxProviderSymbol(
                 // No Darwin C++ unwinder is available yet. Report "continue
                 // unwinding" so frames are skipped instead of mis-handled.
                 frame.generalPurpose[0] = kContinueUnwind;
+                return core::Status::ok();
+            },
+            guestAddress);
+    }
+
+    if (symbol == "_ZNSt3__15mutex4lockEv") {
+        handled = true;
+        return bindWin32ProviderCall(
+            "libc++", symbolName, bridge,
+            [](auto& frame) {
+                const auto mutex = libCxxMutexFor(frame.generalPurpose[0], true);
+                if (!mutex) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidArgument,
+                        "libc++ mutex object address is null");
+                }
+                try {
+                    mutex->lock();
+                } catch (const std::system_error& error) {
+                    return core::Status::error(core::StatusCode::InternalError,
+                                               "libc++ mutex lock failed: " +
+                                                   std::string(error.what()));
+                }
+                return core::Status::ok();
+            },
+            guestAddress);
+    }
+    if (symbol == "_ZNSt3__15mutex6unlockEv") {
+        handled = true;
+        return bindWin32ProviderCall(
+            "libc++", symbolName, bridge,
+            [](auto& frame) {
+                const auto mutex = libCxxMutexFor(frame.generalPurpose[0], false);
+                if (mutex) mutex->unlock();
+                return core::Status::ok();
+            },
+            guestAddress);
+    }
+    if (symbol == "_ZNSt3__15mutexD1Ev") {
+        handled = true;
+        return bindWin32ProviderCall(
+            "libc++", symbolName, bridge,
+            [](auto& frame) {
+                auto& sync = libCxxSyncState();
+                std::lock_guard lock(sync.mutex);
+                sync.mutexes.erase(frame.generalPurpose[0]);
+                return core::Status::ok();
+            },
+            guestAddress);
+    }
+    if (symbol == "_ZNSt3__118condition_variableD1Ev") {
+        handled = true;
+        return bindWin32ProviderCall(
+            "libc++", symbolName, bridge,
+            [](auto& frame) {
+                auto& sync = libCxxSyncState();
+                std::lock_guard lock(sync.mutex);
+                sync.conditions.erase(frame.generalPurpose[0]);
+                return core::Status::ok();
+            },
+            guestAddress);
+    }
+    if (symbol == "_ZNSt3__118condition_variable10notify_allEv") {
+        handled = true;
+        return bindWin32ProviderCall(
+            "libc++", symbolName, bridge,
+            [](auto& frame) {
+                const auto condition =
+                    libCxxConditionFor(frame.generalPurpose[0], false);
+                if (condition) condition->condition.notify_all();
+                return core::Status::ok();
+            },
+            guestAddress);
+    }
+    if (symbol ==
+        "_ZNSt3__118condition_variable4waitERNS_11unique_lockINS_5mutexEEE") {
+        handled = true;
+        return bindWin32ProviderCall(
+            "libc++", symbolName, bridge,
+            [](auto& frame) {
+                const uint64_t conditionAddress = frame.generalPurpose[0];
+                const uint64_t lockAddress = frame.generalPurpose[1];
+                if (lockAddress == 0) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidArgument,
+                        "libc++ condition_variable wait lock is null");
+                }
+                const auto lockBytes =
+                    readableGuestBytes(frame, lockAddress, sizeof(uint64_t));
+                if (lockBytes == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "libc++ unique_lock is outside readable guest memory");
+                }
+                uint64_t mutexAddress = 0;
+                std::memcpy(&mutexAddress, lockBytes, sizeof(mutexAddress));
+                const auto mutex = libCxxMutexFor(mutexAddress, false);
+                const auto condition = libCxxConditionFor(conditionAddress, true);
+                if (!mutex || !condition) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidArgument,
+                        "libc++ condition_variable wait has no locked mutex");
+                }
+                try {
+                    // The guest unique_lock owns the mutex before wait(); hand
+                    // ownership to the host lock, then return with it still
+                    // locked, matching std::condition_variable::wait.
+                    std::unique_lock<std::mutex> hostLock(*mutex, std::adopt_lock);
+                    condition->condition.wait(hostLock);
+                    hostLock.release();
+                } catch (const std::system_error& error) {
+                    return core::Status::error(
+                        core::StatusCode::InternalError,
+                        "libc++ condition_variable wait failed: " +
+                            std::string(error.what()));
+                }
+                return core::Status::ok();
+            },
+            guestAddress);
+    }
+    if (symbol == "_ZNSt3__111__call_onceERVmPvPFvS2_E") {
+        handled = true;
+        return bindWin32ProviderCall(
+            "libc++", symbolName, bridge,
+            [state](auto& frame) {
+                const uint64_t flagAddress = frame.generalPurpose[0];
+                const uint64_t argument = frame.generalPurpose[1];
+                const uint64_t function = frame.generalPurpose[2];
+                const auto once = libCxxOnceFor(flagAddress);
+                if (!once) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidArgument,
+                        "libc++ call_once flag is null");
+                }
+                std::unique_lock<std::mutex> lock(once->mutex);
+                if (once->done) return core::Status::ok();
+                if (once->running) {
+                    once->condition.wait(lock, [&] { return once->done; });
+                    return core::Status::ok();
+                }
+                once->running = true;
+                lock.unlock();
+                uint64_t ignored = 0;
+                auto status = function == 0
+                    ? core::Status::ok()
+                    : invokeWin32GuestFunction(state, function, argument, ignored);
+                lock.lock();
+                once->running = false;
+                if (!status) {
+                    once->condition.notify_all();
+                    return status;
+                }
+                once->done = true;
+                once->condition.notify_all();
+                return core::Status::ok();
+            },
+            guestAddress);
+    }
+    if (symbol == "__dynamic_cast") {
+        handled = true;
+        return bindWin32ProviderCall(
+            "libc++", symbolName, bridge,
+            [](auto& frame) {
+                // RTTI in guest images uses Darwin's ABI-tagged class type
+                // info; without a verified RTTI walker the conservative answer
+                // is "cast failed" (nullptr), which callers handle as a
+                // normal dynamic_cast mismatch.
+                static std::once_flag warned;
+                std::call_once(warned, [] {
+                    core::logMessage(
+                        core::LogLevel::Warning, "libc++",
+                        "guest called __dynamic_cast; returning nullptr");
+                });
+                frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             },
             guestAddress);

@@ -3,6 +3,7 @@
 
 #if defined(_WIN32)
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -52,6 +53,8 @@ struct Win32LibSystemProviderData {
     size_t errnoSize = 0;
     uint64_t resolverStateAddress = 0;
     size_t resolverStateSize = 0;
+    uint64_t vmPageSizeAddress = 0;
+    size_t vmPageSizeSize = 0;
 };
 struct Win32GuestUnwindSections {
     uint64_t machHeader = 0;
@@ -100,6 +103,16 @@ struct Win32GuestDynamicLoader {
     std::function<bool(uint64_t address, Win32GuestAddressInfo& out)> addressInfo;
     std::function<core::Status(uint64_t function, uint64_t argument, uint64_t dso)> atExit;
     std::function<core::Status(uint64_t function, uint64_t argument, size_t stackSize, uint64_t& result)> invokeGuest;
+    // Same re-entry path with an explicit AAPCS64 argument vector (x0..).
+    std::function<core::Status(uint64_t function,
+                               const std::array<uint64_t, 8>& arguments,
+                               size_t argumentCount, size_t stackSize,
+                               uint64_t& result)> invokeGuestArgs;
+    // dyld image introspection (index 0 is the main executable).
+    std::function<size_t()> imageCount;
+    std::function<uint64_t(size_t index)> imageHeader;
+    std::function<bool(size_t index, std::string& path)> imagePath;
+    std::function<uint64_t(uint64_t handle)> imageHeaderForHandle;
 };
 
 std::shared_ptr<Win32LibSystemProviderState>
@@ -130,6 +143,18 @@ uint64_t win32LibSystemAllocateGuestMemory(
     size_t alignment = alignof(std::max_align_t));
 bool win32LibSystemReleaseGuestMemory(
     const std::shared_ptr<Win32LibSystemProviderState>& state, uint64_t address);
+
+// Re-enters translated guest code through the runtime's DBT executor. Used by
+// providers that must call a guest callback (dispatch blocks, qsort/bsearch
+// comparators, std::call_once). Arguments are passed in x0.. in order.
+core::Status invokeWin32GuestFunction(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t function, uint64_t argument, uint64_t& result);
+
+core::Status invokeWin32GuestFunctionArgs(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t function, const std::array<uint64_t, 8>& arguments,
+    size_t argumentCount, uint64_t& result);
 
 core::Status bindWin32LibSystemLazyTrap(
     std::string_view symbolName,

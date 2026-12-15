@@ -1417,6 +1417,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                     reinterpret_cast<void*>(data.resolverStateAddress),
                     data.resolverStateSize, translatedMemory);
             }
+            if (data.vmPageSizeAddress != 0 && data.vmPageSizeSize != 0) {
+                appendReadOnlyHostRegion(
+                    reinterpret_cast<const void*>(data.vmPageSizeAddress),
+                    data.vmPageSizeSize, translatedMemory);
+            }
             if (data.heapAddress != 0 && data.heapSize != 0) {
                 translatedMemory.push_back({
                     data.heapAddress, reinterpret_cast<uint8_t*>(data.heapAddress),
@@ -1580,9 +1585,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             translatedTerminators.push_back({function, argument, dso});
             return core::Status::ok();
         };
-        dynamicLoader.invokeGuest = [&translatedMemory, &translatedBridge, &dynamicGuestState](
-            uint64_t function, uint64_t argument, size_t requestedStackSize,
-            uint64_t& result) {
+        auto invokeTranslatedGuestCallback =
+            [&translatedMemory, &translatedBridge, &dynamicGuestState](
+                uint64_t function, const std::array<uint64_t, 8>& arguments,
+                size_t argumentCount, size_t requestedStackSize,
+                uint64_t& result) {
             if (function == 0 || translatedBridge == nullptr) {
                 return core::Status::error(core::StatusCode::InvalidArgument,
                                            "pthread guest start routine is unavailable");
@@ -1617,12 +1624,69 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 return core::Status::error(core::StatusCode::ResourceExhausted,
                                            "pthread guest memory snapshot exhausted host memory");
             }
-            std::array<uint64_t, 8> args{};
-            args[0] = argument;
             return invokeTranslatedGuest(
-                *executor, function, args, 1,
+                *executor, function, arguments, argumentCount,
                 reinterpret_cast<uint64_t>(stack.cursor()), memory, result,
                 translatedBridge.get());
+        };
+        dynamicLoader.invokeGuest = [invokeTranslatedGuestCallback](
+            uint64_t function, uint64_t argument, size_t requestedStackSize,
+            uint64_t& result) {
+            std::array<uint64_t, 8> args{};
+            args[0] = argument;
+            return invokeTranslatedGuestCallback(
+                function, args, 1, requestedStackSize, result);
+        };
+        dynamicLoader.invokeGuestArgs = [invokeTranslatedGuestCallback](
+            uint64_t function, const std::array<uint64_t, 8>& arguments,
+            size_t argumentCount, size_t requestedStackSize, uint64_t& result) {
+            return invokeTranslatedGuestCallback(
+                function, arguments, argumentCount, requestedStackSize, result);
+        };
+        dynamicLoader.imageCount = [&prepared, &dynamicGuestState]() -> size_t {
+            std::lock_guard lock(dynamicGuestState.mutex);
+            return 1 + prepared.guestImages.size() + dynamicGuestState.images.size();
+        };
+        dynamicLoader.imageHeader = [&prepared, &dynamicGuestState](
+            size_t index) -> uint64_t {
+            std::lock_guard lock(dynamicGuestState.mutex);
+            if (index == 0) return prepared.image.loadAddress();
+            size_t offset = index - 1;
+            if (offset < prepared.guestImages.size())
+                return prepared.guestImages[offset].image.loadAddress();
+            offset -= prepared.guestImages.size();
+            if (offset < dynamicGuestState.images.size())
+                return dynamicGuestState.images[offset].image.loadAddress();
+            return 0;
+        };
+        dynamicLoader.imagePath = [&prepared, &dynamicGuestState](
+            size_t index, std::string& path) -> bool {
+            std::lock_guard lock(dynamicGuestState.mutex);
+            if (index == 0) {
+                path = prepared.plan.application.executablePath;
+                return true;
+            }
+            size_t offset = index - 1;
+            if (offset < prepared.guestImages.size()) {
+                path = prepared.guestImages[offset].plan.path;
+                return true;
+            }
+            offset -= prepared.guestImages.size();
+            if (offset < dynamicGuestState.images.size()) {
+                path = dynamicGuestState.images[offset].plan.path;
+                return true;
+            }
+            return false;
+        };
+        dynamicLoader.imageHeaderForHandle = [&dynamicGuestState](
+            uint64_t handle) -> uint64_t {
+            std::lock_guard lock(dynamicGuestState.mutex);
+            const auto found = dynamicGuestState.pathsByHandle.find(handle);
+            if (found == dynamicGuestState.pathsByHandle.end()) return 0;
+            for (const auto& guest : dynamicGuestState.images) {
+                if (guest.plan.path == found->second) return guest.image.loadAddress();
+            }
+            return 0;
         };
         dynamicLoader.addressInfo = [visitLoadedImage](
             uint64_t address, detail::Win32GuestAddressInfo& out) {

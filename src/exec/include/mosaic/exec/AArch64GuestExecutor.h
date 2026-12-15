@@ -54,6 +54,10 @@ struct AArch64GuestServiceCallFrame {
     std::array<AArch64GuestVector, 8> vectors{};
     // AAPCS64 x8 carries the indirect result location for large aggregate returns.
     uint64_t indirectResult = 0;
+    // AAPCS64 x9-x15 scratch registers. Ordinary C calls only marshal x0-x7,
+    // but a few arm64 runtime entry points name the register carrying their
+    // first argument (for example objc_retain_x10 / objc_release_x8).
+    std::array<uint64_t, 7> scratchGeneralPurpose{}; // x9-x15
     // AAPCS64 callee-saved state. Provider transitions such as setjmp/longjmp
     // need these even though ordinary C calls only marshal x0-x7/v0-v7.
     std::array<uint64_t, 11> calleeSavedGeneralPurpose{}; // x19-x29
