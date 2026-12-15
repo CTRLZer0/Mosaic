@@ -99,6 +99,42 @@ int sel_isEqual(Selector lhs, Selector rhs);
 Object objc_retainBlock(Object object);
 int objc_sync_enter(Object object);
 int objc_sync_exit(Object object);
+
+// Extended runtime introspection used by dynamic Xcode frameworks.
+Method* class_copyMethodList(Class cls, unsigned int* outCount);
+Selector method_getName(Method method);
+unsigned int method_getNumberOfArguments(Method method);
+char* method_copyArgumentType(Method method, unsigned int index);
+Imp method_setImplementation(Method method, Imp imp);
+Ivar class_getInstanceVariable(Class cls, const char* name);
+const char* ivar_getName(Ivar ivar);
+const char* ivar_getTypeEncoding(Ivar ivar);
+void* object_getIndexedIvars(Object object);
+Object object_getIvar(Object object, Ivar ivar);
+void object_setIvar(Object object, Ivar ivar, Object value);
+void** class_copyPropertyList(Class cls, unsigned int* outCount);
+const char* property_getName(void* property);
+char* property_copyAttributeValue(void* property, const char* attributeName);
+Protocol** class_copyProtocolList(Class cls, unsigned int* outCount);
+Protocol* objc_allocateProtocol(const char* name);
+void objc_registerProtocol(Protocol* protocol);
+struct ObjcMethodDescription {
+    Selector name;
+    const char* types;
+};
+ObjcMethodDescription protocol_getMethodDescription(
+    Protocol* protocol, Selector selector, int isRequiredMethod,
+    int isInstanceMethod);
+ObjcMethodDescription* protocol_copyMethodDescriptionList(
+    Protocol* protocol, int isRequiredMethod, int isInstanceMethod,
+    unsigned int* outCount);
+const char* _protocol_getMethodTypeEncoding(
+    Protocol* protocol, Selector selector, int isRequiredMethod,
+    int isInstanceMethod);
+Class* objc_copyClassList(unsigned int* outCount);
+Class objc_getMetaClass(const char* name);
+Selector sel_getUid(const char* selectorName);
+Imp imp_implementationWithBlock(Object block);
 }
 
 inline void ensureRuntimeInitialized() {

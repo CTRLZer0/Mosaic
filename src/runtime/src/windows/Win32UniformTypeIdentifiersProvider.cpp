@@ -4,6 +4,7 @@
 #if defined(_WIN32)
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <mutex>
 #include <string>
@@ -25,14 +26,12 @@ struct TypePayload {
 };
 
 struct State {
-    struct ExportSlots {
-        uint64_t bundleObject = 0;
-        uint64_t tiffObject = 0;
-        uint64_t rtfObject = 0;
-    } exports;
+    std::array<uint64_t, 2048> exportSlots{};
+    size_t nextExportSlot = 3;
     std::mutex mutex;
     void* typeClass = nullptr;
     std::unordered_map<uint64_t, TypePayload> objects;
+    std::unordered_map<std::string, uint64_t> namedTypeObjects;
 };
 State& state() {
     static State value;
@@ -68,8 +67,8 @@ std::string identifierForExtension(std::string_view extension) {
 }
 core::Status ensureRuntime() {
     auto& value = state();
-    if (value.typeClass != nullptr && value.exports.bundleObject != 0 &&
-        value.exports.tiffObject != 0 && value.exports.rtfObject != 0)
+    if (value.typeClass != nullptr && value.exportSlots[0] != 0 &&
+        value.exportSlots[1] != 0 && value.exportSlots[2] != 0)
         return core::Status::ok();
 
     void* objectClass = nullptr;
@@ -84,23 +83,51 @@ core::Status ensureRuntime() {
                                    "libobjc2 did not create UTType");
     }
     void* bundle = objc::createWindowsHostObject(value.typeClass);
-    value.exports.bundleObject = reinterpret_cast<uint64_t>(bundle);
     void* tiff = objc::createWindowsHostObject(value.typeClass);
-    value.exports.tiffObject = reinterpret_cast<uint64_t>(tiff);
     void* rtf = objc::createWindowsHostObject(value.typeClass);
-    value.exports.rtfObject = reinterpret_cast<uint64_t>(rtf);
-    if (value.exports.bundleObject == 0 || value.exports.tiffObject == 0 ||
-        value.exports.rtfObject == 0) {
+    if (bundle == nullptr || tiff == nullptr || rtf == nullptr) {
         return core::Status::error(core::StatusCode::InternalError,
                                    "libobjc2 did not create exported UTType objects");
     }
-    value.objects.emplace(value.exports.bundleObject,
+    value.exportSlots[0] = reinterpret_cast<uint64_t>(bundle);
+    value.exportSlots[1] = reinterpret_cast<uint64_t>(tiff);
+    value.exportSlots[2] = reinterpret_cast<uint64_t>(rtf);
+    value.objects.emplace(value.exportSlots[0],
                           TypePayload{"com.apple.bundle", {}, true});
-    value.objects.emplace(value.exports.tiffObject,
+    value.objects.emplace(value.exportSlots[1],
                           TypePayload{"public.tiff", "tiff", false});
-    value.objects.emplace(value.exports.rtfObject,
+    value.objects.emplace(value.exportSlots[2],
                           TypePayload{"public.rtf", "rtf", false});
     return core::Status::ok();
+}
+
+std::string identifierForTypeSymbol(std::string_view symbol) {
+    if (symbol == "UTTypeData") return "public.data";
+    if (symbol == "UTTypeDirectory") return "public.directory";
+    if (symbol == "UTTypeFolder") return "public.folder";
+    if (symbol == "UTTypeItem") return "public.item";
+    if (symbol == "UTTypeSymbolicLink") return "public.symlink";
+    if (symbol == "UTTypeUnixExecutable") return "public.unix-executable";
+    if (symbol == "UTTypeCHeader") return "sourcecode.c.h";
+    if (symbol == "UTTypeCPlusPlusHeader") return "sourcecode.cpp.h";
+    if (symbol == "UTTypeCPlusPlusSource") return "sourcecode.cpp.cpp";
+    if (symbol == "UTTypeObjectiveCPlusPlusSource") return "sourcecode.cpp.objcpp";
+    if (symbol == "UTTypePlainText") return "public.plain-text";
+    if (symbol == "UTTypeSwiftSource") return "sourcecode.swift";
+    if (symbol == "UTTypeApplication") return "com.apple.application";
+    if (symbol == "UTTypeExecutable") return "public.executable";
+    if (symbol == "UTTypeXPCService") return "com.apple.xpc-service";
+    if (symbol == "UTTypePNG") return "public.png";
+    if (symbol == "UTTypeBundle") return "com.apple.bundle";
+    if (symbol == "UTTypeTIFF") return "public.tiff";
+    if (symbol == "UTTypeRTF") return "public.rtf";
+    std::string identifier(symbol);
+    if (identifier.starts_with("UTType")) identifier.erase(0, 6);
+    std::transform(identifier.begin(), identifier.end(), identifier.begin(),
+                   [](unsigned char ch) {
+                       return static_cast<char>(std::tolower(ch));
+                   });
+    return "public." + identifier;
 }
 
 uint64_t createType(std::string extension) {
@@ -182,8 +209,8 @@ bool isWin32UniformTypeIdentifiersInstallName(
 Win32UniformTypeIdentifiersRuntimeData
 win32UniformTypeIdentifiersRuntimeData() noexcept {
     if (!ensureRuntime()) return {};
-    return {reinterpret_cast<uint64_t>(&state().exports),
-            sizeof(state().exports)};
+    return {reinterpret_cast<uint64_t>(state().exportSlots.data()),
+            state().exportSlots.size() * sizeof(uint64_t)};
 }
 core::Status resolveWin32UniformTypeIdentifiersSymbol(
     std::string_view symbolName, uint64_t& guestAddress,
@@ -203,15 +230,54 @@ core::Status resolveWin32UniformTypeIdentifiersSymbol(
         return core::Status::ok();
     }
     if (symbol == "UTTypeBundle") {
-        guestAddress = reinterpret_cast<uint64_t>(&state().exports.bundleObject);
+        guestAddress = reinterpret_cast<uint64_t>(&state().exportSlots[0]);
         return core::Status::ok();
     }
     if (symbol == "UTTypeTIFF") {
-        guestAddress = reinterpret_cast<uint64_t>(&state().exports.tiffObject);
+        guestAddress = reinterpret_cast<uint64_t>(&state().exportSlots[1]);
         return core::Status::ok();
     }
     if (symbol == "UTTypeRTF") {
-        guestAddress = reinterpret_cast<uint64_t>(&state().exports.rtfObject);
+        guestAddress = reinterpret_cast<uint64_t>(&state().exportSlots[2]);
+        return core::Status::ok();
+    }
+    if (symbol.starts_with("UTType") || symbol.starts_with("UTTagClass")) {
+        std::lock_guard lock(state().mutex);
+        const std::string key(symbol);
+        if (const auto found = state().namedTypeObjects.find(key);
+            found != state().namedTypeObjects.end()) {
+            guestAddress = found->second;
+            return core::Status::ok();
+        }
+        if (state().nextExportSlot >= state().exportSlots.size()) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "UniformTypeIdentifiers data arena is full");
+        }
+        uint64_t value = 0;
+        if (symbol == "UTTagClassFilenameExtension") {
+            value = win32FoundationStringConstant("public.filename-extension");
+        } else if (symbol == "UTTagClassMIMEType") {
+            value = win32FoundationStringConstant("public.mime-type");
+        } else {
+            void* object = objc::createWindowsHostObject(state().typeClass);
+            value = reinterpret_cast<uint64_t>(object);
+            if (value != 0) {
+                std::string identifier = identifierForTypeSymbol(symbol);
+                std::string extension;
+                const auto dot = identifier.rfind('.');
+                if (dot != std::string::npos) extension = identifier.substr(dot + 1);
+                state().objects.emplace(value, TypePayload{
+                    std::move(identifier), std::move(extension), false});
+            }
+        }
+        if (value == 0) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "UTType object allocation failed");
+        }
+        const size_t slot = state().nextExportSlot++;
+        state().exportSlots[slot] = value;
+        guestAddress = reinterpret_cast<uint64_t>(&state().exportSlots[slot]);
+        state().namedTypeObjects.emplace(key, guestAddress);
         return core::Status::ok();
     }
     handled = false;

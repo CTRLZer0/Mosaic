@@ -184,12 +184,47 @@ uint64_t stringDataSymbolLocked(State& value, std::string_view symbol) {
     return object == 0 ? 0 : pointerSlotLocked(value, object);
 }
 
+uint64_t stringDataSymbolValueLocked(State& value, std::string_view text) {
+    const uint64_t object = value.createString(std::string(text), true);
+    return object == 0 ? 0 : pointerSlotLocked(value, object);
+}
+
 uint64_t resolveDataSymbolLocked(State& value, std::string_view symbol) {
     if (const auto found = value.dataSymbols.find(std::string(symbol));
         found != value.dataSymbols.end()) return found->second;
 
     uint64_t address = 0;
-    if (symbol == "__NSArray0__struct") {
+    if (symbol == "__CFOASafe" || symbol == "_CFMZEnabled") {
+        address = value.allocate(8, 8);
+    } else if (symbol == "__CFGenericTypeID") {
+        address = value.allocate(8, 8);
+        if (address != 0) {
+            const uint64_t typeId = 0x4d53434600ffULL;
+            std::memcpy(reinterpret_cast<void*>(address), &typeId, sizeof(typeId));
+        }
+    } else if (symbol == "NSCalendarDayChangedNotification" ||
+               symbol == "NSGenericException" ||
+               symbol == "NSInternalInconsistencyException" ||
+               symbol == "NSInvalidArgumentException" ||
+               symbol == "NSRangeException" ||
+               symbol == "NSURLCustomIconKey" ||
+               symbol == "NSURLEffectiveIconKey" ||
+               symbol == "NSURLLabelColorKey" ||
+               symbol == "NSURLContentTypeKey" ||
+               symbol == "NSURLQuarantinePropertiesKey" ||
+               symbol == "NSURLVolumeAvailableCapacityForImportantUsageKey" ||
+               symbol == "NSURLVolumeIsRootFileSystemKey") {
+        address = stringDataSymbolValueLocked(value, symbol);
+    } else if (symbol == "NSStringTransformStripDiacritics") {
+        address = stringDataSymbolValueLocked(
+            value, "NFD; [:Nonspacing Mark:] Remove; NFC");
+    } else if (symbol == "_kCFSystemVersionProductNameKey") {
+        address = stringDataSymbolValueLocked(value, "ProductName");
+    } else if (symbol == "_kCFSystemVersionProductVersionKey") {
+        address = stringDataSymbolValueLocked(value, "ProductVersion");
+    } else if (symbol == "_kCFSystemVersionBuildVersionKey") {
+        address = stringDataSymbolValueLocked(value, "ProductBuildVersion");
+    } else if (symbol == "__NSArray0__struct") {
         const auto existing = value.objectSymbols.find(std::string(symbol));
         if (existing != value.objectSymbols.end()) return existing->second;
         const uint64_t object = win32FoundationEmptyArray();
@@ -224,8 +259,11 @@ uint64_t resolveDataSymbolLocked(State& value, std::string_view symbol) {
     } else if (symbol == "kCFAllocatorDefault" || symbol == "kCFAllocatorNull") {
         const uint64_t object = value.createOpaque();
         address = object == 0 ? 0 : pointerSlotLocked(value, object);
-    } else if (symbol == "kCFBooleanFalse" || symbol == "kCFBooleanTrue") {
-        const uint64_t object = value.createBoolean(symbol == "kCFBooleanTrue");
+    } else if (symbol == "kCFBooleanFalse" || symbol == "kCFBooleanTrue" ||
+               symbol == "__kCFBooleanFalse" || symbol == "__kCFBooleanTrue") {
+        const bool flag = symbol == "kCFBooleanTrue" ||
+                          symbol == "__kCFBooleanTrue";
+        const uint64_t object = value.createBoolean(flag);
         address = object == 0 ? 0 : pointerSlotLocked(value, object);
     } else if (symbol == "NSCurrentLocaleDidChangeNotification" || symbol.starts_with("kCF")) {
         address = stringDataSymbolLocked(value, symbol);
@@ -344,6 +382,107 @@ core::Status bindCall(std::string_view symbolName,
                 return core::Status::ok();
             }
             if (symbol == "CFPreferencesCopyAppValue") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "_CFGetProgname") {
+                std::lock_guard lock(state().mutex);
+                const std::string name = "Xcode";
+                const uint64_t text = state().allocate(name.size() + 1, 1);
+                if (text == 0) { frame.generalPurpose[0] = 0; return core::Status::ok(); }
+                std::memcpy(reinterpret_cast<void*>(text), name.c_str(), name.size() + 1);
+                frame.generalPurpose[0] = text;
+                return core::Status::ok();
+            }
+            if (symbol == "_CFStringGetLength2") {
+                std::string text;
+                if (!stringValue(frame, frame.generalPurpose[0], text)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                // CFStringGetLength counts UTF-16 code units. ASCII is the
+                // common case; count non-ASCII bytes as one UTF-16 unit each
+                // (the approximation is sufficient for length queries).
+                uint64_t units = 0;
+                for (const unsigned char ch : text) {
+                    units += (ch & 0xC0) == 0x80 ? 0 : 1;
+                }
+                frame.generalPurpose[0] = units;
+                return core::Status::ok();
+            }
+            if (symbol == "_CFBundleCopyInfoPlistURL") {
+                std::string bundlePath;
+                if (!objectText(frame.generalPurpose[0], ObjectKind::Bundle,
+                                bundlePath)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                std::lock_guard lock(state().mutex);
+                const std::string plist = (std::filesystem::path(bundlePath) /
+                    "Contents" / "Info.plist").generic_string();
+                frame.generalPurpose[0] = state().createURL(plist);
+                return core::Status::ok();
+            }
+            if (symbol == "_CFBundleCreateFilteredInfoPlist") {
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = state().createDictionary();
+                return core::Status::ok();
+            }
+            if (symbol == "_CFBundleCreateWithExecutableURLIfLooksLikeBundle") {
+                std::string executable;
+                if (!objectText(frame.generalPurpose[1], ObjectKind::URL,
+                                executable)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                std::string bundlePath;
+                const auto marker = executable.rfind(".app");
+                if (marker != std::string::npos &&
+                    (marker + 4 == executable.size() ||
+                     executable[marker + 4] == '/' ||
+                     executable[marker + 4] == '\\')) {
+                    bundlePath = executable.substr(0, marker + 4);
+                }
+                if (bundlePath.empty()) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = state().createBundle(bundlePath);
+                return core::Status::ok();
+            }
+            if (symbol == "_CFBundleFlushBundleCaches") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "_CFCopySystemVersionDictionary" ||
+                symbol == "_CFCopyServerVersionDictionary") {
+                std::lock_guard lock(state().mutex);
+                const uint64_t product = state().createString("macOS", true);
+                const uint64_t version = state().createString("27.3", true);
+                const uint64_t build = state().createString("27C", true);
+                std::vector<std::pair<uint64_t, uint64_t>> entries;
+                auto addEntry = [&](const char* key, uint64_t value) {
+                    if (value == 0) return;
+                    const uint64_t keyObject = state().createString(key, true);
+                    if (keyObject != 0) entries.emplace_back(keyObject, value);
+                };
+                addEntry("ProductName", product);
+                addEntry("ProductVersion", version);
+                addEntry("ProductBuildVersion", build);
+                frame.generalPurpose[0] = state().createDictionary(std::move(entries));
+                return core::Status::ok();
+            }
+            if (symbol == "_CFRuntimeCreateInstance") {
+                std::lock_guard lock(state().mutex);
+                frame.generalPurpose[0] = state().createOpaque();
+                return core::Status::ok();
+            }
+            if (symbol == "_CFRuntimeRegisterClass") {
+                frame.generalPurpose[0] = 0x4d53434600ffULL;
+                return core::Status::ok();
+            }
+            if (symbol == "__CFRecordAllocationEvent") {
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
@@ -775,7 +914,17 @@ core::Status bindWin32CoreFoundationSymbol(
         symbol == "CFDictionaryGetTypeID" || symbol == "CFDictionaryGetValue" ||
         symbol == "CFNumberGetValue" || symbol == "CFStringCompare" ||
         symbol == "CFBooleanGetTypeID" || symbol == "CFBooleanGetValue" ||
-        symbol == "CFGetTypeID" || symbol == "CFLocaleCopyPreferredLanguages";
+        symbol == "CFGetTypeID" || symbol == "CFLocaleCopyPreferredLanguages" ||
+        symbol == "_CFGetProgname" || symbol == "_CFStringGetLength2" ||
+        symbol == "_CFBundleCopyInfoPlistURL" ||
+        symbol == "_CFBundleCreateFilteredInfoPlist" ||
+        symbol == "_CFBundleCreateWithExecutableURLIfLooksLikeBundle" ||
+        symbol == "_CFBundleFlushBundleCaches" ||
+        symbol == "_CFCopySystemVersionDictionary" ||
+        symbol == "_CFCopyServerVersionDictionary" ||
+        symbol == "_CFRuntimeCreateInstance" ||
+        symbol == "_CFRuntimeRegisterClass" ||
+        symbol == "__CFRecordAllocationEvent";
     const bool supportedTail = symbol == "CFPreferencesCopyAppValue" ||
         symbol == "CFRelease" || symbol == "CFRetain" ||
         symbol == "CFStringGetCString" || symbol == "CFStringGetTypeID";

@@ -319,8 +319,13 @@ core::Status bindThreadPrimitive(std::string_view identity, exec::AArch64HostCal
             frame.generalPurpose[0] &= 0xffffffffU;
             return core::Status::ok();
         }
+        if (symbol == "pthread_cond_destroy") {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
         int result = 0;
-        if (symbol == "pthread_cond_broadcast") {
+        if (symbol == "pthread_cond_broadcast" ||
+            symbol == "pthread_cond_signal") {
             const uint64_t condition = frame.generalPurpose[0];
             if (condition == 0 || writableGuestBytes(frame, condition, 1) == nullptr) {
                 frame.generalPurpose[0] = kEINVAL;
@@ -529,7 +534,8 @@ core::Status Win32LibSystemPrimitives::bind(
     if (symbol == "fputc" || symbol == "fputs" || symbol == "vfprintf")
         return bindDiagnosticStdio(symbolName, bridge, guestAddress);
     if (symbol == "pthread_self" || symbol == "pthread_mach_thread_np" ||
-        symbol == "pthread_cond_broadcast" || symbol == "pthread_cond_wait" ||
+        symbol == "pthread_cond_broadcast" || symbol == "pthread_cond_signal" ||
+        symbol == "pthread_cond_destroy" || symbol == "pthread_cond_wait" ||
         symbol == "pthread_cond_timedwait")
         return bindThreadPrimitive(symbolName, bridge, *impl_, guestAddress);
     if (symbol == "malloc" || symbol == "calloc" || symbol == "realloc" ||

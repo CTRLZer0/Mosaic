@@ -31,6 +31,13 @@ void setVectorDoublePair(exec::AArch64GuestServiceCallFrame& frame,
     std::memcpy(&frame.vectors[index][0], &value, sizeof(value));
     frame.vectors[index][1] = 0;
 }
+void setVectorFloatPair(exec::AArch64GuestServiceCallFrame& frame,
+                        size_t index, float value) {
+    uint64_t low = 0;
+    std::memcpy(&low, &value, sizeof(value));
+    frame.vectors[index][0] = low;
+    frame.vectors[index][1] = 0;
+}
 float vectorFloat(const exec::AArch64GuestServiceCallFrame& frame, size_t index) {
     float value = 0.0F;
     std::memcpy(&value, &frame.vectors[index][0], sizeof(value));
@@ -51,6 +58,7 @@ bool supported(std::string_view symbol) {
            symbol == "remainder" || symbol == "sin" || symbol == "tan" ||
            symbol == "copysign" ||
            symbol == "fdim" || symbol == "nextafter" || symbol == "__exp10" ||
+           symbol == "cbrt" || symbol == "__exp10f" || symbol == "__sincosf_stret" ||
            symbol == "__sincos_stret" || symbol == "modf" || symbol == "remquo" ||
            symbol == "lgamma_r" || symbol == "nanf" || symbol == "div" ||
            symbol == "acosf" || symbol == "acoshf" || symbol == "asinf" ||
@@ -74,7 +82,8 @@ bool floatUnary(std::string_view symbol) {
            symbol == "expf" || symbol == "expm1f" || symbol == "log10f" ||
            symbol == "log1pf" || symbol == "log2f" || symbol == "logbf" ||
            symbol == "logf" || symbol == "sinf" || symbol == "sinhf" ||
-           symbol == "tanf" || symbol == "tanhf" || symbol == "tgammaf";
+           symbol == "tanf" || symbol == "tanhf" || symbol == "tgammaf" ||
+           symbol == "__exp10f";
 }
 bool floatBinary(std::string_view symbol) {
     return symbol == "atan2f" || symbol == "copysignf" || symbol == "fdimf" ||
@@ -88,9 +97,10 @@ bool doubleBinary(std::string_view symbol) {
 }
 bool doubleUnary(std::string_view symbol) {
     return symbol == "acos" || symbol == "asin" || symbol == "atan" ||
-           symbol == "cos" || symbol == "exp" || symbol == "exp2" ||
-           symbol == "log" || symbol == "log10" || symbol == "log2" ||
-           symbol == "sin" || symbol == "tan" || symbol == "__exp10";
+           symbol == "cbrt" || symbol == "cos" || symbol == "exp" ||
+           symbol == "exp2" || symbol == "log" || symbol == "log10" ||
+           symbol == "log2" || symbol == "sin" || symbol == "tan" ||
+           symbol == "__exp10";
 }
 core::Status writeGuestInt(exec::AArch64GuestServiceCallFrame& frame,
                            uint64_t address, int value) {
@@ -146,6 +156,12 @@ core::Status bindWin32DarwinMathSymbol(
             const double x = vectorDouble(frame, 0);
             setVectorDoublePair(frame, 0, std::sin(x));
             setVectorDoublePair(frame, 1, std::cos(x));
+            return core::Status::ok();
+        }
+        if (symbol == "__sincosf_stret") {
+            const float x = vectorFloat(frame, 0);
+            setVectorFloatPair(frame, 0, std::sin(x));
+            setVectorFloatPair(frame, 1, std::cos(x));
             return core::Status::ok();
         }
         if (symbol == "nanf") {
@@ -228,6 +244,7 @@ core::Status bindWin32DarwinMathSymbol(
             else if (symbol == "sinhf") result = std::sinh(a);
             else if (symbol == "tanf") result = std::tan(a);
             else if (symbol == "tanhf") result = std::tanh(a);
+            else if (symbol == "__exp10f") result = std::pow(10.0F, a);
             else result = std::tgamma(a);
             setVectorFloat(frame, result);
             return core::Status::ok();
@@ -253,6 +270,7 @@ core::Status bindWin32DarwinMathSymbol(
             if (symbol == "acos") result = std::acos(a);
             else if (symbol == "asin") result = std::asin(a);
             else if (symbol == "atan") result = std::atan(a);
+            else if (symbol == "cbrt") result = std::cbrt(a);
             else if (symbol == "cos") result = std::cos(a);
             else if (symbol == "exp") result = std::exp(a);
             else if (symbol == "exp2") result = std::exp2(a);

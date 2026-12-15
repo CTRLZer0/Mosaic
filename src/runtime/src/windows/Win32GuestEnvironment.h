@@ -22,6 +22,8 @@ public:
     static core::Status parse(const std::vector<std::string>& entries, Values& out);
     core::Status lookup(std::string_view name, std::string& value, bool& found) const;
     core::Status replace(Values&& values);
+    core::Status assign(std::string name, std::string value, bool overwrite, bool& changed);
+    core::Status erase(std::string_view name);
 
 private:
     mutable std::shared_mutex mutex_;

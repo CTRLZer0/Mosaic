@@ -9,6 +9,7 @@
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
 #include <iterator>
 #include <limits>
@@ -33,6 +34,7 @@ namespace mosaic::runtime::detail {
 namespace {
 
 constexpr size_t kStringArenaSize = 128U * 1024U;
+constexpr size_t kDataArenaSize = 512U * 1024U;
 
 // Darwin arm64 uses 16 KiB pages. Guests size and align buffers with the
 // Foundation page helpers, so report the platform page size even though the
@@ -56,10 +58,26 @@ struct ObjectPayload {
     std::unordered_map<std::string, uint64_t> keyedValues;
 };
 
+struct MapTableState {
+    std::vector<std::pair<uint64_t, uint64_t>> entries;
+};
+
+struct MapEnumeratorState {
+    uint64_t table = 0;
+    size_t index = 0;
+};
+
 struct State {
     std::mutex mutex;
     alignas(16) std::array<uint8_t, kStringArenaSize> stringArena{};
     size_t stringArenaOffset = 0;
+    alignas(16) std::array<uint8_t, kDataArenaSize> dataArena{};
+    size_t dataArenaOffset = 0;
+    std::unordered_map<uint64_t, MapTableState> mapTables;
+    std::unordered_map<uint64_t, MapEnumeratorState> mapEnumerators;
+    uint64_t nextMapTableToken = 0x4d4150540001ULL;
+    uint64_t nextMapEnumeratorToken = 0x4d4150450001ULL;
+    uint64_t uncaughtExceptionHandler = 0;
     void* nsObjectClass = nullptr;
     void* nsStringClass = nullptr;
     void* nsArrayClass = nullptr;
@@ -770,6 +788,79 @@ constexpr std::pair<std::string_view, std::string_view>
     {"NSURLVolumeURLForRemountingKey", "NSURLVolumeURLForRemountingKey"},
     {"NSURLVolumeURLKey", "NSURLVolumeURLKey"},
     {"NSURLVolumeUUIDStringKey", "NSURLVolumeUUIDStringKey"},
+    {"NSArgumentDomain", "NSArgumentDomain"},
+    {"NSAverageKeyValueOperator", "@avg"},
+    {"NSBundleDidLoadNotification", "NSBundleDidLoadNotification"},
+    {"NSCountKeyValueOperator", "@count"},
+    {"NSDebugDescriptionErrorKey", "NSDebugDescription"},
+    {"NSDistinctUnionOfArraysKeyValueOperator", "@distinctUnionOfArrays"},
+    {"NSDistinctUnionOfObjectsKeyValueOperator", "@distinctUnionOfObjects"},
+    {"NSDistinctUnionOfSetsKeyValueOperator", "@distinctUnionOfSets"},
+    {"NSExtensionPointName", "NSExtensionPointName"},
+    {"NSFileAppendOnly", "NSFileAppendOnly"},
+    {"NSFileBusy", "NSFileBusy"},
+    {"NSFileCreationDate", "NSFileCreationDate"},
+    {"NSFileDeviceIdentifier", "NSFileDeviceIdentifier"},
+    {"NSFileExtensionHidden", "NSFileExtensionHidden"},
+    {"NSFileGroupOwnerAccountID", "NSFileGroupOwnerAccountID"},
+    {"NSFileGroupOwnerAccountName", "NSFileGroupOwnerAccountName"},
+    {"NSFileHFSCreatorCode", "NSFileHFSCreatorCode"},
+    {"NSFileHFSTypeCode", "NSFileHFSTypeCode"},
+    {"NSFileHandleDataAvailableNotification", "NSFileHandleDataAvailableNotification"},
+    {"NSFileHandleNotificationDataItem", "NSFileHandleNotificationDataItem"},
+    {"NSFileHandleOperationException", "NSFileHandleOperationException"},
+    {"NSFileHandleReadCompletionNotification", "NSFileHandleReadCompletionNotification"},
+    {"NSFileModificationDate", "NSFileModificationDate"},
+    {"NSFileOwnerAccountID", "NSFileOwnerAccountID"},
+    {"NSFileOwnerAccountName", "NSFileOwnerAccountName"},
+    {"NSFilePosixPermissions", "NSFilePosixPermissions"},
+    {"NSFileReferenceCount", "NSFileReferenceCount"},
+    {"NSFileSize", "NSFileSize"},
+    {"NSFileSystemFileNumber", "NSFileSystemFileNumber"},
+    {"NSFileSystemFreeNodes", "NSFileSystemFreeNodes"},
+    {"NSFileSystemFreeSize", "NSFileSystemFreeSize"},
+    {"NSFileSystemNodes", "NSFileSystemNodes"},
+    {"NSFileSystemNumber", "NSFileSystemNumber"},
+    {"NSFileSystemSize", "NSFileSystemSize"},
+    {"NSFileType", "NSFileType"},
+    {"NSFileTypeBlockSpecial", "NSFileTypeBlockSpecial"},
+    {"NSFileTypeCharacterSpecial", "NSFileTypeCharacterSpecial"},
+    {"NSFileTypeDirectory", "NSFileTypeDirectory"},
+    {"NSFileTypeRegular", "NSFileTypeRegular"},
+    {"NSFileTypeSocket", "NSFileTypeSocket"},
+    {"NSFileTypeSymbolicLink", "NSFileTypeSymbolicLink"},
+    {"NSFileTypeUnknown", "NSFileTypeUnknown"},
+    {"NSKeyedArchiveRootObjectKey", "root"},
+    {"NSLinguisticTagConjunction", "NSLinguisticTagConjunction"},
+    {"NSLinguisticTagDeterminer", "NSLinguisticTagDeterminer"},
+    {"NSLinguisticTagInterjection", "NSLinguisticTagInterjection"},
+    {"NSLinguisticTagNumber", "NSLinguisticTagNumber"},
+    {"NSLinguisticTagParticle", "NSLinguisticTagParticle"},
+    {"NSLinguisticTagPreposition", "NSLinguisticTagPreposition"},
+    {"NSLinguisticTagSchemeLemma", "NSLinguisticTagSchemeLemma"},
+    {"NSLinguisticTagSchemeLexicalClass", "NSLinguisticTagSchemeLexicalClass"},
+    {"NSLocalizedFailureErrorKey", "NSLocalizedFailure"},
+    {"NSMaximumKeyValueOperator", "@max"},
+    {"NSMetadataQueryDidFinishGatheringNotification", "NSMetadataQueryDidFinishGatheringNotification"},
+    {"NSMetadataQueryLocalComputerScope", "NSMetadataQueryLocalComputerScope"},
+    {"NSMinimumKeyValueOperator", "@min"},
+    {"NSMultipleUnderlyingErrorsKey", "NSMultipleUnderlyingErrors"},
+    {"NSOSStatusErrorDomain", "NSOSStatusErrorDomain"},
+    {"NSObjectNotAvailableException", "NSObjectNotAvailableException"},
+    {"NSPortDidBecomeInvalidNotification", "NSPortDidBecomeInvalidNotification"},
+    {"NSProgressFileOperationKindDownloading", "NSProgressFileOperationKindDownloading"},
+    {"NSProgressFileOperationKindKey", "NSProgressFileOperationKindKey"},
+    {"NSProgressKindFile", "NSProgressKindFile"},
+    {"NSRegistrationDomain", "NSRegistrationDomain"},
+    {"NSSumKeyValueOperator", "@sum"},
+    {"NSURLAuthenticationMethodServerTrust", "NSURLAuthenticationMethodServerTrust"},
+    {"NSURLFileScheme", "file"},
+    {"NSURLProtectionSpaceHTTPS", "https"},
+    {"NSUndoManagerWillRedoChangeNotification", "NSUndoManagerWillRedoChangeNotification"},
+    {"NSUndoManagerWillUndoChangeNotification", "NSUndoManagerWillUndoChangeNotification"},
+    {"NSUnionOfArraysKeyValueOperator", "@unionOfArrays"},
+    {"NSUnionOfObjectsKeyValueOperator", "@unionOfObjects"},
+    {"NSUnionOfSetsKeyValueOperator", "@unionOfSets"},
 };
 
 /// A data import resolves to the address of the exported variable, not to the
@@ -784,6 +875,20 @@ DataSlotState& dataSlotState() {
     return value;
 }
 
+uint64_t allocateDataBlockLocked(size_t size, size_t alignment = 16) {
+    auto& value = state();
+    const size_t aligned = (value.dataArenaOffset + alignment - 1U) &
+                           ~(alignment - 1U);
+    if (aligned > value.dataArena.size() ||
+        size > value.dataArena.size() - aligned) {
+        return 0;
+    }
+    auto* pointer = value.dataArena.data() + aligned;
+    std::memset(pointer, 0, size);
+    value.dataArenaOffset = aligned + size;
+    return reinterpret_cast<uint64_t>(pointer);
+}
+
 uint64_t allocateDataSlot(std::string_view symbol, uint64_t value) {
     auto& slots = dataSlotState();
     std::lock_guard lock(slots.mutex);
@@ -791,9 +896,32 @@ uint64_t allocateDataSlot(std::string_view symbol, uint64_t value) {
         existing != slots.slots.end()) {
         return existing->second;
     }
-    auto* slot = new (std::nothrow) uint64_t(value);
-    if (slot == nullptr) return 0;
-    const auto address = reinterpret_cast<uint64_t>(slot);
+    uint64_t address = 0;
+    {
+        std::lock_guard stateLock(state().mutex);
+        address = allocateDataBlockLocked(8);
+        if (address != 0) {
+            std::memcpy(reinterpret_cast<void*>(address), &value, sizeof(value));
+        }
+    }
+    if (address == 0) return 0;
+    slots.slots.emplace(std::string(symbol), address);
+    return address;
+}
+
+uint64_t allocateNamedDataBlock(std::string_view symbol, size_t size) {
+    auto& slots = dataSlotState();
+    std::lock_guard lock(slots.mutex);
+    if (const auto existing = slots.slots.find(std::string(symbol));
+        existing != slots.slots.end()) {
+        return existing->second;
+    }
+    uint64_t address = 0;
+    {
+        std::lock_guard stateLock(state().mutex);
+        address = allocateDataBlockLocked(size);
+    }
+    if (address == 0) return 0;
     slots.slots.emplace(std::string(symbol), address);
     return address;
 }
@@ -834,11 +962,46 @@ bool win32FoundationDataSymbol(std::string_view symbolName,
     if (symbol == "NSFoundationVersionNumber") {
         // Deprecated coarse version gate. Mosaic presents a modern Foundation
         // generation so guests take their current-OS paths.
-        static const double value = 2000.0;
-        guestAddress = reinterpret_cast<uint64_t>(&value);
+        const uint64_t slot = allocateNamedDataBlock("NSFoundationVersionNumber", 8);
+        if (slot == 0) return false;
+        const double value = 2000.0;
+        std::memcpy(reinterpret_cast<void*>(slot), &value, sizeof(value));
+        guestAddress = slot;
+        return true;
+    }
+    if (symbol == "NSZeroRect" || symbol == "NSEdgeInsetsZero") {
+        const uint64_t block = allocateNamedDataBlock(symbol, 32);
+        if (block == 0) return false;
+        guestAddress = block;
+        return true;
+    }
+    if (symbol == "NSZombieEnabled") {
+        const uint64_t slot = allocateNamedDataBlock("NSZombieEnabled", 8);
+        if (slot == 0) return false;
+        guestAddress = slot;
+        return true;
+    }
+    if (symbol == "NSObjectMapKeyCallBacks" ||
+        symbol == "NSIntegerMapValueCallBacks" ||
+        symbol == "NSOwnedPointerMapValueCallBacks") {
+        const uint64_t block = allocateNamedDataBlock(symbol, 96);
+        if (block == 0) return false;
+        guestAddress = block;
         return true;
     }
     return false;
+}
+
+uint64_t win32FoundationExceptionTypeSlot(std::string_view className) {
+    std::string key = "OBJC_EHTYPE_$_";
+    key.append(className);
+    const uint64_t block = allocateNamedDataBlock(key, 64);
+    if (block != 0) {
+        if (void* cls = objc::nativeClass(className); cls != nullptr) {
+            std::memcpy(reinterpret_cast<void*>(block), &cls, sizeof(cls));
+        }
+    }
+    return block;
 }
 
 uint64_t win32FoundationEmptyArray() {
@@ -885,7 +1048,9 @@ void win32FoundationSetProcessName(std::string_view processName) {
 Win32FoundationRuntimeData win32FoundationRuntimeData() noexcept {
     auto& value = state();
     return {reinterpret_cast<uint64_t>(value.stringArena.data()),
-            value.stringArena.size()};
+            value.stringArena.size(),
+            reinterpret_cast<uint64_t>(value.dataArena.data()),
+            value.dataArena.size()};
 }
 
 bool allocateWin32FoundationObject(uint64_t classToken,
@@ -983,7 +1148,98 @@ core::Status dispatchWin32FoundationMessage(
         handled = true;
     }
     return core::Status::ok();
-}core::Status bindWin32FoundationFunction(
+}
+
+namespace {
+
+double laneDouble(const exec::AArch64GuestServiceCallFrame& frame, size_t index) {
+    double value = 0.0;
+    std::memcpy(&value, &frame.vectors[index][0], sizeof(value));
+    return value;
+}
+
+void setLaneDouble(exec::AArch64GuestServiceCallFrame& frame, size_t index,
+                   double value) {
+    std::memcpy(&frame.vectors[index][0], &value, sizeof(value));
+    frame.vectors[index][1] = 0;
+}
+
+struct FoundationPoint {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+struct FoundationSize {
+    double width = 0.0;
+    double height = 0.0;
+};
+
+struct FoundationRect {
+    double x = 0.0;
+    double y = 0.0;
+    double width = 0.0;
+    double height = 0.0;
+};
+
+FoundationPoint readFoundationPoint(
+    const exec::AArch64GuestServiceCallFrame& frame, size_t base = 0) {
+    return {laneDouble(frame, base), laneDouble(frame, base + 1)};
+}
+
+void writeFoundationPoint(exec::AArch64GuestServiceCallFrame& frame,
+                          const FoundationPoint& point, size_t base = 0) {
+    setLaneDouble(frame, base, point.x);
+    setLaneDouble(frame, base + 1, point.y);
+}
+
+FoundationSize readFoundationSize(
+    const exec::AArch64GuestServiceCallFrame& frame, size_t base = 0) {
+    return {laneDouble(frame, base), laneDouble(frame, base + 1)};
+}
+
+FoundationRect readFoundationRect(
+    const exec::AArch64GuestServiceCallFrame& frame, size_t base = 0) {
+    return {laneDouble(frame, base), laneDouble(frame, base + 1),
+            laneDouble(frame, base + 2), laneDouble(frame, base + 3)};
+}
+
+void writeFoundationRect(exec::AArch64GuestServiceCallFrame& frame,
+                         const FoundationRect& rect, size_t base = 0) {
+    setLaneDouble(frame, base, rect.x);
+    setLaneDouble(frame, base + 1, rect.y);
+    setLaneDouble(frame, base + 2, rect.width);
+    setLaneDouble(frame, base + 3, rect.height);
+}
+
+core::Status writeFoundationGuest(
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t address,
+    const void* value, size_t size, std::string_view label) {
+    if (address == 0) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   std::string(label) + " is null");
+    }
+    auto* out = writableGuestBytes(frame, address, size);
+    if (out == nullptr) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   std::string(label) + " is unmapped");
+    }
+    std::memcpy(out, value, size);
+    return core::Status::ok();
+}
+
+std::string formatFoundationValue(double value) {
+    char text[64] = {};
+    std::snprintf(text, sizeof(text), "%.16g", value);
+    return text;
+}
+
+uint64_t createFoundationString(std::string text) {
+    return createString(std::move(text));
+}
+
+}  // namespace
+
+core::Status bindWin32FoundationFunction(
     std::string_view symbolName,
     exec::AArch64HostCallBridge& bridge,
     uint64_t& guestAddress,
@@ -1070,6 +1326,625 @@ core::Status dispatchWin32FoundationMessage(
                         "Win32: " + name);
                 }, guestAddress);
         }
+    }
+
+    // ---- Geometry helpers --------------------------------------------------
+    const auto geometryResult = [&](auto handler) -> core::Status {
+        handled = true;
+        return bindWin32ProviderCall("Foundation", symbolName, bridge,
+                                     std::move(handler), guestAddress);
+    };
+    if (symbol == "NSEqualPoints") {
+        return geometryResult([](auto& frame) {
+            const auto a = readFoundationPoint(frame, 0);
+            const auto b = readFoundationPoint(frame, 2);
+            frame.generalPurpose[0] = (a.x == b.x && a.y == b.y) ? 1U : 0U;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSEqualSizes") {
+        return geometryResult([](auto& frame) {
+            const auto a = readFoundationSize(frame, 0);
+            const auto b = readFoundationSize(frame, 2);
+            frame.generalPurpose[0] =
+                (a.width == b.width && a.height == b.height) ? 1U : 0U;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSEqualRects") {
+        return geometryResult([](auto& frame) {
+            const auto a = readFoundationRect(frame, 0);
+            const auto b = readFoundationRect(frame, 4);
+            frame.generalPurpose[0] = (a.x == b.x && a.y == b.y &&
+                                       a.width == b.width &&
+                                       a.height == b.height) ? 1U : 0U;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSEdgeInsetsEqual") {
+        return geometryResult([](auto& frame) {
+            for (size_t index = 0; index < 4; ++index) {
+                if (laneDouble(frame, index) != laneDouble(frame, index + 4)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+            }
+            frame.generalPurpose[0] = 1;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSContainsRect") {
+        return geometryResult([](auto& frame) {
+            const auto a = readFoundationRect(frame, 0);
+            const auto b = readFoundationRect(frame, 4);
+            const bool contained = b.width > 0 && b.height > 0 &&
+                a.width > 0 && a.height > 0 &&
+                b.x >= a.x && b.y >= a.y &&
+                b.x + b.width <= a.x + a.width &&
+                b.y + b.height <= a.y + a.height;
+            frame.generalPurpose[0] = contained ? 1U : 0U;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSDivideRect") {
+        return geometryResult([](auto& frame) {
+            const auto in = readFoundationRect(frame, 0);
+            const uint64_t slicePtr = frame.generalPurpose[0];
+            const uint64_t remainderPtr = frame.generalPurpose[1];
+            const double amount = laneDouble(frame, 4);
+            const uint32_t edge = static_cast<uint32_t>(frame.generalPurpose[2]);
+            FoundationRect slice = in;
+            FoundationRect remainder = in;
+            if (edge == 0) {  // NSMinXEdge
+                slice = {in.x, in.y, amount, in.height};
+                remainder = {in.x + amount, in.y, in.width - amount, in.height};
+            } else if (edge == 1) {  // NSMinYEdge
+                slice = {in.x, in.y, in.width, amount};
+                remainder = {in.x, in.y + amount, in.width, in.height - amount};
+            } else if (edge == 2) {  // NSMaxXEdge
+                slice = {in.x + in.width - amount, in.y, amount, in.height};
+                remainder = {in.x, in.y, in.width - amount, in.height};
+            } else {  // NSMaxYEdge
+                slice = {in.x, in.y + in.height - amount, in.width, amount};
+                remainder = {in.x, in.y, in.width, in.height - amount};
+            }
+            const double sliceValues[4] = {slice.x, slice.y, slice.width, slice.height};
+            const double remainderValues[4] = {remainder.x, remainder.y,
+                                               remainder.width, remainder.height};
+            auto status = writeFoundationGuest(frame, slicePtr, sliceValues, 32,
+                                               "NSDivideRect slice");
+            if (!status) return status;
+            status = writeFoundationGuest(frame, remainderPtr, remainderValues, 32,
+                                          "NSDivideRect remainder");
+            if (!status) return status;
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSInsetRect" || symbol == "NSOffsetRect") {
+        return geometryResult([symbol](auto& frame) {
+            auto rect = readFoundationRect(frame, 0);
+            const double dx = laneDouble(frame, 4);
+            const double dy = laneDouble(frame, 5);
+            if (symbol == "NSInsetRect") {
+                rect.x += dx; rect.y += dy;
+                rect.width -= 2.0 * dx; rect.height -= 2.0 * dy;
+            } else {
+                rect.x += dx; rect.y += dy;
+            }
+            writeFoundationRect(frame, rect, 0);
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSIntegralRect" || symbol == "NSIntegralRectWithOptions") {
+        return geometryResult([symbol](auto& frame) {
+            auto rect = readFoundationRect(frame, 0);
+            if (rect.width <= 0 || rect.height <= 0) {
+                writeFoundationRect(frame, {0, 0, 0, 0}, 0);
+                return core::Status::ok();
+            }
+            const double minX = std::floor(rect.x);
+            const double minY = std::floor(rect.y);
+            const double maxX = std::ceil(rect.x + rect.width);
+            const double maxY = std::ceil(rect.y + rect.height);
+            writeFoundationRect(frame, {minX, minY, maxX - minX, maxY - minY}, 0);
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSIntersectionRange") {
+        return geometryResult([](auto& frame) {
+            const uint64_t loc1 = frame.generalPurpose[0];
+            const uint64_t len1 = frame.generalPurpose[1];
+            const uint64_t loc2 = frame.generalPurpose[2];
+            const uint64_t len2 = frame.generalPurpose[3];
+            const uint64_t start = (std::max)(loc1, loc2);
+            const uint64_t end1 = loc1 + len1;
+            const uint64_t end2 = loc2 + len2;
+            const uint64_t end = (std::min)(end1, end2);
+            if (start >= end) {
+                frame.generalPurpose[0] = 0;
+                frame.generalPurpose[1] = 0;
+            } else {
+                frame.generalPurpose[0] = start;
+                frame.generalPurpose[1] = end - start;
+            }
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSUnionRange") {
+        return geometryResult([](auto& frame) {
+            const uint64_t loc1 = frame.generalPurpose[0];
+            const uint64_t len1 = frame.generalPurpose[1];
+            const uint64_t loc2 = frame.generalPurpose[2];
+            const uint64_t len2 = frame.generalPurpose[3];
+            if (len1 == 0) {
+                frame.generalPurpose[0] = loc2;
+                frame.generalPurpose[1] = len2;
+                return core::Status::ok();
+            }
+            if (len2 == 0) {
+                frame.generalPurpose[0] = loc1;
+                frame.generalPurpose[1] = len1;
+                return core::Status::ok();
+            }
+            const uint64_t start = (std::min)(loc1, loc2);
+            const uint64_t end = (std::max)(loc1 + len1, loc2 + len2);
+            frame.generalPurpose[0] = start;
+            frame.generalPurpose[1] = end - start;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSIntersectionRect") {
+        return geometryResult([](auto& frame) {
+            const auto a = readFoundationRect(frame, 0);
+            const auto b = readFoundationRect(frame, 4);
+            const double minX = (std::max)(a.x, b.x);
+            const double minY = (std::max)(a.y, b.y);
+            const double maxX = (std::min)(a.x + a.width, b.x + b.width);
+            const double maxY = (std::min)(a.y + a.height, b.y + b.height);
+            if (maxX <= minX || maxY <= minY) {
+                writeFoundationRect(frame, {0, 0, 0, 0}, 0);
+            } else {
+                writeFoundationRect(frame, {minX, minY, maxX - minX, maxY - minY}, 0);
+            }
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSUnionRect") {
+        return geometryResult([](auto& frame) {
+            const auto a = readFoundationRect(frame, 0);
+            const auto b = readFoundationRect(frame, 4);
+            if (a.width <= 0 || a.height <= 0) {
+                writeFoundationRect(frame, b, 0);
+                return core::Status::ok();
+            }
+            if (b.width <= 0 || b.height <= 0) {
+                writeFoundationRect(frame, a, 0);
+                return core::Status::ok();
+            }
+            const double minX = (std::min)(a.x, b.x);
+            const double minY = (std::min)(a.y, b.y);
+            const double maxX = (std::max)(a.x + a.width, b.x + b.width);
+            const double maxY = (std::max)(a.y + a.height, b.y + b.height);
+            writeFoundationRect(frame, {minX, minY, maxX - minX, maxY - minY}, 0);
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSIntersectsRect") {
+        return geometryResult([](auto& frame) {
+            const auto a = readFoundationRect(frame, 0);
+            const auto b = readFoundationRect(frame, 4);
+            const bool intersects = a.width > 0 && a.height > 0 &&
+                b.width > 0 && b.height > 0 &&
+                a.x < b.x + b.width && b.x < a.x + a.width &&
+                a.y < b.y + b.height && b.y < a.y + a.height;
+            frame.generalPurpose[0] = intersects ? 1U : 0U;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSIsEmptyRect") {
+        return geometryResult([](auto& frame) {
+            const auto rect = readFoundationRect(frame, 0);
+            frame.generalPurpose[0] =
+                (rect.width <= 0 || rect.height <= 0) ? 1U : 0U;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSPointInRect" || symbol == "NSMouseInRect") {
+        return geometryResult([symbol](auto& frame) {
+            const auto point = readFoundationPoint(frame, 0);
+            const auto rect = readFoundationRect(frame, 2);
+            const bool inside = rect.width > 0 && rect.height > 0 &&
+                point.x >= rect.x && point.x < rect.x + rect.width &&
+                point.y >= rect.y && point.y < rect.y + rect.height;
+            frame.generalPurpose[0] = inside ? 1U : 0U;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSStringFromPoint" || symbol == "NSStringFromSize") {
+        return geometryResult([symbol](auto& frame) {
+            const auto point = readFoundationPoint(frame, 0);
+            const std::string text = symbol == "NSStringFromPoint"
+                ? "{" + formatFoundationValue(point.x) + ", " +
+                      formatFoundationValue(point.y) + "}"
+                : "{" + formatFoundationValue(point.x) + ", " +
+                      formatFoundationValue(point.y) + "}";
+            frame.generalPurpose[0] = createFoundationString(text);
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSStringFromRect") {
+        return geometryResult([](auto& frame) {
+            const auto rect = readFoundationRect(frame, 0);
+            const std::string text =
+                "{{" + formatFoundationValue(rect.x) + ", " +
+                formatFoundationValue(rect.y) + "}, {" +
+                formatFoundationValue(rect.width) + ", " +
+                formatFoundationValue(rect.height) + "}}";
+            frame.generalPurpose[0] = createFoundationString(text);
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSStringFromRange") {
+        return geometryResult([](auto& frame) {
+            const std::string text =
+                "{" + std::to_string(frame.generalPurpose[0]) + ", " +
+                std::to_string(frame.generalPurpose[1]) + "}";
+            frame.generalPurpose[0] = createFoundationString(text);
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSPointFromString" || symbol == "NSRectFromString" ||
+        symbol == "NSRangeFromString") {
+        return geometryResult([symbol](auto& frame) {
+            std::string text;
+            (void)win32FoundationStringValue(frame, frame.generalPurpose[0], text);
+            if (symbol == "NSPointFromString") {
+                double x = 0, y = 0;
+                std::sscanf(text.c_str(), " { %lf , %lf }", &x, &y);
+                writeFoundationPoint(frame, {x, y}, 0);
+            } else if (symbol == "NSRectFromString") {
+                double x = 0, y = 0, w = 0, h = 0;
+                std::sscanf(text.c_str(), " { { %lf , %lf } , { %lf , %lf } }",
+                            &x, &y, &w, &h);
+                writeFoundationRect(frame, {x, y, w, h}, 0);
+            } else {
+                unsigned long long location = 0, length = 0;
+                std::sscanf(text.c_str(), " { %llu , %llu }", &location, &length);
+                frame.generalPurpose[0] = location;
+                frame.generalPurpose[1] = length;
+            }
+            return core::Status::ok();
+        });
+    }
+
+    // ---- Foundation C helpers ----------------------------------------------
+    if (symbol == "NSStringFromSelector") {
+        return geometryResult([](auto& frame) {
+            const auto name = objc::selectorName(frame.generalPurpose[0]);
+            frame.generalPurpose[0] = createFoundationString(std::string(name));
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSSelectorFromString") {
+        return geometryResult([](auto& frame) {
+            std::string name;
+            if (!win32FoundationStringValue(frame, frame.generalPurpose[0], name)) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            frame.generalPurpose[0] = objc::internSelector(name);
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSClassFromString") {
+        return geometryResult([](auto& frame) {
+            std::string name;
+            if (!win32FoundationStringValue(frame, frame.generalPurpose[0], name) ||
+                name.empty()) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (void* cls = objc::nativeClass(name); cls != nullptr) {
+                frame.generalPurpose[0] = reinterpret_cast<uint64_t>(cls);
+                return core::Status::ok();
+            }
+            const auto addr = objc::classAddress(name);
+            frame.generalPurpose[0] = addr.value_or(0);
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSStringFromProtocol") {
+        return geometryResult([](auto& frame) {
+            frame.generalPurpose[0] = createFoundationString("");
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSStringFromClass") {
+        // Handled below by the original branch.
+    } else if (symbol == "NSFullUserName" || symbol == "NSUserName") {
+        return geometryResult([symbol](auto& frame) {
+            const char* user = std::getenv("USER");
+            if (user == nullptr || *user == '\0') user = std::getenv("USERNAME");
+            if (user == nullptr || *user == '\0') user = "mobile";
+            frame.generalPurpose[0] = createFoundationString(user);
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSHomeDirectory" || symbol == "NSOpenStepRootDirectory" ||
+        symbol == "NSHomeDirectoryForUser") {
+        return geometryResult([symbol](auto& frame) {
+            if (symbol == "NSOpenStepRootDirectory") {
+                frame.generalPurpose[0] = createFoundationString("/");
+                return core::Status::ok();
+            }
+            std::string requested;
+            if (symbol == "NSHomeDirectoryForUser") {
+                if (!win32FoundationStringValue(frame, frame.generalPurpose[0], requested))
+                    requested.clear();
+                const char* user = std::getenv("USERNAME");
+                if (user == nullptr) user = "mobile";
+                if (!requested.empty() && requested != user &&
+                    requested != "mobile" && requested != "root") {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+            }
+            frame.generalPurpose[0] = createFoundationString(guestHome());
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSGetUncaughtExceptionHandler" ||
+        symbol == "NSSetUncaughtExceptionHandler") {
+        return geometryResult([symbol](auto& frame) {
+            std::lock_guard lock(state().mutex);
+            if (symbol == "NSSetUncaughtExceptionHandler") {
+                state().uncaughtExceptionHandler = frame.generalPurpose[0];
+                frame.generalPurpose[0] = 0;
+            } else {
+                frame.generalPurpose[0] = state().uncaughtExceptionHandler;
+            }
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSAllocateObject") {
+        return geometryResult([](auto& frame) {
+            const uint64_t classToken = frame.generalPurpose[0];
+            void* object = nullptr;
+            if (objc::isWindowsHostClass(reinterpret_cast<void*>(classToken))) {
+                object = objc::createWindowsHostObject(
+                    reinterpret_cast<void*>(classToken));
+            } else {
+                object = objc::createWindowsGuestObject(classToken);
+            }
+            frame.generalPurpose[0] = reinterpret_cast<uint64_t>(object);
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSLoadedClasses") {
+        return geometryResult([](auto& frame) {
+            frame.generalPurpose[0] = createArray({});
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSFileTypeForHFSTypeCode") {
+        return geometryResult([](auto& frame) {
+            const uint32_t code = static_cast<uint32_t>(frame.generalPurpose[0]);
+            const char chars[4] = {static_cast<char>((code >> 24) & 0xFF),
+                                   static_cast<char>((code >> 16) & 0xFF),
+                                   static_cast<char>((code >> 8) & 0xFF),
+                                   static_cast<char>(code & 0xFF)};
+            bool printable = true;
+            for (const char ch : chars) {
+                if (ch < 0x20 || ch > 0x7E) { printable = false; break; }
+            }
+            std::string text;
+            if (printable) {
+                text = "'";
+                text.append(chars, 4);
+                text += "'";
+            }
+            frame.generalPurpose[0] = createFoundationString(text);
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSDefaultMallocZone") {
+        return geometryResult([](auto& frame) {
+            frame.generalPurpose[0] = allocateNamedDataBlock("NSDefaultMallocZone", 8);
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSZoneMalloc") {
+        return geometryResult([](auto& frame) {
+            const size_t size = static_cast<size_t>(frame.generalPurpose[1]);
+            uint64_t address = 0;
+            {
+                std::lock_guard lock(state().mutex);
+                address = allocateDataBlockLocked(size == 0 ? 1 : size);
+            }
+            frame.generalPurpose[0] = address;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSZoneFree") {
+        return geometryResult([](auto& frame) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "__NSDictionaryOfVariableBindings") {
+        return geometryResult([](auto& frame) {
+            frame.generalPurpose[0] = createDictionary({});
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "__NSErrorWithFilePathErrnoAndVariant" ||
+        symbol == "__NSMethodExceptionProem") {
+        return geometryResult([](auto& frame) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        });
+    }
+
+    // ---- Map tables / hash tables ------------------------------------------
+    if (symbol == "NSCreateMapTable") {
+        return geometryResult([](auto& frame) {
+            std::lock_guard lock(state().mutex);
+            const uint64_t token = state().nextMapTableToken++;
+            state().mapTables.emplace(token, MapTableState{});
+            frame.generalPurpose[0] = token;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSCountMapTable") {
+        return geometryResult([](auto& frame) {
+            std::lock_guard lock(state().mutex);
+            const auto found = state().mapTables.find(frame.generalPurpose[0]);
+            frame.generalPurpose[0] =
+                found == state().mapTables.end() ? 0 : found->second.entries.size();
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSMapGet" || symbol == "NSHashGet") {
+        return geometryResult([](auto& frame) {
+            const uint64_t tableToken = frame.generalPurpose[0];
+            const uint64_t key = frame.generalPurpose[1];
+            std::lock_guard lock(state().mutex);
+            const auto table = state().mapTables.find(tableToken);
+            uint64_t result = 0;
+            if (table != state().mapTables.end()) {
+                for (const auto& entry : table->second.entries) {
+                    if (entry.first == key) { result = entry.second; break; }
+                }
+            }
+            frame.generalPurpose[0] = result;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSMapInsert" || symbol == "NSMapInsertKnownAbsent" ||
+        symbol == "NSMapInsertIfAbsent" || symbol == "NSHashInsert" ||
+        symbol == "NSHashInsertKnownAbsent") {
+        return geometryResult([symbol](auto& frame) {
+            const uint64_t tableToken = frame.generalPurpose[0];
+            const uint64_t key = frame.generalPurpose[1];
+            const uint64_t value = symbol.starts_with("NSHash")
+                ? key : frame.generalPurpose[2];
+            std::lock_guard lock(state().mutex);
+            auto& table = state().mapTables[tableToken];
+            uint64_t old = 0;
+            bool found = false;
+            for (auto& entry : table.entries) {
+                if (entry.first == key) { old = entry.second; found = true; break; }
+            }
+            if (!found) {
+                table.entries.emplace_back(key, value);
+            } else if (symbol == "NSMapInsert" ||
+                       symbol == "NSMapInsertKnownAbsent" ||
+                       symbol == "NSHashInsert") {
+                for (auto& entry : table.entries) {
+                    if (entry.first == key) { entry.second = value; break; }
+                }
+            }
+            if (symbol == "NSMapInsertIfAbsent") {
+                frame.generalPurpose[0] = found ? old : 0;
+            } else {
+                frame.generalPurpose[0] = 0;
+            }
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSMapRemove") {
+        return geometryResult([](auto& frame) {
+            std::lock_guard lock(state().mutex);
+            const auto table = state().mapTables.find(frame.generalPurpose[0]);
+            if (table != state().mapTables.end()) {
+                auto& entries = table->second.entries;
+                entries.erase(std::remove_if(entries.begin(), entries.end(),
+                    [&](const auto& entry) {
+                        return entry.first == frame.generalPurpose[1];
+                    }), entries.end());
+            }
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSResetMapTable") {
+        return geometryResult([](auto& frame) {
+            std::lock_guard lock(state().mutex);
+            const auto table = state().mapTables.find(frame.generalPurpose[0]);
+            if (table != state().mapTables.end()) table->second.entries.clear();
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSAllMapTableKeys") {
+        return geometryResult([](auto& frame) {
+            std::vector<uint64_t> keys;
+            {
+                std::lock_guard lock(state().mutex);
+                const auto table = state().mapTables.find(frame.generalPurpose[0]);
+                if (table != state().mapTables.end()) {
+                    for (const auto& entry : table->second.entries)
+                        keys.push_back(entry.first);
+                }
+            }
+            frame.generalPurpose[0] = createArray(std::move(keys));
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSEnumerateMapTable") {
+        return geometryResult([](auto& frame) {
+            std::lock_guard lock(state().mutex);
+            const uint64_t token = state().nextMapEnumeratorToken++;
+            state().mapEnumerators.emplace(token,
+                MapEnumeratorState{frame.generalPurpose[0], 0});
+            frame.generalPurpose[0] = token;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSNextMapEnumeratorPair") {
+        return geometryResult([](auto& frame) {
+            const uint64_t token = frame.generalPurpose[0];
+            const uint64_t keyOut = frame.generalPurpose[1];
+            const uint64_t valueOut = frame.generalPurpose[2];
+            uint64_t key = 0, value = 0;
+            bool found = false;
+            {
+                std::lock_guard lock(state().mutex);
+                const auto enumerator = state().mapEnumerators.find(token);
+                if (enumerator != state().mapEnumerators.end()) {
+                    const auto table = state().mapTables.find(enumerator->second.table);
+                    if (table != state().mapTables.end() &&
+                        enumerator->second.index < table->second.entries.size()) {
+                        const auto& entry =
+                            table->second.entries[enumerator->second.index++];
+                        key = entry.first;
+                        value = entry.second;
+                        found = true;
+                    }
+                }
+            }
+            if (found) {
+                if (keyOut != 0) {
+                    auto* out = writableGuestBytes(frame, keyOut, 8);
+                    if (out != nullptr) std::memcpy(out, &key, 8);
+                }
+                if (valueOut != 0) {
+                    auto* out = writableGuestBytes(frame, valueOut, 8);
+                    if (out != nullptr) std::memcpy(out, &value, 8);
+                }
+            }
+            frame.generalPurpose[0] = found ? 1U : 0U;
+            return core::Status::ok();
+        });
+    }
+    if (symbol == "NSEndMapTableEnumeration") {
+        return geometryResult([](auto& frame) {
+            std::lock_guard lock(state().mutex);
+            state().mapEnumerators.erase(frame.generalPurpose[0]);
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        });
     }
 
     if (symbol != "NSSearchPathForDirectoriesInDomains" &&

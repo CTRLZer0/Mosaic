@@ -49,12 +49,14 @@
 #include "windows/Win32OpenGLProvider.h"
 #include "windows/Win32TextInputSourcesProvider.h"
 #include "windows/Win32ImageIOProvider.h"
+#include "windows/Win32QuartzCoreProvider.h"
 #include "windows/Win32CFNetworkProvider.h"
 #include "windows/Win32CoreTextProvider.h"
 #include "windows/Win32SecurityProvider.h"
 #include "windows/Win32LibObjCProvider.h"
 #include "windows/Win32UniformTypeIdentifiersProvider.h"
 #include "windows/Win32IOKitProvider.h"
+#include "windows/Win32AppleFrameworkSupportProvider.h"
 #include "windows/Win32PackageKitProvider.h"
 #endif
 
@@ -819,6 +821,36 @@ ApplicationRuntime::ApplicationRuntime(
         CompatibilityHostCall{objcSuperABI, objcSuperHandler, 0, false, true};
     compatibilityHostCalls_["_objc_msgSendSuper2"] =
         CompatibilityHostCall{objcSuperABI, objcSuperHandler, 0, false, true};
+    const exec::AArch64TypedHostCallHandler objcLegacySuperHandler = [](auto& frame) {
+        const uint64_t superAddress = frame.generalPurpose[0];
+        const uint64_t selector = frame.generalPurpose[1];
+        uint64_t receiver = 0;
+        uint64_t superClass = 0;
+        if (!readGuestU64(frame, superAddress, receiver) ||
+            !readGuestU64(frame, superAddress + sizeof(uint64_t), superClass)) {
+            return core::Status::error(
+                core::StatusCode::InvalidFormat,
+                "objc_msgSendSuper descriptor is outside readable guest memory");
+        }
+        if (receiver == 0) {
+            frame.generalPurpose[0] = 0;
+            frame.scratch16 = frame.linkRegister;
+            return core::Status::ok();
+        }
+        const bool classMethod = objc::superclassAddress(receiver).has_value();
+        const auto method = objc::resolveMethod(superClass, selector, classMethod);
+        if (!method.has_value() || method->implementation == 0) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "objc_msgSendSuper could not resolve guest method");
+        }
+        frame.generalPurpose[0] = receiver;
+        frame.scratch16 = method->implementation;
+        return core::Status::ok();
+    };
+    compatibilityHostCalls_["objc_msgSendSuper"] =
+        CompatibilityHostCall{objcSuperABI, objcLegacySuperHandler, 0, false, true};
+    compatibilityHostCalls_["_objc_msgSendSuper"] =
+        CompatibilityHostCall{objcSuperABI, objcLegacySuperHandler, 0, false, true};
 
     const auto objcAllocABI = exec::darwinBridgeABIForSymbol("objc_alloc");
     const exec::AArch64TypedHostCallHandler objcAllocHandler = [this](auto& frame) {
@@ -1323,6 +1355,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                 reinterpret_cast<const void*>(foundationData.stringArenaAddress),
                 foundationData.stringArenaSize, translatedMemory);
         }
+        if (foundationData.dataArenaAddress != 0 && foundationData.dataArenaSize != 0) {
+            appendReadWriteHostRegion(
+                reinterpret_cast<void*>(foundationData.dataArenaAddress),
+                foundationData.dataArenaSize, translatedMemory);
+        }
         const auto textInputData = detail::win32TextInputSourcesRuntimeData();
         if (textInputData.address != 0 && textInputData.size != 0) {
             appendReadOnlyHostRegion(
@@ -1363,6 +1400,19 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         if (ioKitData.address != 0 && ioKitData.size != 0) {
             appendReadWriteHostRegion(reinterpret_cast<void*>(ioKitData.address),
                                       ioKitData.size, translatedMemory);
+        }
+        const auto appleSupportData =
+            detail::win32AppleFrameworkSupportRuntimeData();
+        if (appleSupportData.address != 0 && appleSupportData.size != 0) {
+            appendReadWriteHostRegion(
+                reinterpret_cast<void*>(appleSupportData.address),
+                appleSupportData.size, translatedMemory);
+        }
+        const auto quartzCoreData = detail::win32QuartzCoreRuntimeData();
+        if (quartzCoreData.address != 0 && quartzCoreData.size != 0) {
+            appendReadWriteHostRegion(
+                reinterpret_cast<void*>(quartzCoreData.address),
+                quartzCoreData.size, translatedMemory);
         }
         if (win32SystemProviderState != nullptr) {
             const auto data = detail::win32LibSystemProviderData(win32SystemProviderState);

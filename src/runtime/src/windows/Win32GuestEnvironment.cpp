@@ -97,6 +97,47 @@ core::Status Win32GuestEnvironment::replace(Values&& values) {
     }
 }
 
+core::Status Win32GuestEnvironment::assign(std::string name, std::string value,
+                                           bool overwrite, bool& changed) {
+    changed = false;
+    try {
+        std::unique_lock lock(mutex_);
+        const auto existing = values_.find(name);
+        if (existing != values_.end() && !overwrite) {
+            return core::Status::ok();
+        }
+        values_.insert_or_assign(std::move(name), std::move(value));
+        changed = true;
+        return core::Status::ok();
+    } catch (const std::bad_alloc&) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "guest environment update exhausted host memory");
+    } catch (const std::length_error&) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "guest environment update exceeds host limits");
+    } catch (const std::system_error&) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "guest environment update lock failed");
+    }
+}
+
+core::Status Win32GuestEnvironment::erase(std::string_view name) {
+    try {
+        std::unique_lock lock(mutex_);
+        values_.erase(std::string(name));
+        return core::Status::ok();
+    } catch (const std::bad_alloc&) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "guest environment update exhausted host memory");
+    } catch (const std::length_error&) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "guest environment update exceeds host limits");
+    } catch (const std::system_error&) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "guest environment update lock failed");
+    }
+}
+
 }  // namespace mosaic::runtime::detail
 
 #endif

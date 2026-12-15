@@ -83,6 +83,46 @@ std::optional<uint64_t> windowsSuperclassToken(uint64_t cls);
 bool releaseWindowsHostObject(uint64_t object);
 bool handleWindowsEnumerationMutation(uint64_t object);
 
+bool windowsObjectRespondsToSelector(uint64_t object, uint64_t selector);
+uint64_t windowsClassGetInstanceVariable(uint64_t cls, std::string_view name);
+std::string windowsIvarGetName(uint64_t ivar);
+std::string windowsIvarGetTypeEncoding(uint64_t ivar);
+std::vector<uint64_t> windowsClassCopyMethodList(uint64_t cls);
+uint64_t windowsMethodGetName(uint64_t method);
+std::string windowsMethodGetTypeEncoding(uint64_t method);
+uint32_t windowsMethodGetNumberOfArguments(uint64_t method);
+std::string windowsMethodCopyArgumentType(uint64_t method, uint32_t index);
+uint64_t windowsMethodSetImplementation(uint64_t method, uint64_t imp);
+uint64_t windowsClassReplaceMethod(uint64_t cls, uint64_t selector,
+                                   uint64_t imp, std::string_view types);
+std::vector<uint64_t> windowsClassCopyPropertyList(uint64_t cls);
+std::string windowsPropertyGetName(uint64_t property);
+std::string windowsPropertyCopyAttributeValue(uint64_t property,
+                                              std::string_view attribute);
+std::vector<uint64_t> windowsClassCopyProtocolList(uint64_t cls);
+uint64_t windowsObjcAllocateProtocol(std::string_view name);
+void windowsObjcRegisterProtocol(uint64_t protocol);
+bool windowsProtocolGetMethodDescription(
+    uint64_t protocol, uint64_t selector, bool required, bool instance,
+    uint64_t& outSelector, std::string& outTypes);
+struct WindowsProtocolMethodDescription {
+    uint64_t selector = 0;
+    std::string types;
+};
+std::vector<WindowsProtocolMethodDescription>
+windowsProtocolCopyMethodDescriptionList(uint64_t protocol, bool required,
+                                         bool instance);
+std::string windowsProtocolGetMethodTypeEncoding(
+    uint64_t protocol, uint64_t selector, bool required, bool instance);
+std::vector<uint64_t> windowsObjcCopyClassList();
+uint64_t windowsObjcGetMetaClass(std::string_view name);
+uint64_t windowsSelGetUid(std::string_view name);
+bool windowsObjectIsClass(uint64_t object);
+uint64_t windowsObjectGetIndexedIvars(uint64_t object);
+uint64_t windowsObjectGetIvar(uint64_t object, uint64_t ivar);
+void windowsObjectSetIvar(uint64_t object, uint64_t ivar, uint64_t value);
+uint64_t windowsImpImplementationWithBlock(uint64_t block);
+
 }  // namespace mosaic::objc
 
 #endif

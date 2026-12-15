@@ -21,10 +21,13 @@ namespace mosaic::runtime::detail {
 struct Win32FoundationRuntimeData {
     uint64_t stringArenaAddress = 0;
     size_t stringArenaSize = 0;
+    uint64_t dataArenaAddress = 0;
+    size_t dataArenaSize = 0;
 };
 Win32FoundationRuntimeData win32FoundationRuntimeData() noexcept;
 void win32FoundationSetProcessName(std::string_view processName);
 uint64_t win32FoundationStringConstant(std::string_view text);
+uint64_t win32FoundationExceptionTypeSlot(std::string_view className);
 uint64_t win32FoundationEmptyArray();
 uint64_t win32FoundationEmptyDictionary();
 bool win32FoundationStringValue(

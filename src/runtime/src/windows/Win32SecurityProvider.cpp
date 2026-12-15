@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -61,7 +62,9 @@ struct Requirement { std::string expression; };
 struct StaticCode { std::string path; };
 struct State {
     std::once_flag constantsOnce;
-    std::array<uint64_t, kKeychainConstants.size()> constantSlots{};
+    std::array<uint64_t, 256> constantSlots{};
+    std::unordered_map<std::string, size_t> dynamicConstantSlots;
+    size_t nextConstantSlot = kKeychainConstants.size();
     bool constantsReady = false;
     std::mutex mutex;
     std::unordered_map<uint64_t, std::unique_ptr<Requirement>> requirements;
@@ -393,6 +396,26 @@ core::Status resolveWin32SecurityProviderSymbol(
             return core::Status::ok();
         }
     }
+    if (symbol.starts_with("kSec") || symbol == "_kSecRandomDefault") {
+        std::lock_guard lock(state().mutex);
+        const auto existing = state().dynamicConstantSlots.find(std::string(symbol));
+        if (existing != state().dynamicConstantSlots.end()) {
+            guestAddress = reinterpret_cast<uint64_t>(
+                &state().constantSlots[existing->second]);
+            return core::Status::ok();
+        }
+        if (state().nextConstantSlot < state().constantSlots.size()) {
+            const size_t slot = state().nextConstantSlot++;
+            uint64_t value = 0;
+            if (symbol != "kSecRandomDefault" && symbol != "_kSecRandomDefault") {
+                value = win32CoreFoundationCreateString(symbol, true);
+            }
+            state().constantSlots[slot] = value;
+            state().dynamicConstantSlots.emplace(std::string(symbol), slot);
+            guestAddress = reinterpret_cast<uint64_t>(&state().constantSlots[slot]);
+            return core::Status::ok();
+        }
+    }
     handled = false;
     return core::Status::ok();
 }
@@ -415,6 +438,80 @@ core::Status bindWin32SecurityProviderSymbol(
         return bindStaticCodeCheck(symbolName, bridge, guestAddress);
     if (symbol.starts_with("Authorization")) {
         return bindAuthorization(symbolName, bridge, guestAddress);
+    }
+    if (symbol == "SecRandomCopyBytes") {
+        return bindWin32ProviderCall("Security", symbolName, bridge,
+            [](auto& frame) -> core::Status {
+                const size_t count = static_cast<size_t>(frame.generalPurpose[1]);
+                if (count != 0) {
+                    auto* out = writableGuestBytes(frame, frame.generalPurpose[2], count);
+                    if (out == nullptr) {
+                        return core::Status::error(core::StatusCode::InvalidFormat,
+                                                   "SecRandomCopyBytes buffer is unmapped");
+                    }
+                    std::random_device device;
+                    for (size_t index = 0; index < count; ++index) {
+                        out[index] = static_cast<uint8_t>(device() & 0xFF);
+                    }
+                }
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "SecCopyErrorMessageString") {
+        return bindWin32ProviderCall("Security", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] =
+                    win32CoreFoundationCreateString("Security error", false);
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "SecCertificateGetTypeID" || symbol == "SecIdentityGetTypeID" ||
+        symbol == "SecKeyGetTypeID") {
+        return bindWin32ProviderCall("Security", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0x4d5345530001ULL;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "SecCertificateNotValidAfter" ||
+        symbol == "SecCertificateNotValidBefore") {
+        return bindWin32ProviderCall("Security", symbolName, bridge,
+            [](auto& frame) {
+                frame.vectors[0][0] = 0;
+                frame.vectors[0][1] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol.starts_with("Sec")) {
+        const bool returnsBoolean = symbol == "SecTrustEvaluateWithError" ||
+            symbol == "SecCertificateIsSelfSigned";
+        const bool returnsCount = symbol == "SecTrustGetCertificateCount" ||
+            symbol == "SecTrustGetCertificateAtIndex";
+        const bool statusFunction =
+            (symbol.starts_with("SecItem") ||
+             symbol.starts_with("SecKeychain") ||
+             symbol.starts_with("SecTrust") ||
+             symbol.starts_with("SecTrustSettings") ||
+             symbol.starts_with("SecCode") ||
+             symbol.starts_with("SecStaticCode") ||
+             symbol.starts_with("SecRequirement") ||
+             symbol.starts_with("SecAccess") ||
+             symbol.starts_with("SecACL") ||
+             symbol == "SecCertificateAddToKeychain" ||
+             symbol == "SecIdentityCreate" ||
+             symbol == "SecIdentitySignCertificateWithParameters") &&
+            !returnsBoolean && !returnsCount;
+        return bindWin32ProviderCall("Security", symbolName, bridge,
+            [statusFunction](auto& frame) {
+                if (statusFunction) {
+                    frame.generalPurpose[0] = static_cast<uint64_t>(
+                        static_cast<int64_t>(-4));  // errSecUnimplemented
+                } else {
+                    frame.generalPurpose[0] = 0;
+                }
+                return core::Status::ok();
+            }, guestAddress);
     }
     handled = false;
     guestAddress = 0;

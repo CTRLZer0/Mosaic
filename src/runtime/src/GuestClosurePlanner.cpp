@@ -262,7 +262,7 @@ core::Status GuestClosurePlanner::inspectGuestImage(
     if (completed_.contains(path)) return core::Status::ok();
     if (!visiting_.insert(path).second) {
         return core::Status::error(core::StatusCode::Unsupported,
-                                   "cyclic guest dylib dependencies are not supported");
+                                   "cyclic guest dylib dependencies are not supported: " + path);
     }
     // Audit-all continues after a root fails, so a failed inspection must not
     // leave its path in visiting_ and make later roots look cyclic.

@@ -166,9 +166,20 @@ core::Status registerClass(BridgeState& state,
     }
     if (const auto byName = state.guestByName.find(descriptor.name);
         byName != state.guestByName.end()) {
+        // Darwin's Objective-C runtime keeps the first class registered for a
+        // name and ignores later definitions. Two Swift overlay generations
+        // can carry the same private class name, so alias the second guest
+        // metadata address to the already-registered runtime class.
+        const auto existingShadow = state.shadowByGuest.find(byName->second);
+        if (existingShadow != state.shadowByGuest.end()) {
+            state.shadowByGuest.emplace(descriptor.address, existingShadow->second);
+            registered = true;
+            return core::Status::ok();
+        }
         return core::Status::error(
             core::StatusCode::Unsupported,
-            "Objective-C guest class name conflicts with an existing libobjc2 shadow class");
+            "Objective-C guest class name conflicts with an existing libobjc2 shadow class: " +
+                descriptor.name);
     }
 
     runtime::Class superclass = nullptr;
@@ -1500,6 +1511,328 @@ core::Status dispatchWindowsObjCRuntimeSymbol(
     return core::Status::error(core::StatusCode::Unsupported,
                                "unhandled libobjc2 runtime symbol: " +
                                    std::string(symbolName));
+}
+
+namespace {
+
+runtime::Class runtimeClassFromToken(BridgeState& state, uint64_t token) {
+    const auto host = reinterpret_cast<runtime::Class>(token);
+    if (state.hostClasses.contains(host)) return host;
+    const auto shadow = state.shadowByGuest.find(token);
+    return shadow == state.shadowByGuest.end() ? nullptr : shadow->second;
+}
+
+uint64_t tokenFromRuntimeClass(BridgeState& state, runtime::Class cls) {
+    if (cls == nullptr) return 0;
+    const auto guest = state.guestByShadow.find(cls);
+    return guest == state.guestByShadow.end()
+        ? reinterpret_cast<uint64_t>(cls) : guest->second;
+}
+
+}  // namespace
+
+bool windowsObjectRespondsToSelector(uint64_t object, uint64_t selector) {
+    if (object == 0 || selector == 0) return false;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    runtime::Class cls = nullptr;
+    {
+        std::lock_guard lock(state.mutex);
+        if (const auto resolved = runtimeClassFromToken(state, object);
+            resolved != nullptr) {
+            cls = runtime::object_getClass(runtime::objectFromClass(resolved));
+        } else if (state.hostObjects.contains(
+                       reinterpret_cast<runtime::Object>(object))) {
+            cls = runtime::object_getClass(
+                reinterpret_cast<runtime::Object>(object));
+        }
+    }
+    if (cls == nullptr) return false;
+    const auto sel = reinterpret_cast<runtime::Selector>(selector);
+    return runtime::class_respondsToSelector(cls, sel) != 0 ||
+           runtime::class_getInstanceMethod(cls, sel) != nullptr;
+}
+
+uint64_t windowsClassGetInstanceVariable(uint64_t clsToken,
+                                         std::string_view name) {
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    runtime::Class cls = nullptr;
+    {
+        std::lock_guard lock(state.mutex);
+        cls = runtimeClassFromToken(state, clsToken);
+    }
+    if (cls == nullptr) return 0;
+    const std::string terminated(name);
+    return reinterpret_cast<uint64_t>(
+        runtime::class_getInstanceVariable(cls, terminated.c_str()));
+}
+
+std::string windowsIvarGetName(uint64_t ivar) {
+    runtime::ensureRuntimeInitialized();
+    const char* text = runtime::ivar_getName(reinterpret_cast<runtime::Ivar>(ivar));
+    return text == nullptr ? std::string() : std::string(text);
+}
+
+std::string windowsIvarGetTypeEncoding(uint64_t ivar) {
+    runtime::ensureRuntimeInitialized();
+    const char* text = runtime::ivar_getTypeEncoding(
+        reinterpret_cast<runtime::Ivar>(ivar));
+    return text == nullptr ? std::string() : std::string(text);
+}
+
+std::vector<uint64_t> windowsClassCopyMethodList(uint64_t clsToken) {
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    runtime::Class cls = nullptr;
+    {
+        std::lock_guard lock(state.mutex);
+        cls = runtimeClassFromToken(state, clsToken);
+    }
+    std::vector<uint64_t> methods;
+    if (cls == nullptr) return methods;
+    unsigned int count = 0;
+    runtime::Method* list = runtime::class_copyMethodList(cls, &count);
+    if (list == nullptr) return methods;
+    for (unsigned int index = 0; index < count; ++index) {
+        methods.push_back(reinterpret_cast<uint64_t>(list[index]));
+    }
+    return methods;
+}
+
+uint64_t windowsMethodGetName(uint64_t method) {
+    runtime::ensureRuntimeInitialized();
+    return reinterpret_cast<uint64_t>(
+        runtime::method_getName(reinterpret_cast<runtime::Method>(method)));
+}
+
+std::string windowsMethodGetTypeEncoding(uint64_t method) {
+    runtime::ensureRuntimeInitialized();
+    const char* text = runtime::method_getTypeEncoding(
+        reinterpret_cast<runtime::Method>(method));
+    return text == nullptr ? std::string() : std::string(text);
+}
+
+uint32_t windowsMethodGetNumberOfArguments(uint64_t method) {
+    runtime::ensureRuntimeInitialized();
+    return static_cast<uint32_t>(runtime::method_getNumberOfArguments(
+        reinterpret_cast<runtime::Method>(method)));
+}
+
+std::string windowsMethodCopyArgumentType(uint64_t method, uint32_t index) {
+    runtime::ensureRuntimeInitialized();
+    char* text = runtime::method_copyArgumentType(
+        reinterpret_cast<runtime::Method>(method), index);
+    if (text == nullptr) return {};
+    std::string result(text);
+    return result;
+}
+
+uint64_t windowsMethodSetImplementation(uint64_t method, uint64_t imp) {
+    runtime::ensureRuntimeInitialized();
+    return reinterpret_cast<uint64_t>(runtime::method_setImplementation(
+        reinterpret_cast<runtime::Method>(method),
+        reinterpret_cast<runtime::Imp>(imp)));
+}
+
+uint64_t windowsClassReplaceMethod(uint64_t clsToken, uint64_t selector,
+                                   uint64_t imp, std::string_view types) {
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    runtime::Class cls = nullptr;
+    {
+        std::lock_guard lock(state.mutex);
+        cls = runtimeClassFromToken(state, clsToken);
+    }
+    if (cls == nullptr) return 0;
+    const std::string typeEncoding(types);
+    return reinterpret_cast<uint64_t>(runtime::class_replaceMethod(
+        cls, reinterpret_cast<runtime::Selector>(selector),
+        reinterpret_cast<runtime::Imp>(imp), typeEncoding.c_str()));
+}
+
+std::vector<uint64_t> windowsClassCopyPropertyList(uint64_t clsToken) {
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    runtime::Class cls = nullptr;
+    {
+        std::lock_guard lock(state.mutex);
+        cls = runtimeClassFromToken(state, clsToken);
+    }
+    std::vector<uint64_t> properties;
+    if (cls == nullptr) return properties;
+    unsigned int count = 0;
+    void** list = runtime::class_copyPropertyList(cls, &count);
+    if (list == nullptr) return properties;
+    for (unsigned int index = 0; index < count; ++index) {
+        properties.push_back(reinterpret_cast<uint64_t>(list[index]));
+    }
+    return properties;
+}
+
+std::string windowsPropertyGetName(uint64_t property) {
+    runtime::ensureRuntimeInitialized();
+    const char* text = runtime::property_getName(
+        reinterpret_cast<void*>(property));
+    return text == nullptr ? std::string() : std::string(text);
+}
+
+std::string windowsPropertyCopyAttributeValue(uint64_t property,
+                                              std::string_view attribute) {
+    runtime::ensureRuntimeInitialized();
+    const std::string name(attribute);
+    char* text = runtime::property_copyAttributeValue(
+        reinterpret_cast<void*>(property), name.c_str());
+    if (text == nullptr) return {};
+    return std::string(text);
+}
+
+std::vector<uint64_t> windowsClassCopyProtocolList(uint64_t clsToken) {
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    runtime::Class cls = nullptr;
+    {
+        std::lock_guard lock(state.mutex);
+        cls = runtimeClassFromToken(state, clsToken);
+    }
+    std::vector<uint64_t> protocols;
+    if (cls == nullptr) return protocols;
+    unsigned int count = 0;
+    runtime::Protocol** list = runtime::class_copyProtocolList(cls, &count);
+    if (list == nullptr) return protocols;
+    for (unsigned int index = 0; index < count; ++index) {
+        protocols.push_back(reinterpret_cast<uint64_t>(list[index]));
+    }
+    return protocols;
+}
+
+uint64_t windowsObjcAllocateProtocol(std::string_view name) {
+    runtime::ensureRuntimeInitialized();
+    const std::string terminated(name);
+    return reinterpret_cast<uint64_t>(
+        runtime::objc_allocateProtocol(terminated.c_str()));
+}
+
+void windowsObjcRegisterProtocol(uint64_t protocol) {
+    runtime::ensureRuntimeInitialized();
+    if (protocol != 0) {
+        runtime::objc_registerProtocol(
+            reinterpret_cast<runtime::Protocol*>(protocol));
+    }
+}
+
+bool windowsProtocolGetMethodDescription(
+    uint64_t protocol, uint64_t selector, bool required, bool instance,
+    uint64_t& outSelector, std::string& outTypes) {
+    runtime::ensureRuntimeInitialized();
+    if (protocol == 0) return false;
+    const auto description = runtime::protocol_getMethodDescription(
+        reinterpret_cast<runtime::Protocol*>(protocol),
+        reinterpret_cast<runtime::Selector>(selector),
+        required ? 1 : 0, instance ? 1 : 0);
+    outSelector = reinterpret_cast<uint64_t>(description.name);
+    outTypes = description.types == nullptr ? std::string()
+                                            : std::string(description.types);
+    return description.name != nullptr || description.types != nullptr;
+}
+
+std::vector<WindowsProtocolMethodDescription>
+windowsProtocolCopyMethodDescriptionList(uint64_t protocol, bool required,
+                                         bool instance) {
+    runtime::ensureRuntimeInitialized();
+    std::vector<WindowsProtocolMethodDescription> result;
+    if (protocol == 0) return result;
+    unsigned int count = 0;
+    auto* list = runtime::protocol_copyMethodDescriptionList(
+        reinterpret_cast<runtime::Protocol*>(protocol), required ? 1 : 0,
+        instance ? 1 : 0, &count);
+    if (list == nullptr) return result;
+    for (unsigned int index = 0; index < count; ++index) {
+        WindowsProtocolMethodDescription entry;
+        entry.selector = reinterpret_cast<uint64_t>(list[index].name);
+        entry.types = list[index].types == nullptr ? std::string()
+                                                   : std::string(list[index].types);
+        result.push_back(std::move(entry));
+    }
+    return result;
+}
+
+std::string windowsProtocolGetMethodTypeEncoding(
+    uint64_t protocol, uint64_t selector, bool required, bool instance) {
+    runtime::ensureRuntimeInitialized();
+    if (protocol == 0) return {};
+    const char* text = runtime::_protocol_getMethodTypeEncoding(
+        reinterpret_cast<runtime::Protocol*>(protocol),
+        reinterpret_cast<runtime::Selector>(selector),
+        required ? 1 : 0, instance ? 1 : 0);
+    return text == nullptr ? std::string() : std::string(text);
+}
+
+std::vector<uint64_t> windowsObjcCopyClassList() {
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    unsigned int count = 0;
+    runtime::Class* list = runtime::objc_copyClassList(&count);
+    std::vector<uint64_t> result;
+    if (list == nullptr) return result;
+    std::lock_guard lock(state.mutex);
+    result.reserve(count);
+    for (unsigned int index = 0; index < count; ++index) {
+        result.push_back(tokenFromRuntimeClass(state, list[index]));
+    }
+    return result;
+}
+
+uint64_t windowsObjcGetMetaClass(std::string_view name) {
+    runtime::ensureRuntimeInitialized();
+    const std::string terminated(name);
+    return reinterpret_cast<uint64_t>(
+        runtime::objc_getMetaClass(terminated.c_str()));
+}
+
+uint64_t windowsSelGetUid(std::string_view name) {
+    runtime::ensureRuntimeInitialized();
+    const std::string terminated(name);
+    return reinterpret_cast<uint64_t>(
+        runtime::sel_getUid(terminated.c_str()));
+}
+
+bool windowsObjectIsClass(uint64_t object) {
+    if (object == 0) return false;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    return runtimeClassFromToken(state, object) != nullptr;
+}
+
+uint64_t windowsObjectGetIndexedIvars(uint64_t object) {
+    runtime::ensureRuntimeInitialized();
+    if (object == 0) return 0;
+    return reinterpret_cast<uint64_t>(runtime::object_getIndexedIvars(
+        reinterpret_cast<runtime::Object>(object)));
+}
+
+uint64_t windowsObjectGetIvar(uint64_t object, uint64_t ivar) {
+    runtime::ensureRuntimeInitialized();
+    if (object == 0 || ivar == 0) return 0;
+    return reinterpret_cast<uint64_t>(runtime::object_getIvar(
+        reinterpret_cast<runtime::Object>(object),
+        reinterpret_cast<runtime::Ivar>(ivar)));
+}
+
+void windowsObjectSetIvar(uint64_t object, uint64_t ivar, uint64_t value) {
+    runtime::ensureRuntimeInitialized();
+    if (object == 0 || ivar == 0) return;
+    runtime::object_setIvar(reinterpret_cast<runtime::Object>(object),
+                            reinterpret_cast<runtime::Ivar>(ivar),
+                            reinterpret_cast<runtime::Object>(value));
+}
+
+uint64_t windowsImpImplementationWithBlock(uint64_t block) {
+    runtime::ensureRuntimeInitialized();
+    if (block == 0) return 0;
+    return reinterpret_cast<uint64_t>(runtime::imp_implementationWithBlock(
+        reinterpret_cast<runtime::Object>(block)));
 }
 
 }  // namespace mosaic::objc

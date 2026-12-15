@@ -16,9 +16,20 @@
 namespace mosaic::runtime::detail {
 namespace {
 
-constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kConstants{{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 9> kConstants{{
     {"kCGImagePropertyPixelHeight", "PixelHeight"},
     {"kCGImagePropertyPixelWidth", "PixelWidth"},
+    {"kCGImagePropertyDPIHeight", "DPIHeight"},
+    {"kCGImagePropertyDPIWidth", "DPIWidth"},
+    {"kCGImageDestinationLossyCompressionQuality", "LossyCompressionQuality"},
+    {"kCGImageSourceCreateThumbnailFromImageAlways",
+     "kCGImageSourceCreateThumbnailFromImageAlways"},
+    {"kCGImageSourceCreateThumbnailFromImageIfAbsent",
+     "kCGImageSourceCreateThumbnailFromImageIfAbsent"},
+    {"kCGImageSourceCreateThumbnailWithTransform",
+     "kCGImageSourceCreateThumbnailWithTransform"},
+    {"kCGImageSourceThumbnailMaxPixelSize",
+     "kCGImageSourceThumbnailMaxPixelSize"},
 }};
 
 struct State {
@@ -63,10 +74,18 @@ core::Status bindFunction(std::string_view symbolName,
     const auto symbol = bareSymbol(symbolName);
     const bool supported =
         symbol == "CGImageDestinationAddImage" ||
+        symbol == "CGImageDestinationAddImageFromSource" ||
         symbol == "CGImageDestinationCreateWithData" ||
+        symbol == "CGImageDestinationCreateWithDataConsumer" ||
+        symbol == "CGImageDestinationCreateWithURL" ||
         symbol == "CGImageDestinationFinalize" ||
+        symbol == "CGImageDestinationSetProperties" ||
+        symbol == "CGImageSourceCopyPropertiesAtIndex" ||
         symbol == "CGImageSourceCreateImageAtIndex" ||
-        symbol == "CGImageSourceCreateWithData";
+        symbol == "CGImageSourceCreateThumbnailAtIndex" ||
+        symbol == "CGImageSourceCreateWithData" ||
+        symbol == "CGImageSourceCreateWithURL" ||
+        symbol == "CGImageSourceGetType";
     if (!supported) {
         handled = false;
         guestAddress = 0;

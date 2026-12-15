@@ -683,6 +683,11 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         // struct { double sin; double cos; } is returned as an HFA in v0/v1.
         return cABI(Value::Aggregate, {Value::FPR64});
     }
+    if (symbol == "__sincosf_stret") {
+        return cABI(Value::Aggregate, {Value::FPR32});
+    }
+    if (symbol == "cbrt") return cABI(Value::FPR64, {Value::FPR64});
+    if (symbol == "__exp10f") return cABI(Value::FPR32, {Value::FPR32});
     if (symbol == "div") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
@@ -970,6 +975,289 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     if (symbol == "__dynamic_cast") {
         return cABI(Value::GPR,
                     {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+
+    // libc++ support surface from Darwin libSystem: ctype/wide-char
+    // extensions, stdio/POSIX additions and Itanium unwinder entry points.
+    if (symbolIsAny(symbol, {"__tolower", "__toupper", "___tolower_l",
+                             "___toupper_l", "arc4random"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"__maskrune", "__maskrune_l"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"__ulock_wait", "__ulock_wake"})) {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "_Unwind_RaiseException") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "_Unwind_DeleteException") {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbol == "_Unwind_SetGR") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "_Unwind_SetIP") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"_Unwind_GetIP", "_Unwind_GetLanguageSpecificData",
+                             "_Unwind_GetRegionStart"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "asprintf_l") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR}, true);
+    }
+    if (symbol == "vasprintf") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "catopen") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "catgets") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"catclose", "copyfile_state_free", "fdopendir",
+                             "ftello", "getc", "getwc", "pthread_cond_destroy",
+                             "pthread_cond_signal", "pthread_cond_broadcast",
+                             "pthread_mutexattr_destroy", "pthread_mutexattr_init",
+                             "remove"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "copyfile_state_alloc") {
+        return cABI(Value::GPR, {});
+    }
+    if (symbol == "fchmodat") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "fputwc") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "fseeko") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "ftruncate") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "malloc_type_aligned_alloc") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "mbrlen_l") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "pthread_mutexattr_settype") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "setbuf") return cABI(Value::Void, {Value::GPR, Value::GPR});
+    if (symbol == "snprintf_l") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR}, true);
+    }
+    if (symbol == "sscanf_l") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR}, true);
+    }
+    if (symbol == "statvfs") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "strerror_r") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "strftime_l") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "strtof") {
+        return cABI(Value::FPR32, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "strtold") {
+        return cABI(Value::FPR64, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"strtoll_l", "strtoull", "strtoull_l"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "swprintf") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR}, true);
+    }
+    if (symbol == "truncate") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbolIsAny(symbol, {"ungetc", "ungetwc"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "utimensat") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "wcscoll_l") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "wcsnrtombs_l") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"wcstod", "wcstold"})) {
+        return cABI(Value::FPR64, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "wcstof") {
+        return cABI(Value::FPR32, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"wcstol", "wcstoll", "wcstoul", "wcstoull"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "wcsxfrm_l") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "wctob_l") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbolIsAny(symbol, {"wmemchr", "wmemcmp"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+
+    // IOKit surface consumed during Xcode startup (CoreSymbolicationDT,
+    // hardware/power queries).
+    if (symbol == "OSKextCopyLoadedKextInfo") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"IOServiceGetMatchingServices",
+                             "IORegistryEntryGetChildIterator",
+                             "IORegistryEntryGetParentEntry",
+                             "IORegistryEntryGetNameInPlane",
+                             "IOPMAssertionDeclareUserActivity"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"IORegistryEntryCreateCFProperties",
+                             "IORegistryEntryCreateCFProperty", "IOServiceOpen",
+                             "IOPMAssertionCreateWithName",
+                             "IORegistryEntryGetLocationInPlane"})) {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "IOConnectCallStructMethod") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR,
+                     Value::GPR});
+    }
+    if (symbol == "IOConnectCallScalarMethod") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR,
+                     Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"IORegistryEntryGetName",
+                             "IORegistryEntryGetRegistryEntryID",
+                             "IORegistryEntryFromPath", "IOServiceGetMatchingService",
+                             "IOObjectGetClass", "_IOObjectGetClass", "IOMasterPort",
+                             "IOPSGetPowerSourceDescription"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"IOIteratorNext", "IOServiceMatching",
+                             "IOServiceNameMatching", "IORegistryEntryIDMatching",
+                             "IORegistryGetRootEntry", "IOObjectRelease",
+                             "IOServiceClose", "IOPMAssertionRelease",
+                             "IOPSCopyPowerSourcesList"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"IOPSGetPowerSourcesInfo",
+                             "IOPSCopyPowerSourcesInfo"})) {
+        return cABI(Value::GPR, {});
+    }
+    if (symbol == "IOPSGetTimeRemainingEstimate") {
+        return cABI(Value::FPR64, {});
+    }
+
+    // CoreSymbolicationDT libSystem surface: libc additions, dyld shared-cache
+    // introspection and Mach/task process queries.
+    if (symbol == "objc_exception_throw") {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbol == "printf") return cABI(Value::GPR, {Value::GPR}, true);
+    if (symbolIsAny(symbol, {"puts", "getprogname", "mach_error_string",
+                             "mach_host_self", "sandbox_check",
+                             "_dyld_get_shared_cache_range",
+                             "_dyld_get_shared_cache_uuid",
+                             "_dyld_shared_cache_real_path",
+                             "dyld_shared_cache_file_path",
+                             "_dyld_process_info_create",
+                             "_dyld_process_info_notify_main",
+                             "dyld_process_create_for_task",
+                             "dyld_process_snapshot_create_for_process"})) {
+        if (symbol == "puts") return cABI(Value::GPR, {Value::GPR});
+        if (symbol == "getprogname" || symbol == "mach_host_self" ||
+            symbol == "_dyld_shared_cache_real_path" ||
+            symbol == "dyld_shared_cache_file_path") {
+            return cABI(Value::GPR, {});
+        }
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"putchar", "madvise", "pthread_setname_np",
+                             "dyld_process_dispose", "dyld_process_snapshot_dispose",
+                             "_dyld_process_info_release",
+                             "_dyld_process_info_notify_release",
+                             "dyld_shared_cache_get_base_address",
+                             "dyld_shared_cache_get_mapped_size",
+                             "dyld_shared_cache_is_mapped_private",
+                             "dyld_is_simulator_platform"})) {
+        if (symbol == "madvise") {
+            return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+        }
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "strcasecmp") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "strpbrk") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "strnstr") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "strlcat") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "unlink") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "dup") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "pread") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "getwd") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "uuid_unparse") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "pthread_cond_init") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "pthread_threadid_np") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "mach_error") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "mach_task_is_self" || symbol == "pid_for_task") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"_os_crash", "_os_assert_log"})) {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"mach_msg_send", "mach_port_allocate",
+                             "mach_vm_allocate", "mach_vm_deallocate",
+                             "mach_vm_read_overwrite", "mach_vm_remap_new",
+                             "thread_get_state", "task_info",
+                             "task_map_corpse_info_64", "task_read_for_pid",
+                             "task_resume", "task_resume2", "task_suspend2",
+                             "proc_pidinfo", "proc_pidpath", "proc_name",
+                             "vm_map_page_query"})) {
+        if (symbol == "mach_vm_allocate" || symbol == "mach_vm_deallocate" ||
+            symbol == "mach_vm_read_overwrite") {
+            return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+        }
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"mach_msg_server_once", "mach_port_get_context",
+                             "mach_port_insert_right", "mach_port_mod_refs",
+                             "mach_port_set_context", "mach_vm_protect",
+                             "mach_vm_region_recurse", "thread_set_exception_ports",
+                             "task_set_exception_ports", "host_info", "kas_info"})) {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR,
+                     Value::GPR, Value::GPR});
+    }
+    if (symbol.starts_with("_dyld_") || symbol.starts_with("dyld_")) {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR});
     }
 
     return {};

@@ -47,6 +47,7 @@
 #include "windows/Win32MetalProvider.h"
 #include "windows/Win32UniformTypeIdentifiersProvider.h"
 #include "windows/Win32IOKitProvider.h"
+#include "windows/Win32AppleFrameworkSupportProvider.h"
 #include "windows/Win32PrintCoreProvider.h"
 #include "windows/Win32CUPSProvider.h"
 #include "windows/Win32LibObjCProvider.h"
@@ -595,8 +596,12 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                         detail::isWin32QuartzCoreInstallName(dependency.targetInstallName)) {
                         uint64_t providerAddress = 0;
                         bool handled = false;
-                        const auto providerStatus = detail::resolveWin32QuartzCoreProviderSymbol(
-                            imported.name, providerAddress, handled);
+                        const auto providerStatus = context.translatedBridge != nullptr
+                            ? detail::bindWin32QuartzCoreProviderSymbol(
+                                  imported.name, *context.translatedBridge,
+                                  providerAddress, handled)
+                            : detail::resolveWin32QuartzCoreProviderSymbol(
+                                  imported.name, providerAddress, handled);
                         if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
                         if (handled) return providerAddress;
                     }
@@ -663,6 +668,24 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                         providerStatus = detail::bindWin32OpenGLProviderSymbol(
                             imported.name, *context.translatedBridge, providerAddress, handled);
                         if (!providerStatus) { context.bridgeFailure = providerStatus; return std::nullopt; }
+                        if (handled) return providerAddress;
+                    }
+                    if (context.translatedBridge != nullptr &&
+                        (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32AppleFrameworkSupportInstallName(
+                            dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus =
+                            detail::bindWin32AppleFrameworkSupportSymbol(
+                                dependency.targetInstallName, imported.name,
+                                *context.translatedBridge, providerAddress,
+                                handled);
+                        if (!providerStatus) {
+                            context.bridgeFailure = providerStatus;
+                            return std::nullopt;
+                        }
                         if (handled) return providerAddress;
                     }
                     if (context.translatedBridge != nullptr &&

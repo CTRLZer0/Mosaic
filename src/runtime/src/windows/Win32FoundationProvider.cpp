@@ -72,6 +72,7 @@ core::Status resolveWin32FoundationProviderSymbol(
     const auto symbol = bareSymbol(symbolName);
     constexpr std::string_view kClassPrefix = "OBJC_CLASS_$_";
     constexpr std::string_view kMetaClassPrefix = "OBJC_METACLASS_$_";
+    constexpr std::string_view kExceptionTypePrefix = "OBJC_EHTYPE_$_";
 
     bool metaclass = false;
     std::string_view className;
@@ -80,6 +81,13 @@ core::Status resolveWin32FoundationProviderSymbol(
     } else if (symbol.starts_with(kMetaClassPrefix)) {
         className = symbol.substr(kMetaClassPrefix.size());
         metaclass = true;
+    } else if (symbol.starts_with(kExceptionTypePrefix)) {
+        guestAddress = win32FoundationExceptionTypeSlot(
+            symbol.substr(kExceptionTypePrefix.size()));
+        return guestAddress != 0
+            ? core::Status::ok()
+            : core::Status::error(core::StatusCode::InternalError,
+                                  "Foundation exception type slot allocation failed");
     } else {
         // NSString constants (NSURL resource keys, locale/calendar keys) and
         // Foundation scalars are Foundation data exports; only unknown symbols
