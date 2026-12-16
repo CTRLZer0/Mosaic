@@ -167,10 +167,14 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
             return routeForDynamicDependency(router_, installName);
 #endif
         };
+    const compatibility::ShimRegistry* shimRegistry = nullptr;
+#if defined(_WIN32)
+    shimRegistry = &shimRegistry_;
+#endif
     detail::GuestClosurePlanner planner(
         bootstrap.plan.application, loader_, signatureVerifier_,
         std::move(routeLookup), state.allowUnverifiedSignatures, {},
-        protectedImageMaterializer_.get(), &shimRegistry_);
+        protectedImageMaterializer_.get(), shimRegistry);
     std::vector<GuestImagePlan> plans;
     status = allowExecutableRoot
         ? planner.planDynamicExecutable(

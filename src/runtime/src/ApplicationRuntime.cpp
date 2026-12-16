@@ -863,8 +863,10 @@ ApplicationRuntime::ApplicationRuntime(
 #endif
         if (!foundationAllocated &&
             !appKit_.allocateCompatibilityObject(frame.generalPurpose[0], object)) {
+#if defined(_WIN32)
             object = reinterpret_cast<uint64_t>(objc::createWindowsGuestObject(
                 frame.generalPurpose[0]));
+#endif
         }
         if (object == 0) {
             return core::Status::error(core::StatusCode::Unsupported,

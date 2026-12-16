@@ -150,10 +150,14 @@ core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, La
         return std::nullopt;
 #endif
     };
+    const compatibility::ShimRegistry* shimRegistry = nullptr;
+#if defined(_WIN32)
+    shimRegistry = &shimRegistry_;
+#endif
     detail::GuestClosurePlanner closurePlanner(
         plan.application, loader_, signatureVerifier_, std::move(routeLookup),
         allowUnverifiedSignatures, {}, protectedImageMaterializer_.get(),
-        &shimRegistry_);
+        shimRegistry);
     status = closurePlanner.classifyDependencies(
         plan.application.executablePath, plan.mainImage, plan.dependencies);
     if (!status) return status;

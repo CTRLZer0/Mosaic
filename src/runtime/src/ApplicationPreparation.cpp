@@ -905,6 +905,7 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                     // identity. The Swift runtime imports its Itanium
                     // allocation functions that way, so route the libc++
                     // surface by symbol before reporting a missing bridge.
+#if defined(_WIN32)
                     if (context.translatedBridge != nullptr &&
                         context.platformSystemProviderState != nullptr) {
                         auto providerState = std::static_pointer_cast<
@@ -921,6 +922,7 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                         }
                         if (handled) return providerAddress;
                     }
+#endif
                     if (context.translatedBridge != nullptr) {
                         if (!imported.weakImport) {
                             context.bridgeFailure = core::Status::error(
