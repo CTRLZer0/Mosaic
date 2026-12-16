@@ -23,6 +23,17 @@ if(MOSAIC_BUILD_DBT)
 endif()
 
 if(APPLE)
+    add_executable(mosaic_mobile_library_install_test
+        mobile_library_install_test.m
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/src/library/core/MosaicLibraryInstall.m")
+    target_include_directories(mosaic_mobile_library_install_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/include/library/core")
+    target_compile_options(mosaic_mobile_library_install_test PRIVATE -fobjc-arc -UNDEBUG)
+    target_link_libraries(mosaic_mobile_library_install_test PRIVATE "-framework Foundation")
+    add_test(NAME mobile_library_install_contracts COMMAND mosaic_mobile_library_install_test)
+    set_tests_properties(mobile_library_install_contracts PROPERTIES
+        LABELS "library;mobile;regression;unit;host")
+
     add_executable(mosaic_spawn_compat_limits_test spawn_compat_limits_test.c)
     target_include_directories(mosaic_spawn_compat_limits_test PRIVATE
         "${PROJECT_SOURCE_DIR}"

@@ -397,6 +397,8 @@ if(MOSAIC_BUILD_TESTS)
             tests/runtime_cross_app_compat_contract.py LABELS compatibility regression)
         mosaic_add_python_contract(localization_catalog_contracts
             scripts/validate_locales.py LABELS localization)
+        mosaic_add_python_contract(mobile_library_import_progress_contracts
+            tests/mobile_library_import_contract.py LABELS library mobile regression)
         mosaic_add_python_contract(localization_source_audit_contracts
             scripts/audit_localization.py LABELS localization source-audit)
         mosaic_add_python_contract(plugin_reference_contracts
