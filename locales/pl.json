@@ -1112,7 +1112,11 @@
       "guest_argument_list_is_invalid_or_too_long": "Lista argumentów gościa jest nieprawidłowa lub zbyt długa.",
       "guest_arguments_must_be_strings": "Argumenty gościa muszą być ciągami znaków.",
       "a_guest_argument_is_invalid_or_exceeds_transport": "Argument gościa jest nieprawidłowy lub przekracza limity transportu.",
-      "guest_arguments_exceed_the_total_transport_limit": "Argumenty gościa przekraczają całkowity limit transportu."
+      "guest_arguments_exceed_the_total_transport_limit": "Argumenty gościa przekraczają całkowity limit transportu.",
+      "android_requires_library_import": "Zaimportuj aplikację Android do biblioteki przed jej uruchomieniem.",
+      "android_session_active": "Sesja Android jest aktywna.",
+      "android_session_terminated": "Sesja Android została zakończona.",
+      "android_vfs_unavailable": "Współdzielona pamięć jest niedostępna."
     },
     "runner": {
       "aot_runner_unavailable": "AOT Runner niedostępny",

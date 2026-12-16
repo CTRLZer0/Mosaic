@@ -1112,7 +1112,11 @@
       "guest_argument_list_is_invalid_or_too_long": "قائمة وسيطات الضيف غير صالحة أو طويلة جدًا.",
       "guest_arguments_must_be_strings": "يجب أن تكون وسيطات الضيف عبارة عن سلاسل.",
       "a_guest_argument_is_invalid_or_exceeds_transport": "وسيطة الضيف غير صالحة أو تتجاوز حدود النقل.",
-      "guest_arguments_exceed_the_total_transport_limit": "تتجاوز وسيطات الضيف الحد الإجمالي للنقل."
+      "guest_arguments_exceed_the_total_transport_limit": "تتجاوز وسيطات الضيف الحد الإجمالي للنقل.",
+      "android_requires_library_import": "استورد تطبيق Android إلى المكتبة قبل تشغيله.",
+      "android_session_active": "جلسة Android نشطة.",
+      "android_session_terminated": "انتهت جلسة Android.",
+      "android_vfs_unavailable": "التخزين المشترك غير متاح."
     },
     "runner": {
       "aot_runner_unavailable": "AOT العداء غير متاح",

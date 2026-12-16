@@ -1112,7 +1112,11 @@
       "guest_argument_list_is_invalid_or_too_long": "來賓引數列表無效或太長。",
       "guest_arguments_must_be_strings": "# 訪客引數必須是字串。",
       "a_guest_argument_is_invalid_or_exceeds_transport": "# 來賓引數無效或超出傳輸限制。",
-      "guest_arguments_exceed_the_total_transport_limit": "來賓引數超出總傳輸限制。"
+      "guest_arguments_exceed_the_total_transport_limit": "來賓引數超出總傳輸限制。",
+      "android_requires_library_import": "請先將 Android 應用程式匯入至庫中再啟動。",
+      "android_session_active": "Android 工作階段正在執行中。",
+      "android_session_terminated": "Android 工作階段已結束。",
+      "android_vfs_unavailable": "共用儲存空間無法使用。"
     },
     "runner": {
       "aot_runner_unavailable": "# AOT 執行器不可用",

@@ -1112,7 +1112,11 @@
       "guest_argument_list_is_invalid_or_too_long": "Konuk bağımsız değişken listesi geçersiz veya çok uzun.",
       "guest_arguments_must_be_strings": "Konuk argümanları dize olmalıdır.",
       "a_guest_argument_is_invalid_or_exceeds_transport": "Konuk bağımsız değişkeni geçersiz veya aktarım sınırlarını aşıyor.",
-      "guest_arguments_exceed_the_total_transport_limit": "Konuk bağımsız değişkenleri toplam aktarım sınırını aşıyor."
+      "guest_arguments_exceed_the_total_transport_limit": "Konuk bağımsız değişkenleri toplam aktarım sınırını aşıyor.",
+      "android_requires_library_import": "Başlatmadan önce Android uygulamasını kitaplığa aktarın.",
+      "android_session_active": "Android oturumu etkin.",
+      "android_session_terminated": "Android oturumu sona erdi.",
+      "android_vfs_unavailable": "Paylaşılan depolama kullanılamıyor."
     },
     "runner": {
       "aot_runner_unavailable": "AOT Çalıştırıcı Kullanılamıyor",

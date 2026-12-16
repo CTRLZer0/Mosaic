@@ -1112,7 +1112,11 @@
       "guest_argument_list_is_invalid_or_too_long": "来宾参数列表无效或太长。",
       "guest_arguments_must_be_strings": "# 访客参数必须是字符串。",
       "a_guest_argument_is_invalid_or_exceeds_transport": "# 来宾参数无效或超出传输限制。",
-      "guest_arguments_exceed_the_total_transport_limit": "来宾参数超出总传输限制。"
+      "guest_arguments_exceed_the_total_transport_limit": "来宾参数超出总传输限制。",
+      "android_requires_library_import": "请先将 Android 应用导入到库中再启动。",
+      "android_session_active": "Android 会话正在运行。",
+      "android_session_terminated": "Android 会话已结束。",
+      "android_vfs_unavailable": "共享存储不可用。"
     },
     "runner": {
       "aot_runner_unavailable": "# AOT 运行器不可用",

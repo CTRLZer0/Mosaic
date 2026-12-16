@@ -1112,7 +1112,11 @@
       "guest_argument_list_is_invalid_or_too_long": "La lista de argumentos del invitado no es válida o es demasiado larga.",
       "guest_arguments_must_be_strings": "Los argumentos del invitado deben ser cadenas.",
       "a_guest_argument_is_invalid_or_exceeds_transport": "Un argumento de invitado no es válido o excede los límites de transporte.",
-      "guest_arguments_exceed_the_total_transport_limit": "Los argumentos del invitado exceden el límite de transporte total."
+      "guest_arguments_exceed_the_total_transport_limit": "Los argumentos del invitado exceden el límite de transporte total.",
+      "android_requires_library_import": "Importa la aplicación Android en la biblioteca antes de iniciarla.",
+      "android_session_active": "La sesión de Android está activa.",
+      "android_session_terminated": "La sesión de Android ha finalizado.",
+      "android_vfs_unavailable": "El almacenamiento compartido no está disponible."
     },
     "runner": {
       "aot_runner_unavailable": "AOT Ejecutor no disponible",

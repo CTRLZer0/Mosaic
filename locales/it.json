@@ -1112,7 +1112,11 @@
       "guest_argument_list_is_invalid_or_too_long": "L'elenco degli argomenti degli ospiti non è valido o è troppo lungo.",
       "guest_arguments_must_be_strings": "Gli argomenti guest devono essere stringhe.",
       "a_guest_argument_is_invalid_or_exceeds_transport": "Un argomento ospite non è valido o supera i limiti di trasporto.",
-      "guest_arguments_exceed_the_total_transport_limit": "Gli argomenti guest superano il limite di trasporto totale."
+      "guest_arguments_exceed_the_total_transport_limit": "Gli argomenti guest superano il limite di trasporto totale.",
+      "android_requires_library_import": "Importa l'applicazione Android nella libreria prima di avviarla.",
+      "android_session_active": "La sessione Android è attiva.",
+      "android_session_terminated": "La sessione Android è terminata.",
+      "android_vfs_unavailable": "L'archiviazione condivisa non è disponibile."
     },
     "runner": {
       "aot_runner_unavailable": "AOT Runner non disponibile",

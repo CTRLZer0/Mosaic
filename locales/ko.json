@@ -1112,7 +1112,11 @@
       "guest_argument_list_is_invalid_or_too_long": "게스트 인수 목록이 잘못되었거나 너무 깁니다.",
       "guest_arguments_must_be_strings": "게스트 인수는 문자열이어야 합니다.",
       "a_guest_argument_is_invalid_or_exceeds_transport": "게스트 인수가 잘못되었거나 전송 제한을 초과했습니다.",
-      "guest_arguments_exceed_the_total_transport_limit": "게스트 인수가 총 전송 제한을 초과했습니다."
+      "guest_arguments_exceed_the_total_transport_limit": "게스트 인수가 총 전송 제한을 초과했습니다.",
+      "android_requires_library_import": "실행하기 전에 Android 앱을 라이브러리로 가져오세요.",
+      "android_session_active": "Android 세션이 활성 상태입니다.",
+      "android_session_terminated": "Android 세션이 종료되었습니다.",
+      "android_vfs_unavailable": "공유 저장 공간을 사용할 수 없습니다."
     },
     "runner": {
       "aot_runner_unavailable": "AOT 러너를 사용할 수 없음",

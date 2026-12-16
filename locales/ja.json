@@ -1112,7 +1112,11 @@
       "guest_argument_list_is_invalid_or_too_long": "ゲスト引数リストが無効か長すぎます。",
       "guest_arguments_must_be_strings": "ゲスト引数は文字列である必要があります。",
       "a_guest_argument_is_invalid_or_exceeds_transport": "ゲスト引数が無効であるか、トランスポート制限を超えています。",
-      "guest_arguments_exceed_the_total_transport_limit": "ゲスト引数が合計転送制限を超えています。"
+      "guest_arguments_exceed_the_total_transport_limit": "ゲスト引数が合計転送制限を超えています。",
+      "android_requires_library_import": "起動する前に Android アプリケーションをライブラリにインポートしてください。",
+      "android_session_active": "Android セッションはアクティブです。",
+      "android_session_terminated": "Android セッションは終了しました。",
+      "android_vfs_unavailable": "共有ストレージは使用できません。"
     },
     "runner": {
       "aot_runner_unavailable": "AOT ランナーが利用できません",

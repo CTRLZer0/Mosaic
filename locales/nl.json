@@ -1112,7 +1112,11 @@
       "guest_argument_list_is_invalid_or_too_long": "Gastargumentenlijst is ongeldig of te lang.",
       "guest_arguments_must_be_strings": "Gastargumenten moeten tekenreeksen zijn.",
       "a_guest_argument_is_invalid_or_exceeds_transport": "Een gastargument is ongeldig of overschrijdt de transportlimieten.",
-      "guest_arguments_exceed_the_total_transport_limit": "Gastargumenten overschrijden de totale transportlimiet."
+      "guest_arguments_exceed_the_total_transport_limit": "Gastargumenten overschrijden de totale transportlimiet.",
+      "android_requires_library_import": "Importeer de Android-app in de bibliotheek voordat je deze start.",
+      "android_session_active": "Android-sessie is actief.",
+      "android_session_terminated": "Android-sessie is beëindigd.",
+      "android_vfs_unavailable": "Gedeelde opslag is niet beschikbaar."
     },
     "runner": {
       "aot_runner_unavailable": "AOT Runner niet beschikbaar",

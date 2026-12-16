@@ -1112,7 +1112,11 @@
       "guest_argument_list_is_invalid_or_too_long": "Guest argument list is invalid or too long.",
       "guest_arguments_must_be_strings": "Guest arguments must be strings.",
       "a_guest_argument_is_invalid_or_exceeds_transport": "A guest argument is invalid or exceeds transport limits.",
-      "guest_arguments_exceed_the_total_transport_limit": "Guest arguments exceed the total transport limit."
+      "guest_arguments_exceed_the_total_transport_limit": "Guest arguments exceed the total transport limit.",
+      "android_requires_library_import": "Import the Android application into the library before launching it.",
+      "android_session_active": "Android session is active.",
+      "android_session_terminated": "Android session ended.",
+      "android_vfs_unavailable": "Shared storage is unavailable."
     },
     "runner": {
       "aot_runner_unavailable": "AOT Runner Unavailable",
