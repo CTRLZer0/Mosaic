@@ -566,6 +566,22 @@ core::Status AppKitCompat::runApplicationMain(
 #endif
 }
 
+void AppKitCompat::setGuestFunctionInvoker(GuestFunctionInvoker invoker) const {
+#if defined(_WIN32)
+    detail::setWin32AppKitGuestFunctionInvoker(std::move(invoker));
+#else
+    (void)invoker;
+#endif
+}
+
+void AppKitCompat::setBundlePath(std::string path) const {
+#if defined(_WIN32)
+    detail::setWin32AppKitBundlePath(std::move(path));
+#else
+    (void)path;
+#endif
+}
+
 uint64_t AppKitCompat::applicationDataSlot() const noexcept {
 #if defined(_WIN32)
     return detail::win32AppKitApplicationSlot();
@@ -599,6 +615,20 @@ core::Status AppKitCompat::dispatchCompatibilityMessage(
     return detail::dispatchWin32AppKitMessage(frame, handled);
 #else
     (void)frame;
+    handled = false;
+    return core::Status::ok();
+#endif
+}
+
+core::Status AppKitCompat::dispatchCompatibilitySuperMessage(
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t superClassToken,
+    bool& handled) const {
+#if defined(_WIN32)
+    return detail::dispatchWin32AppKitSuperMessage(frame, superClassToken,
+                                                   handled);
+#else
+    (void)frame;
+    (void)superClassToken;
     handled = false;
     return core::Status::ok();
 #endif

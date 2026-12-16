@@ -25,6 +25,7 @@ using Imp = Object (*)(Object, Selector, ...);
 
 extern "C" {
 void mosaic_objc_runtime_initialize(void);
+void mosaic_objc_mark_class_permanent_instances(Class cls);
 Selector sel_registerName(const char* name);
 const char* sel_getName(Selector selector);
 Object objc_getClass(const char* name);
@@ -118,6 +119,10 @@ char* property_copyAttributeValue(void* property, const char* attributeName);
 Protocol** class_copyProtocolList(Class cls, unsigned int* outCount);
 Protocol* objc_allocateProtocol(const char* name);
 void objc_registerProtocol(Protocol* protocol);
+void protocol_addProtocol(Protocol* protocol, Protocol* addition);
+void protocol_addMethodDescription(Protocol* protocol, Selector name,
+                                   const char* types, int isRequiredMethod,
+                                   int isInstanceMethod);
 struct ObjcMethodDescription {
     Selector name;
     const char* types;

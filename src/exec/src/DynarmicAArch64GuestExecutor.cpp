@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -62,6 +64,67 @@ bool rangeContains(const AArch64GuestMemoryRegion& region, uint64_t address,
 [[maybe_unused]] uint8_t* hostAddress(const AArch64GuestMemoryRegion& region,
                                       uint64_t address) {
     return region.hostBase + static_cast<size_t>(address - region.guestBase);
+}
+
+struct HostReadableRange {
+    uint64_t address = 0;
+    size_t size = 0;
+};
+std::mutex gHostReadableRangeMutex;
+std::vector<HostReadableRange> gHostReadableRanges;
+std::mutex gHostWritableRangeMutex;
+std::vector<HostReadableRange> gHostWritableRanges;
+
+struct GuestThreadLocalBlock {
+    alignas(16) std::array<uint8_t, 0x1000> bytes{};
+    bool registered = false;
+};
+thread_local GuestThreadLocalBlock gGuestThreadLocalBlock;
+
+uint64_t guestThreadLocalBase() {
+    auto& block = gGuestThreadLocalBlock;
+    if (!block.registered) {
+        const uint64_t address = reinterpret_cast<uint64_t>(block.bytes.data());
+        const size_t size = block.bytes.size();
+        registerHostReadableRange(address, size);
+        registerHostWritableRange(address, size);
+        block.registered = true;
+    }
+    return reinterpret_cast<uint64_t>(block.bytes.data());
+}
+
+bool rangeListContains(const std::vector<HostReadableRange>& ranges,
+                       uint64_t address, size_t size) {
+    for (const auto& range : ranges) {
+        if (address < range.address || address - range.address > range.size) continue;
+        const uint64_t offset = address - range.address;
+        if (offset <= range.size && size <= range.size - static_cast<size_t>(offset)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool copyFromHostReadableRange(uint64_t address, void* destination, size_t size) {
+    if (address == 0 || destination == nullptr || size == 0 ||
+        address > (std::numeric_limits<uint64_t>::max)() - size) {
+        return false;
+    }
+    std::lock_guard lock(gHostReadableRangeMutex);
+    if (!rangeListContains(gHostReadableRanges, address, size)) return false;
+    std::memcpy(destination, reinterpret_cast<const void*>(address), size);
+    return true;
+}
+
+bool copyToHostWritableRange(uint64_t address, const void* source, size_t size) {
+    if (address == 0 || source == nullptr || size == 0 ||
+        address > (std::numeric_limits<uint64_t>::max)() - size) {
+        return false;
+    }
+    std::lock_guard lock(gHostWritableRangeMutex);
+    if (!rangeListContains(gHostWritableRanges, address, size)) return false;
+    std::memcpy(reinterpret_cast<void*>(address), source, size);
+    return true;
 }
 
 [[maybe_unused]] bool hostBackingAccessible(const uint8_t* address, size_t size,
@@ -189,12 +252,14 @@ public:
         const auto* region = findRegion(regions_, address, sizeof(uint32_t),
                                         GuestMemoryAccess::Execute);
         if (region == nullptr || !hasAccess(region->access, GuestMemoryAccess::Read)) {
-            fail("execute from unmapped/non-executable guest address", address);
+            fail("execute from unmapped/non-executable guest address 0x" +
+                 hex(address) + guestRegisterContext(), 0);
             return std::nullopt;
         }
         const auto* backing = hostAddress(*region, address);
         if (!hostBackingAccessible(backing, sizeof(uint32_t), false)) {
-            fail("execute from inaccessible host backing", address);
+            fail("execute from inaccessible host backing 0x" + hex(address) +
+                 guestRegisterContext(), 0);
             return std::nullopt;
         }
         uint32_t value = 0;
@@ -270,6 +335,75 @@ public:
                 if (!fault_.empty()) return;
                 std::atomic_thread_fence(std::memory_order_acquire);
                 if (rt != 31U) jit_->SetRegister(rt, value);
+                continue;
+            }
+
+            // ARMv8.3-RCpc LDAPUR/STLUR (unscaled immediate) are lowered
+            // here because Dynarmic does not translate them. Bit 22 selects
+            // load; size selects the width and imm9 is a signed byte offset.
+            if ((*instruction & 0x3fa00c00U) == 0x19000000U) {
+                width = size_t{1} << ((*instruction >> 30U) & 3U);
+                const uint32_t rt = *instruction & 31U;
+                const uint32_t rn = (*instruction >> 5U) & 31U;
+                uint32_t imm9 = (*instruction >> 12U) & 0x1ffU;
+                if ((imm9 & 0x100U) != 0) imm9 |= 0xfffffe00U;
+                const uint64_t base = rn == 31U ? jit_->GetSP() : jit_->GetRegister(rn);
+                const uint64_t address =
+                    base + static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(imm9)));
+                const bool load = ((*instruction >> 22U) & 1U) != 0;
+                if (load) {
+                    const uint64_t value = readWidth(address, width);
+                    if (!fault_.empty()) return;
+                    std::atomic_thread_fence(std::memory_order_acquire);
+                    if (rt != 31U) jit_->SetRegister(rt, value);
+                } else {
+                    const uint64_t value = rt == 31U ? 0 : jit_->GetRegister(rt);
+                    std::atomic_thread_fence(std::memory_order_release);
+                    writeWidth(address, width, value);
+                    if (!fault_.empty()) return;
+                }
+                continue;
+            }
+
+            // ARMv8.1 LSE compare-and-swap pair (CASP/CASPA/CASPAL/CASPL).
+            // The 32-bit and 64-bit widths differ only in the size bit (30);
+            // bits 22 and 15 select memory ordering, implemented here as full
+            // fences because host threads share no guest cache lines.
+            if ((*instruction & 0xbfa07c00U) == 0x08207c00U) {
+                const bool is64 = ((*instruction >> 30U) & 1U) != 0;
+                const uint32_t rs = (*instruction >> 16U) & 31U;
+                const uint32_t rn = (*instruction >> 5U) & 31U;
+                const uint32_t rt = *instruction & 31U;
+                const size_t width = is64 ? sizeof(uint64_t) : sizeof(uint32_t);
+                const uint64_t mask = is64 ? ~uint64_t{0} : 0xffffffffULL;
+                const uint64_t address =
+                    rn == 31U ? jit_->GetSP() : jit_->GetRegister(rn);
+                if (address > (std::numeric_limits<uint64_t>::max)() - width) {
+                    fail("CASP guest address overflows", address);
+                    return;
+                }
+                const auto registerValue = [&](uint32_t reg) -> uint64_t {
+                    return reg == 31U ? 0 : (jit_->GetRegister(reg) & mask);
+                };
+                const uint64_t compareLow = registerValue(rs);
+                const uint64_t compareHigh = registerValue(rs + 1U);
+                const uint64_t desiredLow = registerValue(rt);
+                const uint64_t desiredHigh = registerValue(rt + 1U);
+                std::lock_guard lock(gFallbackAtomicMutex);
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+                const uint64_t oldLow = readWidth(address, width) & mask;
+                if (!fault_.empty()) return;
+                const uint64_t oldHigh = readWidth(address + width, width) & mask;
+                if (!fault_.empty()) return;
+                if (oldLow == compareLow && oldHigh == compareHigh) {
+                    writeWidth(address, width, desiredLow);
+                    if (!fault_.empty()) return;
+                    writeWidth(address + width, width, desiredHigh);
+                    if (!fault_.empty()) return;
+                }
+                if (rs < 31U) jit_->SetRegister(rs, oldLow);
+                if (rs + 1U < 31U) jit_->SetRegister(rs + 1U, oldHigh);
+                std::atomic_thread_fence(std::memory_order_seq_cst);
                 continue;
             }
 
@@ -399,16 +533,34 @@ public:
     uint64_t GetCNTPCT() override { return 0; }
 
 private:
+    std::string guestRegisterContext() const {
+        if (jit_ == nullptr) return {};
+        std::string context = " PC=0x" + hex(jit_->GetPC()) +
+            " LR=0x" + hex(jit_->GetRegister(30)) +
+            " SP=0x" + hex(jit_->GetSP());
+        for (uint32_t index = 0; index < 8; ++index) {
+            context += " x" + std::to_string(index) + "=0x" +
+                hex(jit_->GetRegister(index));
+        }
+        return context;
+    }
+
     template<typename T>
     T read(uint64_t address) {
         const auto* region = findRegion(regions_, address, sizeof(T), GuestMemoryAccess::Read);
         if (region == nullptr) {
-            fail("read from unmapped guest address", address);
+            T borrowed{};
+            if (copyFromHostReadableRange(address, &borrowed, sizeof(T))) {
+                return borrowed;
+            }
+            fail("read from unmapped guest address 0x" + hex(address) +
+                 guestRegisterContext(), 0);
             return {};
         }
         const auto* backing = hostAddress(*region, address);
         if (!hostBackingAccessible(backing, sizeof(T), false)) {
-            fail("read from inaccessible host backing guest address", address);
+            fail("read from inaccessible host backing guest address 0x" + hex(address) +
+                 guestRegisterContext(), 0);
             return {};
         }
         T value{};
@@ -420,18 +572,94 @@ private:
     void write(uint64_t address, const T& value) {
         const auto* region = findRegion(regions_, address, sizeof(T), GuestMemoryAccess::Write);
         if (region == nullptr) {
-            fail("write to unmapped/read-only guest address", address);
+            if (copyToHostWritableRange(address, &value, sizeof(T))) return;
+            uint64_t nearestBase = 0;
+            uint64_t nearestSize = 0;
+            uint64_t nearestEnd = ~uint64_t{0};
+            for (const auto& candidate : regions_) {
+                if (candidate.guestBase <= address &&
+                    candidate.guestBase >= nearestBase) {
+                    nearestBase = candidate.guestBase;
+                    nearestSize = candidate.size;
+                }
+                if (candidate.guestBase > address &&
+                    candidate.guestBase < nearestEnd) {
+                    nearestEnd = candidate.guestBase;
+                }
+            }
+            char detail[160]{};
+            std::snprintf(detail, sizeof(detail),
+                          " regions=%zu lower=0x%llx+0x%llx upper=0x%llx",
+                          regions_.size(),
+                          static_cast<unsigned long long>(nearestBase),
+                          static_cast<unsigned long long>(nearestSize),
+                          static_cast<unsigned long long>(nearestEnd));
+            fail("write to unmapped/read-only guest address 0x" + hex(address) +
+                 guestRegisterContext() + detail, 0);
             return;
         }
         auto* backing = hostAddress(*region, address);
         if (!hostBackingAccessible(backing, sizeof(T), true)) {
-            fail("write to inaccessible host backing guest address", address);
+            fail("write to inaccessible host backing guest address 0x" + hex(address) +
+                 guestRegisterContext(), 0);
             return;
         }
         std::memcpy(backing, &value, sizeof(value));
     }
+    bool tryReadGuestWord(uint64_t address, uint64_t& value) const {
+        const auto* region = findRegion(regions_, address, sizeof(uint64_t),
+                                        GuestMemoryAccess::Read);
+        if (region == nullptr) return false;
+        const auto* backing = hostAddress(*region, address);
+        if (!hostBackingAccessible(backing, sizeof(uint64_t), false)) return false;
+        std::memcpy(&value, backing, sizeof(value));
+        return true;
+    }
+    void dumpGuestStackOnFault() const {
+        if (jit_ == nullptr) return;
+        if (std::getenv("MOSAIC_TRACE_STACK") == nullptr) return;
+        const uint64_t sp = jit_->GetSP();
+        const uint64_t lr = jit_->GetRegister(30);
+        uint64_t fp = jit_->GetRegister(29);
+        std::fprintf(stderr,
+                     "[MosaicStack] pc=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx\n",
+                     static_cast<unsigned long long>(jit_->GetPC()),
+                     static_cast<unsigned long long>(lr),
+                     static_cast<unsigned long long>(sp),
+                     static_cast<unsigned long long>(fp));
+        for (unsigned depth = 0; depth < 80 && fp != 0; ++depth) {
+            uint64_t next = 0;
+            uint64_t savedLr = 0;
+            if (!tryReadGuestWord(fp, next) || !tryReadGuestWord(fp + 8, savedLr))
+                break;
+            std::fprintf(stderr, "[MosaicFrame] #%u fp=0x%llx lr=0x%llx\n",
+                         depth,
+                         static_cast<unsigned long long>(fp),
+                         static_cast<unsigned long long>(savedLr));
+            if (next <= fp || (next - fp) > (16U * 1024U * 1024U)) break;
+            fp = next;
+        }
+        for (const auto& region : regions_) {
+            if (region.size >= 2U * 1024U * 1024U && sp <= region.guestBase &&
+                region.guestBase - sp <= 0x1000U) {
+                std::fprintf(stderr,
+                             "[MosaicStackBase] base=0x%llx size=0x%zx\n",
+                             static_cast<unsigned long long>(region.guestBase),
+                             region.size);
+                for (unsigned index = 0; index < 16; ++index) {
+                    uint64_t word = 0;
+                    if (!tryReadGuestWord(region.guestBase + index * 8U, word))
+                        break;
+                    std::fprintf(stderr, "  +0x%02x: 0x%llx\n", index * 8U,
+                                 static_cast<unsigned long long>(word));
+                }
+                break;
+            }
+        }
+    }
     void fail(std::string message, uint64_t address) {
         if (!fault_.empty()) return;
+        dumpGuestStackOnFault();
         if (address != 0) message += " 0x" + hex(address);
         fault_ = std::move(message);
         if (jit_ != nullptr) jit_->HaltExecution();
@@ -489,6 +717,10 @@ core::Status DynarmicAArch64GuestExecutor::invoke(
                        GuestMemoryAccess::Read | GuestMemoryAccess::Execute});
     DynarmicCallbacks callbacks(regions, call.serviceDispatcher, returnAddress);
     Dynarmic::A64::UserConfig config{.callbacks = &callbacks};
+    uint64_t tpidrEl0 = guestThreadLocalBase();
+    const uint64_t tpidrroEl0 = tpidrEl0;
+    config.tpidr_el0 = &tpidrEl0;
+    config.tpidrro_el0 = &tpidrroEl0;
     config.enable_cycle_counting = false;
     config.check_halt_on_memory_access = true;
     config.code_cache_size = 32U * 1024U * 1024U;
@@ -521,6 +753,52 @@ core::Status DynarmicAArch64GuestExecutor::invoke(
 #endif
 
 }  // namespace
+
+void registerHostReadableRange(uint64_t address, size_t size) {
+    if (address == 0 || size == 0 ||
+        address > (std::numeric_limits<uint64_t>::max)() - size) {
+        return;
+    }
+    std::lock_guard lock(gHostReadableRangeMutex);
+    const uint64_t end = address + size;
+    for (const auto& range : gHostReadableRanges) {
+        const uint64_t rangeEnd = range.address + range.size;
+        if (range.address <= address && end <= rangeEnd) return;
+    }
+    gHostReadableRanges.push_back({address, size});
+}
+
+void registerHostWritableRange(uint64_t address, size_t size) {
+    if (address == 0 || size == 0 ||
+        address > (std::numeric_limits<uint64_t>::max)() - size) {
+        return;
+    }
+    std::lock_guard lock(gHostWritableRangeMutex);
+    const uint64_t end = address + size;
+    for (const auto& range : gHostWritableRanges) {
+        const uint64_t rangeEnd = range.address + range.size;
+        if (range.address <= address && end <= rangeEnd) return;
+    }
+    gHostWritableRanges.push_back({address, size});
+}
+
+bool isHostReadableRange(uint64_t address, size_t size) {
+    if (address == 0 || size == 0 ||
+        address > (std::numeric_limits<uint64_t>::max)() - size) {
+        return false;
+    }
+    std::lock_guard lock(gHostReadableRangeMutex);
+    return rangeListContains(gHostReadableRanges, address, size);
+}
+
+bool isHostWritableRange(uint64_t address, size_t size) {
+    if (address == 0 || size == 0 ||
+        address > (std::numeric_limits<uint64_t>::max)() - size) {
+        return false;
+    }
+    std::lock_guard lock(gHostWritableRangeMutex);
+    return rangeListContains(gHostWritableRanges, address, size);
+}
 
 std::unique_ptr<AArch64GuestExecutor> makeDynarmicAArch64GuestExecutor() {
 #if MOSAIC_ENABLE_ARM64_DBT

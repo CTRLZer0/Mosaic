@@ -4,12 +4,19 @@
 
 #if defined(_WIN32)
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 
 #include <mosaic/exec/AArch64HostCallBridge.h>
@@ -17,6 +24,7 @@
 #include <mosaic/objc/WindowsHostRuntime.h>
 
 #include "Win32CoreFoundationRuntime.h"
+#include "Win32FoundationRuntime.h"
 #include "Win32ProviderBridge.h"
 #include "Win32ProviderMemory.h"
 
@@ -84,7 +92,37 @@ bool isWin32AppleFrameworkSupportInstallName(
            base == "StreamingZip" || base == "QuickLook" ||
            base == "DataDetectorsCore" || base == "MobileGestalt" ||
            base == "libMobileGestalt.dylib" || base == "NetworkStatistics" ||
-           base == "CoreImage";
+           base == "CoreImage" || base == "CryptoTokenKit" ||
+           base == "CoreLocation" || base == "NX" ||
+           base == "AppleSystemInfo" || base == "MASI" ||
+           base == "AssertionServices" || base == "MARS" ||
+           base == "CoreAnalytics" || base == "MCAN" ||
+           base == "DiskArbitration" || base == "M4" ||
+           base == "DiskImages" || base == "MDI" ||
+           base == "CoreData" || base == "AssetCacheServices" ||
+           base == "MACS" || base == "DiskManagement" ||
+           base == "MDM" || base == "SystemPolicy" ||
+           base == "SecurityFoundation" || base == "MSF" ||
+           base == "IconServices" || base == "MIS" ||
+           base == "Accelerate" || base == "CoreVideo" || base == "MV" ||
+           base == "UniversalAccess" || base == "MUA" ||
+           base == "libspindump.dylib" ||
+           base == "RemoteServiceDiscovery" || base == "MRS" ||
+           base == "NaturalLanguage" || base == "CoreMedia" ||
+           base == "AVFoundation" || base == "libCoreEntitlements.dylib" ||
+           base == "DiagnosticExtensions" || base == "Carbon" ||
+           base == "M2" || base == "UserNotifications" ||
+           base == "CoreML" || base == "MLAssetIO" ||
+           base == "OSAnalytics" || base == "MOA" ||
+           base == "libpmenergy.dylib" || base == "MF" ||
+           base == "libpmsample.dylib" || base == "MG" ||
+           base == "TCC" || base == "login" || base == "MLOGIN" ||
+           base == "SoftLinking" || base == "MSL" ||
+           base == "AuthKit" || base == "AudioToolbox" ||
+           base == "AVFAudio" || base == "QuickLookUI" ||
+           base == "MQL" || base == "SignpostSupport" ||
+           base == "MSP" || base == "SecurityInterface" ||
+           base == "MB" || base == "AVKit";
 }
 
 Win32AppleFrameworkSupportRuntimeData
@@ -116,6 +154,133 @@ core::Status bindWin32AppleFrameworkSupportSymbol(
         return core::Status::ok();
     }
 
+    const auto coreVideoConstant = [&]() -> std::string_view {
+        static constexpr std::pair<std::string_view, std::string_view>
+            kCoreVideoConstants[] = {
+                {"kCVImageBufferChromaLocation_Bottom", "Bottom"},
+                {"kCVImageBufferChromaLocation_BottomLeft", "BottomLeft"},
+                {"kCVImageBufferChromaLocation_Center", "Center"},
+                {"kCVImageBufferChromaLocation_DV420", "DV 4:2:0"},
+                {"kCVImageBufferChromaLocation_Left", "Left"},
+                {"kCVImageBufferChromaLocation_Top", "Top"},
+                {"kCVImageBufferChromaLocation_TopLeft", "TopLeft"},
+                {"kCVImageBufferColorPrimariesKey",
+                 "CVImageBufferColorPrimaries"},
+                {"kCVImageBufferColorPrimaries_ITU_R_709_2", "ITU_R_709_2"},
+                {"kCVImageBufferYCbCrMatrixKey", "CVImageBufferYCbCrMatrix"},
+                {"kCVImageBufferYCbCrMatrix_ITU_R_601_4", "ITU_R_601_4"},
+                {"kCVPixelBufferBytesPerRowAlignmentKey",
+                 "BytesPerRowAlignment"},
+                {"kCVPixelBufferHeightKey", "Height"},
+                {"kCVPixelBufferIOSurfacePropertiesKey",
+                 "IOSurfaceProperties"},
+                {"kCVPixelBufferOpenGLCompatibilityKey",
+                 "OpenGLCompatibility"},
+                {"kCVPixelBufferOpenGLTextureCacheCompatibilityKey",
+                 "OpenGLTextureCacheCompatibility"},
+                {"kCVPixelBufferPixelFormatTypeKey", "PixelFormatType"},
+                {"kCVPixelBufferPlaneAlignmentKey", "PlaneAlignment"},
+                {"kCVPixelBufferPoolMaximumBufferAgeKey",
+                 "MaximumBufferAge"},
+                {"kCVPixelBufferWidthKey", "Width"},
+                {"kCVPixelFormatComponentRange", "ComponentRange"},
+                {"kCVPixelFormatComponentRange_FullRange", "FullRange"},
+                {"kCVPixelFormatComponentRange_VideoRange", "VideoRange"},
+                {"kCVPixelFormatComponentRange_WideRange", "WideRange"},
+            };
+        for (const auto& [name, value] : kCoreVideoConstants) {
+            if (symbol == name) return value;
+        }
+        return {};
+    };
+    if (framework == "NaturalLanguage") {
+        static constexpr std::pair<std::string_view, std::string_view>
+            kNaturalLanguageConstants[] = {
+                {"NLLanguageEnglish", "en"},
+                {"NLLanguageFrench", "fr"},
+                {"NLLanguageGerman", "de"},
+                {"NLLanguageItalian", "it"},
+                {"NLLanguagePortuguese", "pt"},
+                {"NLLanguageRussian", "ru"},
+                {"NLLanguageSimplifiedChinese", "zh-Hans"},
+                {"NLLanguageSpanish", "es"},
+                {"NLLanguageTurkish", "tr"},
+                {"NLLanguageUndetermined", "und"},
+                {"NLLanguageArabic", "ar"},
+                {"NLLanguageBengali", "bn"},
+                {"NLLanguageBulgarian", "bg"},
+                {"NLLanguageCroatian", "hr"},
+                {"NLLanguageCzech", "cs"},
+                {"NLLanguageDanish", "da"},
+                {"NLLanguageDutch", "nl"},
+                {"NLLanguageFinnish", "fi"},
+                {"NLLanguageGujarati", "gu"},
+                {"NLLanguageHindi", "hi"},
+                {"NLLanguageHungarian", "hu"},
+                {"NLLanguageIndonesian", "id"},
+                {"NLLanguageJapanese", "ja"},
+                {"NLLanguageKannada", "kn"},
+                {"NLLanguageKazakh", "kk"},
+                {"NLLanguageKorean", "ko"},
+                {"NLLanguageMalayalam", "ml"},
+                {"NLLanguageMarathi", "mr"},
+                {"NLLanguageNorwegian", "nb"},
+                {"NLLanguagePolish", "pl"},
+                {"NLLanguagePunjabi", "pa"},
+                {"NLLanguageRomanian", "ro"},
+                {"NLLanguageSlovak", "sk"},
+                {"NLLanguageSwedish", "sv"},
+                {"NLLanguageTamil", "ta"},
+                {"NLLanguageTelugu", "te"},
+                {"NLLanguageThai", "th"},
+                {"NLLanguageUkrainian", "uk"},
+                {"NLLanguageUrdu", "ur"},
+                {"NLLanguageVietnamese", "vi"},
+                {"NLTagSchemeLemma", "Lemma"},
+                {"NLTagSchemeLexicalClass", "LexicalClass"},
+                {"NLTagSchemeTokenType", "TokenType"},
+                {"NLTagAdjective", "Adjective"},
+                {"NLTagAdverb", "Adverb"},
+                {"NLTagClassifier", "Classifier"},
+                {"NLTagIdiom", "Idiom"},
+                {"NLTagInterjection", "Interjection"},
+                {"NLTagNoun", "Noun"},
+                {"NLTagNumber", "Number"},
+                {"NLTagOrganizationName", "OrganizationName"},
+                {"NLTagOther", "Other"},
+                {"NLTagOtherWord", "OtherWord"},
+                {"NLTagPersonalName", "PersonalName"},
+                {"NLTagPlaceName", "PlaceName"},
+                {"NLTagPronoun", "Pronoun"},
+                {"NLTagVerb", "Verb"},
+                {"NLTagWord", "Word"},
+            };
+        const std::string constantKey(symbol);
+        for (const auto& [name, value] : kNaturalLanguageConstants) {
+            if (constantKey != name) continue;
+            std::lock_guard lock(state().mutex);
+            guestAddress = state().stringConstantSlot(symbol, value);
+            if (guestAddress == 0) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "NaturalLanguage data arena is full");
+            }
+            return core::Status::ok();
+        }
+    }
+    if (framework == "CoreVideo" || framework == "MV") {
+        if (const auto value = coreVideoConstant(); !value.empty()) {
+            std::lock_guard lock(state().mutex);
+            guestAddress = state().stringConstantSlot(symbol, value);
+            if (guestAddress == 0) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "CoreVideo data arena is full");
+            }
+            return core::Status::ok();
+        }
+    }
+
     // Data constants exposed as CFString pointer slots.
     const bool isStringConstant =
         symbol == "QLSeamlessOpeningDisplayStateScreenFrameKey" ||
@@ -125,6 +290,7 @@ core::Status bindWin32AppleFrameworkSupportSymbol(
         symbol == "kSZArchiverOptionNoSeekOutput" ||
         symbol == "kCIContextCacheIntermediates" ||
         symbol == "kCIImageColorSpace" ||
+        symbol == "TKClientTokenParameterForceSystemSession" ||
         symbol.starts_with("kNStat");
     if (isStringConstant) {
         std::lock_guard lock(state().mutex);
@@ -144,6 +310,56 @@ core::Status bindWin32AppleFrameworkSupportSymbol(
     if (framework == "CoreImage") {
         return bindWin32ProviderCall("apple-support", symbolName, bridge,
             [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (framework == "CryptoTokenKit") {
+        return bindWin32ProviderCall("apple-support", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (framework == "AppleSystemInfo" || framework == "MASI") {
+        return bindWin32ProviderCall("apple-support", symbolName, bridge,
+            [symbol](auto& frame) -> core::Status {
+                if (symbol == "ASI_NumberOfCPUs") {
+                    frame.generalPurpose[0] = std::max(
+                        1U, std::thread::hardware_concurrency());
+                    return core::Status::ok();
+                }
+                if (symbol == "ASI_PhysicalMemorySize") {
+                    MEMORYSTATUSEX status{};
+                    status.dwLength = sizeof(status);
+                    frame.generalPurpose[0] =
+                        GlobalMemoryStatusEx(&status) ? status.ullTotalPhys : 0;
+                    return core::Status::ok();
+                }
+                if (symbol == "ASI_BusSpeedInHz" ||
+                    symbol == "ASI_CPUSpeedInHz") {
+                    // Mosaic does not expose a synthetic host clock frequency;
+                    // zero is the documented "unknown" value consumed by
+                    // DVTFoundation's MHz conversion.
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                if (symbol == "ASI_CopyComputerModelName" ||
+                    symbol == "ASI_CopyFormattedSerialNumber" ||
+                    symbol == "ASI_CopyCurrentCPUDescription") {
+                    const char* value = "Mac14,2";
+                    if (symbol == "ASI_CopyFormattedSerialNumber")
+                        value = "Mosaic";
+                    else if (symbol == "ASI_CopyCurrentCPUDescription")
+                        value = "Apple M2";
+                    frame.generalPurpose[0] = win32FoundationStringConstant(value);
+                    return core::Status::ok();
+                }
+                if (symbol == "ASI_GetCurrentCPUDescriptionWithFormat") {
+                    frame.generalPurpose[0] =
+                        win32FoundationStringConstant("Apple M2");
+                    return core::Status::ok();
+                }
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }, guestAddress);
@@ -306,11 +522,358 @@ core::Status bindWin32AppleFrameworkSupportSymbol(
                 }, guestAddress);
         }
     }
-    if (framework == "MCAN") {
-        if (symbol == "AnalyticsSendEvent") {
+    if (framework == "MCAN" || framework == "CoreAnalytics") {
+        if (symbol == "AnalyticsSendEvent" ||
+            symbol == "AnalyticsSendEventLazy") {
             return bindWin32ProviderCall("apple-support", symbolName, bridge,
                 [](auto& frame) {
                     frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }, guestAddress);
+        }
+    }
+    if (framework == "AssertionServices" || framework == "MARS") {
+        if (symbol == "BKSWatchdogAssertionCreateForPID") {
+            return bindWin32ProviderCall("apple-support", symbolName, bridge,
+                [](auto& frame) {
+                    // No backend watchdog service exists on Win32; a null
+                    // assertion is the documented capability-unavailable result.
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }, guestAddress);
+        }
+    }
+    if (framework == "DiskArbitration" || framework == "M4") {
+        if (symbol == "DADiskCopyDescription") {
+            return bindWin32ProviderCall("apple-support", symbolName, bridge,
+                [](auto& frame) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }, guestAddress);
+        }
+        if (symbol == "DASessionCreate") {
+            return bindWin32ProviderCall("apple-support", symbolName, bridge,
+                [](auto& frame) {
+                    frame.generalPurpose[0] = win32CoreFoundationCreateOpaque();
+                    return core::Status::ok();
+                }, guestAddress);
+        }
+        if (symbol == "DASessionScheduleWithRunLoop" ||
+            symbol == "DASessionUnscheduleFromRunLoop") {
+            return bindWin32ProviderCall("apple-support", symbolName, bridge,
+                [](auto& frame) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }, guestAddress);
+        }
+    }
+    if (framework == "UniversalAccess" || framework == "MUA") {
+        if (symbol == "UACursorGetScale") {
+            return bindWin32ProviderCall("apple-support", symbolName, bridge,
+                [](auto& frame) {
+                    const double scale = 1.0;
+                    std::memcpy(frame.vectors[0].data(), &scale, sizeof(scale));
+                    frame.vectors[0][1] = 0;
+                    return core::Status::ok();
+                }, guestAddress);
+        }
+    }
+    if (framework == "AVFoundation") {
+        static constexpr std::pair<std::string_view, std::string_view>
+            kAVFoundationConstants[] = {
+                {"AVMediaTypeVideo", "vide"},
+                {"AVMediaTypeAudio", "soun"},
+                {"AVFileTypeMPEG4", "public.mpeg-4"},
+                {"AVFileTypeQuickTimeMovie", "com.apple.quicktime-movie"},
+                {"AVFoundationErrorDomain", "AVFoundationErrorDomain"},
+                {"AVLayerVideoGravityResizeAspect",
+                 "AVLayerVideoGravityResizeAspect"},
+                {"AVLayerVideoGravityResizeAspectFill",
+                 "AVLayerVideoGravityResizeAspectFill"},
+                {"AVPlayerItemDidPlayToEndTimeNotification",
+                 "AVPlayerItemDidPlayToEndTimeNotification"},
+                {"AVURLAssetPreferPreciseDurationAndTimingKey",
+                 "AVURLAssetPreferPreciseDurationAndTimingKey"},
+                {"AVVideoCodecKey", "AVVideoCodecKey"},
+                {"AVVideoCodecTypeHEVC", "hvc1"},
+                {"AVVideoWidthKey", "Width"},
+                {"AVVideoHeightKey", "Height"},
+                {"AVCaptureSessionPresetHigh", "AVCaptureSessionPresetHigh"},
+                {"AVCaptureDeviceTypeBuiltInWideAngleCamera",
+                 "AVCaptureDeviceTypeBuiltInWideAngleCamera"},
+                {"AVCaptureDeviceTypeExternalUnknown",
+                 "AVCaptureDeviceTypeExternalUnknown"},
+            };
+        const std::string constantKey(symbol);
+        for (const auto& [name, value] : kAVFoundationConstants) {
+            if (constantKey != name) continue;
+            std::lock_guard lock(state().mutex);
+            guestAddress = state().stringConstantSlot(symbol, value);
+            if (guestAddress == 0) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "AVFoundation data arena is full");
+            }
+            return core::Status::ok();
+        }
+    }
+    if (framework == "CoreML") {
+        static constexpr std::pair<std::string_view, std::string_view>
+            kCoreMLConstants[] = {
+                {"MLFeatureValueImageOptionCropAndScale", "CropAndScale"},
+                {"MLModelCreatorDefinedKey", "MLModelCreatorDefinedKey"},
+            };
+        const std::string constantKey(symbol);
+        for (const auto& [name, value] : kCoreMLConstants) {
+            if (constantKey != name) continue;
+            std::lock_guard lock(state().mutex);
+            guestAddress = state().stringConstantSlot(symbol, value);
+            if (guestAddress == 0) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "CoreML data arena is full");
+            }
+            return core::Status::ok();
+        }
+    }
+    if (framework == "AVFAudio") {
+        if (symbol == "AVAudioSessionCategoryAmbient" ||
+            symbol == "AVSpeechSynthesisVoiceIdentifierAlex") {
+            std::lock_guard lock(state().mutex);
+            guestAddress = state().allocate(8, 8);
+            if (guestAddress == 0) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "AVFAudio data arena is full");
+            }
+            if (symbol == "AVAudioSessionCategoryAmbient") {
+                const uint64_t value =
+                    win32CoreFoundationCreateString("AVAudioSessionCategoryAmbient",
+                                                    true);
+                if (value == 0) {
+                    return core::Status::error(
+                        core::StatusCode::ResourceExhausted,
+                        "AVFAudio string allocation failed");
+                }
+                std::memcpy(reinterpret_cast<void*>(guestAddress), &value,
+                            sizeof(value));
+            }
+            return core::Status::ok();
+        }
+    }
+    if (framework == "DiskArbitration" || framework == "M4") {
+        if (symbol == "kDADiskDescriptionVolumePathKey") {
+            std::lock_guard lock(state().mutex);
+            guestAddress = state().stringConstantSlot(symbol, symbol);
+            if (guestAddress == 0) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "DiskArbitration data arena is full");
+            }
+            return core::Status::ok();
+        }
+    }
+    if (framework == "TCC") {
+        if (symbol.starts_with("kTCCService")) {
+            std::lock_guard lock(state().mutex);
+            guestAddress = state().stringConstantSlot(symbol, symbol);
+            if (guestAddress == 0) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "TCC data arena is full");
+            }
+            return core::Status::ok();
+        }
+    }
+    if (framework == "OSAnalytics" || framework == "MOA") {
+        if (symbol.starts_with("OSATransform")) {
+            std::lock_guard lock(state().mutex);
+            guestAddress = state().allocate(8, 8);
+            if (guestAddress == 0) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "OSAnalytics data arena is full");
+            }
+            return core::Status::ok();
+        }
+    }
+    if (framework == "UserNotifications") {
+        static constexpr std::pair<std::string_view, std::string_view>
+            kUserNotificationConstants[] = {
+                {"UNNotificationDefaultActionIdentifier",
+                 "com.apple.UNNotificationDefaultActionIdentifier"},
+                {"UNNotificationDismissActionIdentifier",
+                 "com.apple.UNNotificationDismissActionIdentifier"},
+            };
+        const std::string constantKey(symbol);
+        for (const auto& [name, value] : kUserNotificationConstants) {
+            if (constantKey != name) continue;
+            std::lock_guard lock(state().mutex);
+            guestAddress = state().stringConstantSlot(symbol, value);
+            if (guestAddress == 0) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "UserNotifications data arena is full");
+            }
+            return core::Status::ok();
+        }
+    }
+    if (framework == "Carbon" || framework == "M2") {
+        if (symbol == "GetEventParameter" ||
+            symbol == "GetMenuTrackingData") {
+            handled = true;
+            return bindWin32ProviderCall("apple-support", symbolName, bridge,
+                [](auto& frame) {
+                    frame.generalPurpose[0] = static_cast<uint64_t>(
+                        static_cast<int64_t>(-50));  // paramErr
+                    return core::Status::ok();
+                }, guestAddress);
+        }
+        handled = true;
+        return bindWin32ProviderCall("apple-support", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (framework == "libCoreEntitlements.dylib") {
+        if (symbol == "CECRuntime" || symbol == "kCENoError") {
+            std::lock_guard lock(state().mutex);
+            const uint64_t slot = state().allocate(8, 8);
+            if (slot == 0) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "CoreEntitlements data arena is full");
+            }
+            if (symbol == "kCENoError") {
+                const uint64_t noError = 1;
+                std::memcpy(reinterpret_cast<void*>(slot), &noError,
+                            sizeof(noError));
+            }
+            guestAddress = slot;
+            return core::Status::ok();
+        }
+        handled = true;
+        return bindWin32ProviderCall("apple-support", symbolName, bridge,
+            [](auto& frame) {
+                // Fail closed: return a value other than kCENoError so callers
+                // take their documented validation-failure path.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (framework == "CoreMedia") {
+        if (symbol.starts_with("k")) {
+            std::lock_guard lock(state().mutex);
+            guestAddress = state().allocate(64, 16);
+            if (guestAddress == 0) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "CoreMedia data arena is full");
+            }
+            return core::Status::ok();
+        }
+        handled = true;
+        const std::string identity(symbolName);
+        return bindWin32ProviderCall("apple-support", symbolName, bridge,
+            [identity](auto&) -> core::Status {
+                return core::Status::error(
+                    core::StatusCode::Unsupported,
+                    "CoreMedia API is not available on the Win32 host: " +
+                        identity);
+            }, guestAddress);
+    }
+    if (framework == "AVFoundation" ||
+        framework == "UserNotifications" || framework == "CoreML" ||
+        framework == "MLAssetIO" || framework == "AudioToolbox" ||
+        framework == "AVFAudio" || framework == "QuickLookUI" ||
+        framework == "MQL" || framework == "SignpostSupport" ||
+        framework == "MSP" || framework == "SecurityInterface" ||
+        framework == "MB") {
+        handled = true;
+        return bindWin32ProviderCall("apple-support", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (framework == "NaturalLanguage") {
+        handled = true;
+        return bindWin32ProviderCall("apple-support", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (framework == "libpmenergy.dylib" || framework == "MF" ||
+        framework == "libpmsample.dylib" || framework == "MG" ||
+        framework == "login" || framework == "MLOGIN" ||
+        framework == "SoftLinking" || framework == "MSL") {
+        handled = true;
+        return bindWin32ProviderCall("apple-support", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (framework == "TCC") {
+        handled = true;
+        return bindWin32ProviderCall("apple-support", symbolName, bridge,
+            [](auto& frame) {
+                // TCCAccessPreflightResult denied (2): do not grant private
+                // host services that do not exist on Win32.
+                frame.generalPurpose[0] = 2;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (framework == "RemoteServiceDiscovery" || framework == "MRS") {
+        handled = true;
+        return bindWin32ProviderCall("apple-support", symbolName, bridge,
+            [](auto& frame) {
+                // Typed empty remote-device discovery backend (matches the
+                // registry contract): no remote devices or services exist.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (framework == "libspindump.dylib") {
+        handled = true;
+        const std::string identity(symbolName);
+        return bindWin32ProviderCall("apple-support", symbolName, bridge,
+            [identity](auto&) -> core::Status {
+                return core::Status::error(
+                    core::StatusCode::Unsupported,
+                    "libspindump API is not available on the Win32 host: " +
+                        identity);
+            }, guestAddress);
+    }
+    if (framework == "Accelerate" || framework == "CoreVideo" ||
+        framework == "MV") {
+        handled = true;
+        const std::string identity(symbolName);
+        const std::string frameworkName(framework);
+        return bindWin32ProviderCall("apple-support", symbolName, bridge,
+            [identity, frameworkName](auto&) {
+                return core::Status::error(
+                    core::StatusCode::Unsupported,
+                    frameworkName +
+                        " API is not available on the Win32 host: " + identity);
+            }, guestAddress);
+    }
+    if (framework == "DiskImages" || framework == "MDI") {
+        if (symbol == "DICopyStrError") {
+            return bindWin32ProviderCall("apple-support", symbolName, bridge,
+                [](auto& frame) {
+                    frame.generalPurpose[0] = win32FoundationStringConstant(
+                        "Disk image attach is not available on this system");
+                    return core::Status::ok();
+                }, guestAddress);
+        }
+        if (symbol == "DIHLDiskImageAttach") {
+            return bindWin32ProviderCall("apple-support", symbolName, bridge,
+                [](auto& frame) {
+                    frame.generalPurpose[0] = static_cast<uint64_t>(
+                        static_cast<int64_t>(-1));
                     return core::Status::ok();
                 }, guestAddress);
         }

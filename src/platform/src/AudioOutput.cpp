@@ -18,6 +18,10 @@ core::Status audioError(const char* message) {
     return core::Status::error(core::StatusCode::InternalError, message);
 }
 
+// NOTE: Non-Apple hosts currently fall back to this synthetic completion sink.
+// It performs no playback; Linux/Windows host support must replace it with a
+// real backend (or explicit unsupported failure) before claiming audio output.
+// See docs/LINUX_HOST_BOUNDARY_AUDIT.md.
 class NullAudioOutputSink final : public AudioOutputSink {
 public:
     core::Status open(const AudioOutputFormat& format) override {

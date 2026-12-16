@@ -33,6 +33,9 @@ inline const uint8_t* readableGuestBytes(
         }
         return region.hostBase + static_cast<size_t>(offset);
     }
+    if (exec::isHostReadableRange(address, length)) {
+        return reinterpret_cast<const uint8_t*>(address);
+    }
     return nullptr;
 }
 
@@ -48,6 +51,9 @@ inline uint8_t* writableGuestBytes(
             continue;
         }
         return region.hostBase + static_cast<size_t>(offset);
+    }
+    if (exec::isHostWritableRange(address, length)) {
+        return reinterpret_cast<uint8_t*>(address);
     }
     return nullptr;
 }

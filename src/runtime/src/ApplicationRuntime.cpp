@@ -28,6 +28,13 @@
 #include <mosaic/loader/AppleProtectedImageMaterializer.h>
 #include <mosaic/objc/RuntimeBridge.h>
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
 #include <mosaic/objc/WindowsHostRuntime.h>
 #endif
 #include <mosaic/platform/Environment.h>
@@ -299,6 +306,20 @@ core::Status runInitializers(
     uint64_t translatedStackPointer, exec::AArch64GuestServiceDispatcher* translatedDispatcher,
     size_t& initializerCount) {
     initializerCount = 0;
+    if (const char* skipImages =
+            std::getenv("MOSAIC_TRACE_SKIP_INITIALIZER_IMAGE");
+        skipImages != nullptr && skipImages[0] != '\0') {
+        std::string_view remaining(skipImages);
+        while (!remaining.empty()) {
+            const size_t separator = remaining.find(',');
+            const std::string_view token = remaining.substr(0, separator);
+            if (!token.empty() && imageIdentity.find(token) != std::string_view::npos) {
+                return core::Status::ok();
+            }
+            if (separator == std::string_view::npos) break;
+            remaining.remove_prefix(separator + 1U);
+        }
+    }
     bool traceEntered = false;
     for (const auto& segment : image.info().segments) {
         for (const auto& section : segment.sections) {
@@ -338,6 +359,13 @@ core::Status runInitializers(
                 }
                 if (initializerAddress == 0) {
                     continue;
+                }
+                if (traceEntered && detail::initializationTraceEnabled()) {
+                    std::fprintf(stderr,
+                        "[MosaicInit] event=initializer-call path=%s offset=0x%llx\n",
+                        std::string(imageIdentity).c_str(),
+                        static_cast<unsigned long long>(
+                            initializerAddress - image.loadAddress()));
                 }
                 if (!traceEntered) {
                     emitInitializationTrace("initializer-enter", imageIdentity);
@@ -712,12 +740,290 @@ ApplicationRuntime::ApplicationRuntime(
         }
         const uint64_t receiver = frame.generalPurpose[0];
         const uint64_t selector = frame.generalPurpose[1];
+#if defined(_WIN32)
+        if (std::getenv("MOSAIC_TRACE_ASSERT") != nullptr) {
+            const auto tracedSelector = objc::selectorName(selector);
+            if (tracedSelector ==
+                "_handleAssertionWithDescription:signature:extraBacktrace:handler:exception:exceptionDescription:") {
+                std::fprintf(stderr, "[MosaicAssert] recv=0x%llx args=",
+                             static_cast<unsigned long long>(receiver));
+                for (unsigned index = 2; index < 8; ++index) {
+                    std::fprintf(stderr, "%s0x%llx", index == 2 ? "" : ",",
+                                 static_cast<unsigned long long>(
+                                     frame.generalPurpose[index]));
+                }
+                std::fprintf(stderr, "\n");
+                for (unsigned index : {2U, 3U, 7U}) {
+                    std::string text;
+                    if (detail::win32FoundationStringValue(
+                            frame, frame.generalPurpose[index], text)) {
+                        std::fprintf(stderr, "[MosaicAssert] arg%u=%s\n", index,
+                                     text.c_str());
+                    }
+                }
+                std::fflush(stderr);
+            }
+        }
+#endif
         if (receiver == 0) {
             frame.generalPurpose[0] = 0;
             frame.scratch16 = frame.linkRegister;
             return core::Status::ok();
         }
 #if defined(_WIN32)
+        const auto selectorText = objc::selectorName(selector);
+        const uint64_t argument0 = frame.generalPurpose[2];
+        if (selectorText == "conformsToProtocol:") {
+            uint64_t classToken = 0;
+            std::string ignoredName;
+            if (objc::windowsRuntimeClassName(receiver, ignoredName)) {
+                classToken = receiver;
+            } else if (uint64_t hostClass = 0;
+                       objc::windowsHostObjectClass(receiver, hostClass)) {
+                classToken = hostClass;
+            } else {
+                uint64_t isa = 0;
+                if (readGuestU64(frame, receiver, isa)) classToken = isa;
+            }
+            frame.generalPurpose[0] =
+                objc::windowsRuntimeClassConformsToProtocol(classToken,
+                                                            argument0)
+                    ? 1U : 0U;
+            frame.scratch16 = frame.linkRegister;
+            return core::Status::ok();
+        }
+        const auto isClassToken = [](uint64_t token) {
+            if (token == 0) return false;
+            if (objc::isWindowsHostClass(reinterpret_cast<void*>(token))) {
+                return true;
+            }
+            std::string ignored;
+            return objc::windowsRuntimeClassName(token, ignored);
+        };
+        const auto classTokenForObject = [&frame, &isClassToken](
+                                             uint64_t object,
+                                             uint64_t& classToken) {
+            classToken = 0;
+            if (object == 0) return false;
+            if (isClassToken(object)) {
+                classToken = object;
+                return true;
+            }
+            if (objc::windowsObjectClassToken(object, classToken)) {
+                return true;
+            }
+            uint64_t isa = 0;
+            if (readGuestU64(frame, object, isa)) {
+                classToken = isa;
+                return true;
+            }
+            return false;
+        };
+        const auto isSubclassOrKind = [](uint64_t candidateClass,
+                                         uint64_t targetClass) {
+            if (candidateClass == 0 || targetClass == 0) return false;
+            uint64_t current = candidateClass;
+            for (unsigned depth = 0; current != 0 && depth < 1024; ++depth) {
+                if (current == targetClass) return true;
+                const auto superclass = objc::windowsSuperclassToken(current);
+                if (!superclass.has_value()) return false;
+                current = *superclass;
+            }
+            return false;
+        };
+        if (selectorText == "isSubclassOfClass:") {
+            frame.generalPurpose[0] =
+                isSubclassOrKind(receiver, argument0) ? 1U : 0U;
+            frame.scratch16 = frame.linkRegister;
+            return core::Status::ok();
+        }
+        if (selectorText == "isKindOfClass:" ||
+            selectorText == "isMemberOfClass:") {
+            uint64_t receiverClass = 0;
+            bool result = false;
+            if (classTokenForObject(receiver, receiverClass)) {
+                result = selectorText == "isMemberOfClass:"
+                    ? receiverClass == argument0
+                    : (receiverClass == argument0 ||
+                       isSubclassOrKind(receiverClass, argument0));
+            }
+            frame.generalPurpose[0] = result ? 1U : 0U;
+            frame.scratch16 = frame.linkRegister;
+            return core::Status::ok();
+        }
+        if (selectorText == "class") {
+            uint64_t receiverClass = 0;
+            if (isClassToken(receiver)) {
+                frame.generalPurpose[0] = receiver;
+            } else if (classTokenForObject(receiver, receiverClass)) {
+                frame.generalPurpose[0] = receiverClass;
+            } else {
+                frame.generalPurpose[0] = 0;
+            }
+            frame.scratch16 = frame.linkRegister;
+            return core::Status::ok();
+        }
+        if (selectorText == "superclass") {
+            if (isClassToken(receiver)) {
+                frame.generalPurpose[0] =
+                    objc::windowsSuperclassToken(receiver).value_or(0);
+            } else {
+                uint64_t receiverClass = 0;
+                if (classTokenForObject(receiver, receiverClass)) {
+                    frame.generalPurpose[0] =
+                        objc::windowsSuperclassToken(receiverClass).value_or(0);
+                } else {
+                    frame.generalPurpose[0] = 0;
+                }
+            }
+            frame.scratch16 = frame.linkRegister;
+            return core::Status::ok();
+        }
+        if (selectorText == "respondsToSelector:") {
+            bool responds = false;
+            if (isClassToken(receiver)) {
+                responds = objc::windowsObjectRespondsToSelector(receiver,
+                                                                 argument0);
+            } else {
+                uint64_t hostClass = 0;
+                if (objc::windowsHostObjectClass(receiver, hostClass)) {
+                    responds = objc::windowsObjectRespondsToSelector(
+                        receiver, argument0);
+                } else {
+                    uint64_t isa = 0;
+                    if (readGuestU64(frame, receiver, isa)) {
+                        responds = objc::windowsClassInstancesRespondToSelector(
+                            isa, argument0);
+                    }
+                }
+            }
+            frame.generalPurpose[0] = responds ? 1U : 0U;
+            frame.scratch16 = frame.linkRegister;
+            return core::Status::ok();
+        }
+        if (selectorText == "copy" || selectorText == "copyWithZone:" ||
+            selectorText == "retain" || selectorText == "release" ||
+            selectorText == "autorelease" || selectorText == "dealloc") {
+            uint64_t isa = 0;
+            bool guestReadable = readGuestU64(frame, receiver, isa);
+            if (!guestReadable && exec::isHostReadableRange(receiver, 8)) {
+                std::memcpy(&isa, reinterpret_cast<const void*>(receiver), 8);
+            }
+            std::string className;
+            if (isa != 0 && objc::windowsRuntimeClassName(isa, className) &&
+                className.find("Block") != std::string::npos) {
+                if (selectorText == "copy" || selectorText == "copyWithZone:" ||
+                    selectorText == "retain") {
+                    uint64_t result = 0;
+                    const auto state =
+                        detail::win32LibSystemActiveProviderState();
+                    if (guestReadable && state) {
+                        const auto status =
+                            detail::win32LibSystemCopyGuestBlock(
+                                state, frame, receiver, result);
+                        if (!status) return status;
+                    } else {
+                        result = reinterpret_cast<uint64_t>(
+                            objc::copyWindowsBlock(
+                                reinterpret_cast<const void*>(receiver)));
+                    }
+                    frame.generalPurpose[0] = result;
+                    frame.scratch16 = frame.linkRegister;
+                    return core::Status::ok();
+                }
+                if (selectorText == "release") {
+                    const auto state =
+                        detail::win32LibSystemActiveProviderState();
+                    if (guestReadable && state) {
+                        const auto status =
+                            detail::win32LibSystemReleaseGuestBlock(
+                                state, frame, receiver);
+                        if (!status) return status;
+                    } else {
+                        objc::releaseWindowsBlock(
+                            reinterpret_cast<const void*>(receiver));
+                    }
+                    frame.generalPurpose[0] = 0;
+                    frame.scratch16 = frame.linkRegister;
+                    return core::Status::ok();
+                }
+                if (selectorText == "autorelease" ||
+                    selectorText == "dealloc") {
+                    frame.generalPurpose[0] = receiver;
+                    frame.scratch16 = frame.linkRegister;
+                    return core::Status::ok();
+                }
+            }
+        }
+        const bool hostClassReceiver =
+            objc::isWindowsHostClass(reinterpret_cast<void*>(receiver));
+        uint64_t hostObjectClass = 0;
+        const bool hostObjectReceiver =
+            !hostClassReceiver &&
+            objc::windowsHostObjectClass(receiver, hostObjectClass);
+        if (hostClassReceiver || hostObjectReceiver) {
+            if (selectorText == "respondsToSelector:") {
+                frame.generalPurpose[0] =
+                    objc::windowsObjectRespondsToSelector(receiver, argument0) ? 1U : 0U;
+                frame.scratch16 = frame.linkRegister;
+                return core::Status::ok();
+            }
+            if (selectorText == "instancesRespondToSelector:" && hostClassReceiver) {
+                frame.generalPurpose[0] =
+                    objc::windowsClassInstancesRespondToSelector(receiver, argument0) ? 1U : 0U;
+                frame.scratch16 = frame.linkRegister;
+                return core::Status::ok();
+            }
+            if (selectorText == "conformsToProtocol:") {
+                const uint64_t cls = hostClassReceiver ? receiver : hostObjectClass;
+                frame.generalPurpose[0] =
+                    objc::windowsRuntimeClassConformsToProtocol(cls, argument0) ? 1U : 0U;
+                frame.scratch16 = frame.linkRegister;
+                return core::Status::ok();
+            }
+            if (selectorText == "isKindOfClass:" && hostObjectReceiver) {
+                frame.generalPurpose[0] =
+                    objc::windowsHostObjectIsKindOfClass(receiver, argument0) ? 1U : 0U;
+                frame.scratch16 = frame.linkRegister;
+                return core::Status::ok();
+            }
+            if (selectorText == "class") {
+                frame.generalPurpose[0] =
+                    hostClassReceiver ? receiver : hostObjectClass;
+                frame.scratch16 = frame.linkRegister;
+                return core::Status::ok();
+            }
+            if (selectorText == "superclass" && hostClassReceiver) {
+                uint64_t result = 0;
+                frame.generalPurpose[0] =
+                    objc::windowsHostClassSuperclass(receiver, result) ? result : 0;
+                frame.scratch16 = frame.linkRegister;
+                return core::Status::ok();
+            }
+            if (hostClassReceiver &&
+                (selectorText == "alloc" || selectorText == "allocWithZone:")) {
+                uint64_t object = 0;
+                const bool foundationAllocated =
+                    detail::allocateWin32FoundationObject(receiver, object);
+                if (!foundationAllocated && object == 0 &&
+                    !appKit_.allocateCompatibilityObject(receiver, object)) {
+                    object = reinterpret_cast<uint64_t>(
+                        objc::createWindowsGuestObject(receiver));
+                }
+                if (object == 0) {
+                    object = reinterpret_cast<uint64_t>(
+                        objc::createWindowsHostObject(reinterpret_cast<void*>(receiver)));
+                }
+                if (object == 0) {
+                    return core::Status::error(
+                        core::StatusCode::Unsupported,
+                        "objc_msgSend alloc class is not allocatable on Win32");
+                }
+                frame.generalPurpose[0] = object;
+                frame.scratch16 = frame.linkRegister;
+                return core::Status::ok();
+            }
+        }
         if (const auto hostMethod = objc::resolveWindowsHostMethod(receiver, selector);
             hostMethod.has_value()) {
             frame.scratch16 = hostMethod->implementation;
@@ -736,11 +1042,23 @@ ApplicationRuntime::ApplicationRuntime(
                     const uint64_t nameClass = objc::isWindowsHostClass(
                         reinterpret_cast<void*>(receiver)) ? receiver : hostClass;
                     (void)objc::windowsRuntimeClassName(nameClass, className);
+                    const bool responds = objc::windowsObjectRespondsToSelector(
+                        receiver, selector);
+                    char detail[256]{};
+                    std::snprintf(
+                        detail, sizeof(detail),
+                        " receiver=0x%llx hostClass=0x%llx trackedClass=%d responds=%d",
+                        static_cast<unsigned long long>(receiver),
+                        static_cast<unsigned long long>(hostClass),
+                        static_cast<int>(objc::isWindowsHostClass(
+                            reinterpret_cast<void*>(receiver))),
+                        static_cast<int>(responds));
                     return core::Status::error(
                         core::StatusCode::Unsupported,
                         "objc_msgSend unhandled Windows host selector " +
-                        std::string(objc::selectorName(selector)) + " for " +
-                        (className.empty() ? std::string("<unknown>") : className));
+                            std::string(objc::selectorName(selector)) + " for " +
+                            (className.empty() ? std::string("<unknown>") : className) +
+                            detail);
                 }
 #endif
                 return core::Status::error(
@@ -769,13 +1087,48 @@ ApplicationRuntime::ApplicationRuntime(
                           static_cast<unsigned long long>(isa));
             std::snprintf(returnText, sizeof(returnText), "0x%llx",
                           static_cast<unsigned long long>(frame.linkRegister));
+            char detail[512]{};
+#if defined(_WIN32)
+            MEMORY_BASIC_INFORMATION info{};
+            char modulePath[MAX_PATH]{};
+            uint64_t probes[4]{};
+            SIZE_T readBytes = 0;
+            const bool readable = ReadProcessMemory(
+                GetCurrentProcess(), reinterpret_cast<const void*>(receiver),
+                probes, sizeof(probes), &readBytes) != FALSE;
+            if (VirtualQuery(reinterpret_cast<const void*>(receiver), &info,
+                             sizeof(info)) != 0) {
+                HMODULE module = nullptr;
+                if (GetModuleHandleExA(
+                        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                        reinterpret_cast<LPCSTR>(receiver), &module) != 0 &&
+                    module != nullptr) {
+                    GetModuleFileNameA(module, modulePath, MAX_PATH);
+                }
+            }
+            const auto arena = detail::win32FoundationRuntimeData();
+            std::snprintf(detail, sizeof(detail),
+                          " mem=%d/%llu words=%llx,%llx,%llx,%llx base=%p module=%s strArena=%#llx+%#llx dataArena=%#llx+%#llx",
+                          readable ? 1 : 0,
+                          static_cast<unsigned long long>(readBytes),
+                          static_cast<unsigned long long>(probes[0]),
+                          static_cast<unsigned long long>(probes[1]),
+                          static_cast<unsigned long long>(probes[2]),
+                          static_cast<unsigned long long>(probes[3]),
+                          info.AllocationBase, modulePath,
+                          static_cast<unsigned long long>(arena.stringArenaAddress),
+                          static_cast<unsigned long long>(arena.stringArenaSize),
+                          static_cast<unsigned long long>(arena.dataArenaAddress),
+                          static_cast<unsigned long long>(arena.dataArenaSize));
+#endif
             return core::Status::error(
                 core::StatusCode::Unsupported,
                 "objc_msgSend could not resolve guest method " +
                     std::string(objc::selectorName(selector)) +
                     " receiver=" + receiverText + " isa=" + isaText +
                     (className.empty() ? std::string() : " class=" + className) +
-                    " lr=" + returnText);
+                    " lr=" + returnText + detail);
         }
         frame.scratch16 = method->implementation;
         return core::Status::ok();
@@ -786,7 +1139,7 @@ ApplicationRuntime::ApplicationRuntime(
         CompatibilityHostCall{objcMessageABI, objcMessageHandler, 0, false, true};
 
     const auto objcSuperABI = exec::darwinBridgeABIForSymbol("_objc_msgSendSuper2");
-    const exec::AArch64TypedHostCallHandler objcSuperHandler = [](auto& frame) {
+    const exec::AArch64TypedHostCallHandler objcSuperHandler = [this](auto& frame) {
         const uint64_t superAddress = frame.generalPurpose[0];
         const uint64_t selector = frame.generalPurpose[1];
         uint64_t receiver = 0;
@@ -802,26 +1155,105 @@ ApplicationRuntime::ApplicationRuntime(
             frame.scratch16 = frame.linkRegister;
             return core::Status::ok();
         }
+        if (std::getenv("MOSAIC_TRACE_SUPER") != nullptr) {
+            uint64_t isa = 0;
+            const bool guestRead = readGuestU64(frame, receiver, isa);
+            uint64_t hostIsa = 0;
+            const bool hostRead = exec::isHostReadableRange(receiver, 8);
+            if (hostRead) std::memcpy(&hostIsa, reinterpret_cast<const void*>(receiver), 8);
+            std::fprintf(stderr,
+                         "[MosaicSuper] recv=0x%llx isa=0x%llx guestRead=%d hostRead=%d hostIsa=0x%llx cls=0x%llx sel=%.*s\n",
+                         static_cast<unsigned long long>(receiver),
+                         static_cast<unsigned long long>(isa),
+                         guestRead ? 1 : 0, hostRead ? 1 : 0,
+                         static_cast<unsigned long long>(hostIsa),
+                         static_cast<unsigned long long>(currentClass),
+                         static_cast<int>(objc::selectorName(selector).size()),
+                         objc::selectorName(selector).data());
+            uint64_t values[8]{};
+            bool ok = true;
+            for (size_t i = 0; i < 8; ++i) {
+                ok = ok && readGuestU64(frame, currentClass + 0x50 + i * 8, values[i]);
+            }
+            uint64_t wvd[8]{};
+            bool wok = true;
+            for (size_t i = 0; i < 8; ++i) {
+                wok = wok && readGuestU64(frame, currentClass + 0x29710 + i * 8, wvd[i]);
+            }
+            std::fprintf(stderr,
+                         "[MosaicMeta] ok=%d offs=%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx wok=%d wvd=%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx\n",
+                         ok ? 1 : 0,
+                         (unsigned long long)values[0], (unsigned long long)values[1],
+                         (unsigned long long)values[2], (unsigned long long)values[3],
+                         (unsigned long long)values[4], (unsigned long long)values[5],
+                         (unsigned long long)values[6], (unsigned long long)values[7],
+                         wok ? 1 : 0,
+                         (unsigned long long)wvd[0], (unsigned long long)wvd[1],
+                         (unsigned long long)wvd[2], (unsigned long long)wvd[3],
+                         (unsigned long long)wvd[4], (unsigned long long)wvd[5],
+                         (unsigned long long)wvd[6], (unsigned long long)wvd[7]);
+            std::fflush(stderr);
+        }
         const auto superclass = objc::superclassAddress(currentClass);
         if (!superclass.has_value() || *superclass == 0) {
+            std::string className;
+#if defined(_WIN32)
+            (void)objc::windowsRuntimeClassName(currentClass, className);
+#endif
+            char detail[256]{};
+            std::snprintf(
+                detail, sizeof(detail),
+                " selector=%s receiver=0x%llx currentClass=0x%llx class=%s lr=0x%llx",
+                std::string(objc::selectorName(selector)).c_str(),
+                static_cast<unsigned long long>(receiver),
+                static_cast<unsigned long long>(currentClass),
+                className.empty() ? "<unknown>" : className.c_str(),
+                static_cast<unsigned long long>(frame.linkRegister));
             return core::Status::error(core::StatusCode::Unsupported,
-                                       "objc_msgSendSuper2 has no resolvable superclass");
+                                       "objc_msgSendSuper2 has no resolvable superclass" +
+                                           std::string(detail));
         }
         const bool classMethod = objc::superclassAddress(receiver).has_value();
         const auto method = objc::resolveMethod(*superclass, selector, classMethod);
-        if (!method.has_value() || method->implementation == 0) {
-            return core::Status::error(core::StatusCode::Unsupported,
-                                       "objc_msgSendSuper2 could not resolve guest method");
+        if (method.has_value() && method->implementation != 0) {
+            frame.generalPurpose[0] = receiver;
+            frame.scratch16 = method->implementation;
+            return core::Status::ok();
         }
         frame.generalPurpose[0] = receiver;
-        frame.scratch16 = method->implementation;
-        return core::Status::ok();
+#if defined(_WIN32)
+        bool foundationHandled = false;
+        auto foundationStatus = detail::dispatchWin32FoundationSuperMessage(
+            frame, *superclass, foundationHandled);
+        if (!foundationStatus || foundationHandled) {
+            frame.scratch16 = frame.linkRegister;
+            return foundationStatus;
+        }
+        bool appKitHandled = false;
+        auto appKitStatus = appKit_.dispatchCompatibilitySuperMessage(
+            frame, *superclass, appKitHandled);
+        if (!appKitStatus || appKitHandled) {
+            frame.scratch16 = frame.linkRegister;
+            return appKitStatus;
+        }
+#endif
+        char detail[160]{};
+        std::snprintf(
+            detail, sizeof(detail),
+            " selector=%s currentClass=0x%llx lr=0x%llx",
+            std::string(objc::selectorName(selector)).c_str(),
+            static_cast<unsigned long long>(currentClass),
+            static_cast<unsigned long long>(frame.linkRegister));
+        return core::Status::error(
+            core::StatusCode::Unsupported,
+            "objc_msgSendSuper2 could not resolve guest method" +
+                std::string(detail));
     };
     compatibilityHostCalls_["objc_msgSendSuper2"] =
         CompatibilityHostCall{objcSuperABI, objcSuperHandler, 0, false, true};
     compatibilityHostCalls_["_objc_msgSendSuper2"] =
         CompatibilityHostCall{objcSuperABI, objcSuperHandler, 0, false, true};
-    const exec::AArch64TypedHostCallHandler objcLegacySuperHandler = [](auto& frame) {
+    const exec::AArch64TypedHostCallHandler objcLegacySuperHandler = [this](auto& frame) {
         const uint64_t superAddress = frame.generalPurpose[0];
         const uint64_t selector = frame.generalPurpose[1];
         uint64_t receiver = 0;
@@ -839,13 +1271,30 @@ ApplicationRuntime::ApplicationRuntime(
         }
         const bool classMethod = objc::superclassAddress(receiver).has_value();
         const auto method = objc::resolveMethod(superClass, selector, classMethod);
-        if (!method.has_value() || method->implementation == 0) {
-            return core::Status::error(core::StatusCode::Unsupported,
-                                       "objc_msgSendSuper could not resolve guest method");
+        if (method.has_value() && method->implementation != 0) {
+            frame.generalPurpose[0] = receiver;
+            frame.scratch16 = method->implementation;
+            return core::Status::ok();
         }
         frame.generalPurpose[0] = receiver;
-        frame.scratch16 = method->implementation;
-        return core::Status::ok();
+#if defined(_WIN32)
+        bool foundationHandled = false;
+        auto foundationStatus = detail::dispatchWin32FoundationSuperMessage(
+            frame, superClass, foundationHandled);
+        if (!foundationStatus || foundationHandled) {
+            frame.scratch16 = frame.linkRegister;
+            return foundationStatus;
+        }
+        bool appKitHandled = false;
+        auto appKitStatus = appKit_.dispatchCompatibilitySuperMessage(
+            frame, superClass, appKitHandled);
+        if (!appKitStatus || appKitHandled) {
+            frame.scratch16 = frame.linkRegister;
+            return appKitStatus;
+        }
+#endif
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "objc_msgSendSuper could not resolve guest method");
     };
     compatibilityHostCalls_["objc_msgSendSuper"] =
         CompatibilityHostCall{objcSuperABI, objcLegacySuperHandler, 0, false, true};
@@ -1258,6 +1707,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         return status;
     }
     detail::win32FoundationSetProcessName(programName);
+    detail::win32FoundationSetApplicationContext(
+        prepared.plan.application.bundlePath,
+        prepared.plan.application.executablePath,
+        prepared.plan.application.bundleIdentifier);
+    appKit_.setBundlePath(prepared.plan.application.bundlePath);
 #endif
     status = foundation::FoundationOverlay::setGuestMainBundle(
         prepared.plan.application.bundlePath);
@@ -1317,6 +1771,15 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         if (translatedBridge != nullptr && !translatedBridge->empty()) {
             translatedMemory.push_back(translatedBridge->memoryRegion());
         }
+#if defined(_WIN32)
+        if (const uint64_t stubAddress = objc::windowsGuestStubCodeAddress();
+            stubAddress != 0) {
+            translatedMemory.push_back({
+                stubAddress, reinterpret_cast<uint8_t*>(stubAddress),
+                objc::windowsGuestStubCodeSize(),
+                exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Execute});
+        }
+#endif
         for (const auto& [name, data] : compatibilityDataSymbols_) {
             (void)name;
             translatedMemory.push_back({
@@ -1475,6 +1938,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                     data.vmPageSizeSize, translatedMemory);
             }
             if (data.heapAddress != 0 && data.heapSize != 0) {
+                if (detail::initializationTraceEnabled()) {
+                    std::fprintf(stderr, "[MosaicHeap] base=0x%llx size=0x%zx\n",
+                                 static_cast<unsigned long long>(data.heapAddress),
+                                 data.heapSize);
+                }
                 translatedMemory.push_back({
                     data.heapAddress, reinterpret_cast<uint8_t*>(data.heapAddress),
                     data.heapSize, exec::GuestMemoryAccess::Read |
@@ -1531,6 +1999,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             auto result = registerGuestUnwindInfo(image, registered);
             if (result && registered) ++unwindImageCount;
             return result;
+        };
+        dynamicGuestState.notifyImageAdded = [&](const loader::MappedImage& image) {
+            return detail::notifyWin32LibSystemImageAdded(
+                win32SystemProviderState, image.loadAddress(),
+                static_cast<uint64_t>(image.slide()));
         };
         dynamicGuestState.runInitializers = [&](
             const loader::MappedImage& image, std::string_view identity) {
@@ -1637,6 +2110,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             translatedTerminators.push_back({function, argument, dso});
             return core::Status::ok();
         };
+        // Nested provider callbacks (std::call_once, dispatch_sync_f, ...)
+        // run on their own GuestStack. Deeper callbacks can receive pointers
+        // into any caller's stack, so every snapshot must include all active
+        // nested stacks on this thread in addition to translatedMemory.
+        thread_local std::vector<exec::AArch64GuestMemoryRegion> activeNestedGuestStacks;
         auto invokeTranslatedGuestCallback =
             [&translatedMemory, &translatedBridge, &dynamicGuestState](
                 uint64_t function, const std::array<uint64_t, 8>& arguments,
@@ -1662,20 +2140,41 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             if (!status) return status;
             status = stack.alignCursor(16U);
             if (!status) return status;
+            const exec::AArch64GuestMemoryRegion stackRegion{
+                reinterpret_cast<uint64_t>(stack.usableBegin()), stack.usableBegin(),
+                static_cast<size_t>(stack.usableEnd() - stack.usableBegin()),
+                exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write};
             std::vector<exec::AArch64GuestMemoryRegion> memory;
             try {
                 {
                     std::lock_guard lock(dynamicGuestState.mutex);
                     memory = translatedMemory;
                 }
-                memory.push_back({
-                    reinterpret_cast<uint64_t>(stack.usableBegin()), stack.usableBegin(),
-                    static_cast<size_t>(stack.usableEnd() - stack.usableBegin()),
-                    exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write});
+                memory.insert(memory.end(), activeNestedGuestStacks.begin(),
+                              activeNestedGuestStacks.end());
+                memory.push_back(stackRegion);
             } catch (const std::bad_alloc&) {
                 return core::Status::error(core::StatusCode::ResourceExhausted,
                                            "pthread guest memory snapshot exhausted host memory");
             }
+            if (detail::initializationTraceEnabled()) {
+                std::fprintf(stderr,
+                             "[MosaicCallback] fn=0x%llx stack=0x%llx..0x%llx count=%zu\n",
+                             static_cast<unsigned long long>(function),
+                             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(
+                                 stackRegion.hostBase)),
+                             static_cast<unsigned long long>(
+                                 reinterpret_cast<uintptr_t>(stackRegion.hostBase) +
+                                 stackRegion.size),
+                             memory.size());
+            }
+            activeNestedGuestStacks.push_back(stackRegion);
+            struct ActiveNestedStackGuard {
+                std::vector<exec::AArch64GuestMemoryRegion>& stacks;
+                ~ActiveNestedStackGuard() {
+                    if (!stacks.empty()) stacks.pop_back();
+                }
+            } activeStackGuard{activeNestedGuestStacks};
             return invokeTranslatedGuest(
                 *executor, function, arguments, argumentCount,
                 reinterpret_cast<uint64_t>(stack.cursor()), memory, result,
@@ -1695,6 +2194,20 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             return invokeTranslatedGuestCallback(
                 function, arguments, argumentCount, requestedStackSize, result);
         };
+        detail::win32FoundationSetGuestFunctionCallback(
+            [invokeTranslatedGuestCallback](
+                uint64_t function, const std::array<uint64_t, 8>& arguments,
+                size_t argumentCount, uint64_t& result) {
+                return invokeTranslatedGuestCallback(
+                    function, arguments, argumentCount, 0, result);
+            });
+        appKit_.setGuestFunctionInvoker(
+            [invokeTranslatedGuestCallback](
+                uint64_t function, const std::array<uint64_t, 8>& arguments,
+                size_t argumentCount, uint64_t& result) {
+                return invokeTranslatedGuestCallback(
+                    function, arguments, argumentCount, 0, result);
+            });
         dynamicLoader.imageCount = [&prepared, &dynamicGuestState]() -> size_t {
             std::lock_guard lock(dynamicGuestState.mutex);
             return 1 + prepared.guestImages.size() + dynamicGuestState.images.size();
@@ -1709,6 +2222,18 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
             offset -= prepared.guestImages.size();
             if (offset < dynamicGuestState.images.size())
                 return dynamicGuestState.images[offset].image.loadAddress();
+            return 0;
+        };
+        dynamicLoader.imageSlide = [&prepared, &dynamicGuestState](
+            size_t index) -> uint64_t {
+            std::lock_guard lock(dynamicGuestState.mutex);
+            if (index == 0) return static_cast<uint64_t>(prepared.image.slide());
+            size_t offset = index - 1;
+            if (offset < prepared.guestImages.size())
+                return static_cast<uint64_t>(prepared.guestImages[offset].image.slide());
+            offset -= prepared.guestImages.size();
+            if (offset < dynamicGuestState.images.size())
+                return static_cast<uint64_t>(dynamicGuestState.images[offset].image.slide());
             return 0;
         };
         dynamicLoader.imagePath = [&prepared, &dynamicGuestState](

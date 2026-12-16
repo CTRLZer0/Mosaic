@@ -38,12 +38,15 @@ struct MethodDescriptor {
 
 struct ClassDescriptor {
     uint64_t address = 0;
+    uint64_t metaClassAddress = 0;
     uint64_t superclass = 0;
     std::string name;
+    std::vector<uint64_t> protocols;
     std::vector<MethodDescriptor> instanceMethods;
     std::vector<MethodDescriptor> classMethods;
     size_t methodCount = 0;
     size_t ivarCount = 0;
+    uint32_t instanceSize = 0;
     uint64_t loadImplementation = 0;
 };
 
@@ -54,6 +57,7 @@ struct CategoryDescriptor {
     std::vector<MethodDescriptor> instanceMethods;
     std::vector<MethodDescriptor> classMethods;
     uint64_t protocolList = 0;
+    std::vector<uint64_t> protocols;
 };
 
 SEL registerSelectorName(std::string_view name);

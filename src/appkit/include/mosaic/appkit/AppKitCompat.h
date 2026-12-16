@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -33,11 +35,19 @@ public:
     std::optional<ClassMapping> mappingFor(std::string_view macClass) const;
     core::Status initializeRuntime() const;
     core::Status runApplicationMain(int argc, uint64_t argv, int& exitCode) const;
+    using GuestFunctionInvoker = std::function<core::Status(
+        uint64_t function, const std::array<uint64_t, 8>& arguments,
+        size_t argumentCount, uint64_t& result)>;
+    void setGuestFunctionInvoker(GuestFunctionInvoker invoker) const;
+    void setBundlePath(std::string path) const;
     uint64_t applicationDataSlot() const noexcept;
     std::optional<uint64_t> symbolAddressFor(std::string_view symbolName) const;
     bool allocateCompatibilityObject(uint64_t classToken, uint64_t& objectToken) const;
     core::Status dispatchCompatibilityMessage(
         exec::AArch64GuestServiceCallFrame& frame, bool& handled) const;
+    core::Status dispatchCompatibilitySuperMessage(
+        exec::AArch64GuestServiceCallFrame& frame, uint64_t superClassToken,
+        bool& handled) const;
     PresentationBackend presentationBackend() const;
     size_t presentedWindowCount() const;
     size_t attachedViewCount() const;

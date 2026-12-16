@@ -29,7 +29,7 @@ using AArch64TypedHostCallHandler =
 class AArch64HostCallBridge final : public AArch64GuestServiceDispatcher {
 public:
     static constexpr uint16_t kFirstService = 0x1000;
-    static constexpr size_t kMaximumCalls = 4096;
+    static constexpr size_t kMaximumCalls = 0xF000;
 
     AArch64HostCallBridge();
 

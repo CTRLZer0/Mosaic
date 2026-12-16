@@ -18,8 +18,12 @@
 namespace mosaic::runtime::detail {
 namespace {
 
-constexpr std::array<std::pair<std::string_view, std::string_view>, 12> kConstants{{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 16> kConstants{{
     {"kCTFontCopyrightNameKey", "CTFontCopyrightName"},
+    {"kCTFontDescriptorTextStyleAttribute", "NSCTFontUIUsageAttribute"},
+    {"kCTFontDescriptorTextStyleRegular", "CTFontRegularUsage"},
+    {"kCTFontAttributeName", "NSFont"},
+    {"kCTRunDelegateAttributeName", "CTRunDelegate"},
     {"kCTFontFamilyNameAttribute", "NSFontFamilyAttribute"},
     {"kCTFontLanguagesAttribute", "NSCTFontLanguagesAttribute"},
     {"kCTFontSizeAttribute", "NSFontSizeAttribute"},

@@ -2,7 +2,7 @@
 
 > Status: **Dormant / future direction**
 >
-> This document reserves a future architectural direction for Mosaic. It is not an active implementation workstream and must not compete with the current iOS/iPadOS compatibility goals.
+> This document reserves a future architectural direction for Mosaic. It is not an active implementation workstream and must not compete with the current iOS/iPadOS compatibility goals. The current Linux scaffold is still dormant/scaffold-only: see `docs/LINUX_HOST_BOUNDARY_AUDIT.md` and `src/platform/linux/README.md`.
 
 ## Why this exists
 
@@ -368,6 +368,17 @@ This scaffold must not:
 - slow down or destabilize the iOS/iPadOS runtime;
 - require developers to maintain unused desktop dependencies today;
 - change the current mobile-first roadmap priority.
+
+## Current dormant scaffold artifacts
+
+The Linux area now has deterministic, non-runtime scaffold artifacts while remaining dormant:
+
+- `src/platform/linux/include/mosaic/platform/linux/HostScaffold.h` and `src/HostScaffold.cpp` — a manifest of reserved host facilities, all labeled `Dormant` with `hostAvailable = false`; this is a scaffold state contract, not the final backend ABI;
+- `src/platform/linux/CMakeLists.txt` — opt-in `mosaic_platform_linux_scaffold` target guarded by `MOSAIC_BUILD_LINUX_HOST_SCAFFOLD=ON` on Linux; default mobile/desktop builds do not add it;
+- `tests/unit/platform_linux_scaffold_test.cpp` and `tests/unit/platform_host_contracts_test.cpp` — deterministic tests for the scaffold manifest and existing shared host contracts;
+- `docs/LINUX_HOST_BOUNDARY_AUDIT.md` — concrete static audit of direct host dependencies and silent-success fallbacks that must be removed before Linux work can activate.
+
+These artifacts do not enable Linux execution, windowing, graphics or audio and do not satisfy any item of the activation gate above.
 
 ## Resume checklist
 

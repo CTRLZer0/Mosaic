@@ -36,7 +36,7 @@ struct CoreGraphicsData {
     AffineTransform64 identity{};
     Point64 pointZero{};
     Rect64 rectInfinite{};
-    std::array<uint64_t, 5> stringSlots{};
+    std::array<uint64_t, 13> stringSlots{};
 };
 
 struct State {
@@ -61,10 +61,15 @@ core::Status ensureState() {
         const double maximum = std::numeric_limits<double>::max();
         value.data.rectInfinite = {{-maximum / 2.0, -maximum / 2.0},
                                    {maximum, maximum}};
-        constexpr std::array<std::string_view, 5> names{
+        constexpr std::array<std::string_view, 13> names{
             "kCGColorBlack", "kCGColorWhite", "kCGColorSpaceSRGB",
             "kCGColorSpaceExtendedLinearSRGB",
-            "kCGColorSpaceExtendedLinearDisplayP3"};
+            "kCGColorSpaceExtendedLinearDisplayP3",
+            "kCGColorSpaceDisplayP3", "kCGColorSpaceGenericLab",
+            "kCGColorSpaceGenericRGB", "kCGColorSpaceExtendedSRGB",
+            "kCGColorSpaceGenericCMYK", "kCGColorSpaceGenericGray",
+            "kCGColorSpaceGenericGrayGamma2_2",
+            "kCGColorSpaceLinearGray"};
         value.ready = true;
         for (size_t index = 0; index < names.size(); ++index) {
             value.data.stringSlots[index] =
@@ -127,6 +132,14 @@ bool isWin32CoreGraphicsInstallName(std::string_view installName) {
            installName == "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics";
 }
 
+bool isWin32SwiftCoreGraphicsOverlayInstallName(
+    std::string_view installName) noexcept {
+    const auto slash = installName.find_last_of("/\\");
+    const auto base = slash == std::string_view::npos
+        ? installName : installName.substr(slash + 1);
+    return base == "libswiftCoreGraphics.dylib";
+}
+
 Win32CoreGraphicsRuntimeData win32CoreGraphicsRuntimeData() noexcept {
     if (!ensureState()) return {};
     return {reinterpret_cast<uint64_t>(&state().data), sizeof(state().data)};
@@ -148,6 +161,14 @@ core::Status resolveWin32CoreGraphicsProviderSymbol(
     else if (symbol == "kCGColorSpaceSRGB") guestAddress = reinterpret_cast<uint64_t>(&data.stringSlots[2]);
     else if (symbol == "kCGColorSpaceExtendedLinearSRGB") guestAddress = reinterpret_cast<uint64_t>(&data.stringSlots[3]);
     else if (symbol == "kCGColorSpaceExtendedLinearDisplayP3") guestAddress = reinterpret_cast<uint64_t>(&data.stringSlots[4]);
+    else if (symbol == "kCGColorSpaceDisplayP3") guestAddress = reinterpret_cast<uint64_t>(&data.stringSlots[5]);
+    else if (symbol == "kCGColorSpaceGenericLab") guestAddress = reinterpret_cast<uint64_t>(&data.stringSlots[6]);
+    else if (symbol == "kCGColorSpaceGenericRGB") guestAddress = reinterpret_cast<uint64_t>(&data.stringSlots[7]);
+    else if (symbol == "kCGColorSpaceExtendedSRGB") guestAddress = reinterpret_cast<uint64_t>(&data.stringSlots[8]);
+    else if (symbol == "kCGColorSpaceGenericCMYK") guestAddress = reinterpret_cast<uint64_t>(&data.stringSlots[9]);
+    else if (symbol == "kCGColorSpaceGenericGray") guestAddress = reinterpret_cast<uint64_t>(&data.stringSlots[10]);
+    else if (symbol == "kCGColorSpaceGenericGrayGamma2_2") guestAddress = reinterpret_cast<uint64_t>(&data.stringSlots[11]);
+    else if (symbol == "kCGColorSpaceLinearGray") guestAddress = reinterpret_cast<uint64_t>(&data.stringSlots[12]);
     else handled = false;
     return core::Status::ok();
 }
@@ -162,6 +183,16 @@ core::Status bindWin32CoreGraphicsProviderSymbol(
     if (!status || handled) return status;
 
     const std::string symbol(bareSymbol(symbolName));
+    if (symbol.starts_with("$s")) {
+        handled = true;
+        return bindWin32ProviderCall("MT", symbolName, bridge,
+            [symbol](auto&) {
+                return core::Status::error(
+                    core::StatusCode::Unsupported,
+                    "Swift CoreGraphics overlay symbol is not implemented on Win32: " +
+                        symbol);
+            }, guestAddress);
+    }
     if (!supported(symbol)) {
         if (!std::string_view(symbol).starts_with("CG")) {
             handled = false;

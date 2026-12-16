@@ -128,7 +128,24 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::FPR64, {});
     }
 
+    if (symbolIsAny(symbol, {"ASI_BusSpeedInHz", "ASI_CPUSpeedInHz",
+                             "ASI_NumberOfCPUs", "ASI_PhysicalMemorySize",
+                             "ASI_CopyCurrentCPUDescription"})) {
+        return cABI(Value::GPR, {});
+    }
+    if (symbol == "ASI_CopyComputerModelName" ||
+        symbol == "ASI_CopyFormattedSerialNumber" ||
+        symbol == "ASI_GetCurrentCPUDescriptionWithFormat") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
     if (symbol == "MTLCreateSystemDefaultDevice") return cABI(Value::GPR, {});
+    if (symbol == "MTLCopyAllDevices") return cABI(Value::GPR, {});
+    if (symbol == "MTLCopyAllDevicesWithObserver") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "MTLRemoveDeviceObserver") {
+        return cABI(Value::Void, {Value::GPR});
+    }
 
     if (symbol == "CGMainDisplayID") return cABI(Value::GPR, {});
     if (symbol == "CGDisplayPixelsWide" || symbol == "CGDisplayPixelsHigh")
@@ -189,6 +206,13 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     }
     if (symbol == "SCNetworkReachabilitySetCallback") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "SCNetworkInterfaceCopyAll") {
+        return cABI(Value::GPR, {});
+    }
+    if (symbol == "SCNetworkInterfaceGetBSDName" ||
+        symbol == "SCNetworkInterfaceGetLocalizedDisplayName") {
+        return cABI(Value::GPR, {Value::GPR});
     }
     if (symbol == "SCNetworkReachabilitySetDispatchQueue") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
@@ -492,10 +516,12 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
     }
 
-    if (symbolIsAny(symbol, {"dispatch_async", "dispatch_sync", "dispatch_once"})) {
+    if (symbolIsAny(symbol, {"dispatch_async", "dispatch_sync", "dispatch_once",
+                             "dispatch_barrier_async", "dispatch_barrier_sync"})) {
         return cABI(Value::Void, {Value::GPR, Value::GPR});
     }
     if (symbolIsAny(symbol, {"dispatch_async_f", "dispatch_sync_f", "dispatch_once_f",
+                             "dispatch_barrier_async_f", "dispatch_barrier_sync_f",
                              "dispatch_group_async", "dispatch_group_notify"})) {
         return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
     }
@@ -640,7 +666,11 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     }
 
     if (symbolIsAny(symbol, {"asin", "cos", "exp", "exp2", "log", "log10",
-                             "log2", "sin", "atan", "acos", "__exp10"})) {
+                             "log2", "sin", "atan", "acos", "__exp10",
+                             "acosh", "asinh", "atanh", "cosh", "sinh",
+                             "tanh", "sqrt", "trunc", "erf", "erfc",
+                             "expm1", "log1p", "logb", "lgamma",
+                             "tgamma"})) {
         return cABI(Value::FPR64, {Value::FPR64});
     }
     if (symbolIsAny(symbol, {"atan2", "fmod", "hypot", "pow", "remainder",
@@ -686,10 +716,94 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     if (symbol == "__sincosf_stret") {
         return cABI(Value::Aggregate, {Value::FPR32});
     }
-    if (symbol == "cbrt") return cABI(Value::FPR64, {Value::FPR64});
+    if (symbol.starts_with("_simd_")) {
+        if (!symbol.ends_with("_d2") && !symbol.ends_with("_f4"))
+            return cABI(Value::Vector128, {Value::Vector128});
+        std::string_view base = symbol.substr(6);
+        base.remove_suffix(3);
+        if (base == "sincos" || base == "sincospi") {
+            return cABI(Value::Void,
+                        {Value::Vector128, Value::GPR, Value::GPR});
+        }
+        if (symbolIsAny(base, {"atan2", "fmod", "hypot", "nextafter",
+                               "pow", "remainder"})) {
+            return cABI(Value::Vector128,
+                        {Value::Vector128, Value::Vector128});
+        }
+        return cABI(Value::Vector128, {Value::Vector128});
+    }
+    if (symbol.starts_with("__invert_")) {
+        const auto rest = symbol.substr(9);
+        if (rest == "d3" || rest == "d4") {
+            return cABI(Value::Aggregate, {Value::GPR});
+        }
+        return cABI(Value::Aggregate, {Value::Aggregate});
+    }
+    if (symbol == "cbrt" || symbol == "sqrt" || symbol == "trunc")
+        return cABI(Value::FPR64, {Value::FPR64});
+    if (symbol == "atof") return cABI(Value::FPR64, {Value::GPR});
+    if (symbol == "gmtime") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "frexp" || symbol == "ldexp") {
+        return cABI(Value::FPR64, {Value::FPR64, Value::GPR});
+    }
+    if (symbol == "feclearexcept" || symbol == "fetestexcept" ||
+        symbol == "getpriority" || symbol == "imaxabs") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "getentropy" || symbol == "setsid" ||
+        symbol == "pthread_condattr_init" ||
+        symbol == "pthread_set_qos_class_self_np") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "wait4" || symbol == "futimens") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"_tlv_atexit", "kdebug_trace_string",
+                             "strptime", "res_9_getservers",
+                             "res_9_ndestroy",
+                             "pthread_getschedparam"})) {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "atoll") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "dirname_r") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"fsctl", "mincore", "utime",
+                             "guarded_open_np", "guarded_close_np"})) {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR,
+                     Value::GPR});
+    }
+    if (symbol.starts_with("_dispatch_is_")) {
+        return cABI(Value::GPR, {});
+    }
+    if (symbol == "os_unfair_recursive_lock_trylock") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"malloc_create_zone", "malloc_type_zone_malloc",
+                             "malloc_type_zone_realloc", "malloc_zone_free"})) {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "vm_purgable_control") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
     if (symbol == "__exp10f") return cABI(Value::FPR32, {Value::FPR32});
     if (symbol == "div") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+
+    if (symbol == "UACursorGetScale") return cABI(Value::FPR64, {});
+    if (symbol == "CACornerRadiiEqualToRadii") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "CAFrameRateRangeIsEqualToRange") {
+        return cABI(Value::GPR,
+                    {Value::FPR32, Value::FPR32, Value::FPR32,
+                     Value::FPR32, Value::FPR32, Value::FPR32});
     }
 
     if (symbol == "FSEventStreamCreate") {
@@ -709,6 +823,83 @@ TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
     if (symbol == "FSEventsGetCurrentEventId") return cABI(Value::GPR, {});
     if (symbol == "LSCopyDefaultApplicationURLForURL") {
         return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"_LSCopyApplicationInformation",
+                             "_LSCopyMatchingApplicationsWithItems"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {
+            "UTTypeConformsTo", "UTTypeCopyPreferredTagWithClass",
+            "CSBackupIsItemExcluded",
+            "LSCopyApplicationURLsForBundleIdentifier",
+            "LSCopyApplicationURLsForURL", "LSOpenCFURLRef",
+            "LSOpenFromURLSpec"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"UTTypeIsDeclared", "UTTypeIsDynamic",
+                             "UTTypeCopyDescription",
+                             "UTTypeCopyParentIdentifiers",
+                             "UTTypeCopyDeclaration", "UTCreateStringForOSType",
+                             "FSEventStreamCopyPathsBeingWatched",
+                             "BKSWatchdogAssertionCreateForPID"})) {
+        return symbol == "BKSWatchdogAssertionCreateForPID"
+            ? cABI(Value::GPR, {Value::GPR, Value::GPR})
+            : cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "UTTypeCreatePreferredIdentifierForTag" ||
+        symbol == "LSCopyDefaultApplicationURLForContentType" ||
+        symbol == "CSBackupSetItemExcluded" ||
+        symbol == "DASessionScheduleWithRunLoop" ||
+        symbol == "DASessionUnscheduleFromRunLoop") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "DASessionCreate" || symbol == "DICopyStrError" ||
+        symbol == "AnalyticsSendEventLazy" ||
+        symbol == "_LSGetCurrentApplicationASN" ||
+        symbol == "_LSCopyRunningApplicationArray" ||
+        symbol == "_LSCopyFrontApplication") {
+        return cABI(Value::GPR, symbol == "_LSGetCurrentApplicationASN" ||
+                                         symbol == "_LSCopyRunningApplicationArray" ||
+                                         symbol == "_LSCopyFrontApplication"
+                                     ? std::initializer_list<Value>{}
+                                     : std::initializer_list<Value>{Value::GPR});
+    }
+    if (symbol == "DIHLDiskImageAttach") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"LSOpenURLsWithRole",
+                             "_LSOpenURLsWithCompletionHandler",
+                             "_LSRegisterURLWithOptions",
+                             "_LSSetApplicationInformationItem",
+                             "_LSCopyApplicationInformationItem",
+                             "_LSCopyMetaApplicationInformationItem"})) {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR,
+                     Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "CFNetworkCopyProxiesForURL") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "CFHTTPMessageSetHeaderFieldValue") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {
+            "_CFHTTPServerConnectionSetClient",
+            "_CFHTTPServerConnectionSetDispatchQueue",
+            "_CFHTTPServerCreateWithAcceptedSocket",
+            "_CFHTTPServerInvalidate",
+            "_CFHTTPServerRequestCopyProperty",
+            "_CFHTTPServerRequestCreateResponseMessage",
+            "_CFHTTPServerResponseCreateWithBodyStream",
+            "_CFHTTPServerResponseCreateWithData",
+            "_CFHTTPServerResponseEnqueue",
+            "_CFHTTPServerSetDispatchQueue",
+            "_CFHTTPServerSetProperty"})) {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR,
+                     Value::GPR, Value::GPR, Value::GPR, Value::GPR});
     }
 
     if (symbolIsAny(symbol, {"os_unfair_lock_lock", "os_unfair_lock_unlock"})) {

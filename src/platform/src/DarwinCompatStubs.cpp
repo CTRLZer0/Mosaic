@@ -1,6 +1,9 @@
 #if defined(__APPLE__)
 #else
 
+// Loader-safe Darwin Mach/XPC stubs for non-Apple hosts. Most entry points
+// fail explicitly, but this is not a real Linux/Windows IPC substrate. See
+// docs/LINUX_HOST_BOUNDARY_AUDIT.md before relying on any of these symbols.
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
 #include <xpc/xpc.h>

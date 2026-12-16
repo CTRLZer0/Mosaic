@@ -4,6 +4,7 @@
 #include <mosaic/runtime/FrameworkRouteResolver.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -15,6 +16,7 @@
 
 #include <mosaic/objc/RuntimeBridge.h>
 
+#include "ApplicationRuntimeTrace.h"
 #include "DynamicGuestExecutionState.h"
 #include "GuestClosurePlanner.h"
 #include "GuestMemoryMapping.h"
@@ -315,15 +317,48 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
     const size_t endNewImage = state.images.size();
     for (size_t index = firstNewImage; index < endNewImage; ++index) {
         auto& guest = state.images[index];
+        if (detail::initializationTraceEnabled()) {
+            std::fprintf(stderr, "[MosaicImage] path=%s base=0x%llx size=0x%zx\n",
+                         guest.plan.path.c_str(),
+                         static_cast<unsigned long long>(guest.image.loadAddress()),
+                         guest.image.bytes().size());
+            std::fprintf(stderr, "[MosaicImageStage] path=%s stage=unwind\n",
+                         guest.plan.path.c_str());
+        }
         if (state.registerUnwind) {
             status = state.registerUnwind(guest.image);
             if (!status) return status;
         }
+        if (detail::initializationTraceEnabled()) {
+            std::fprintf(stderr, "[MosaicImageStage] path=%s stage=objc\n",
+                         guest.plan.path.c_str());
+        }
         status = objc::registerImage(guest.image, guest.objectiveC);
-        if (!status) return status;
+        if (!status) {
+            return core::Status::error(
+                status.code, guest.plan.path + ": " + status.message);
+        }
+        if (state.notifyImageAdded) {
+            if (detail::initializationTraceEnabled()) {
+                std::fprintf(stderr, "[MosaicImageStage] path=%s stage=notify\n",
+                             guest.plan.path.c_str());
+            }
+            status = state.notifyImageAdded(guest.image);
+            if (!status) {
+                return core::Status::error(
+                    status.code, guest.plan.path + ": " + status.message);
+            }
+        }
         if (state.runInitializers) {
+            if (detail::initializationTraceEnabled()) {
+                std::fprintf(stderr, "[MosaicImageStage] path=%s stage=init\n",
+                             guest.plan.path.c_str());
+            }
             status = state.runInitializers(guest.image, guest.plan.path);
-            if (!status) return status;
+            if (!status) {
+                return core::Status::error(
+                    status.code, guest.plan.path + ": " + status.message);
+            }
         }
         if (state.registerTerminators) {
             status = state.registerTerminators(guest.image);

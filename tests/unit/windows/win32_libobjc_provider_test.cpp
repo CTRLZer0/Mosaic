@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include <mosaic/appkit/AppKitCompat.h>
+#include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
 #include <mosaic/objc/RuntimeBridge.h>
 #include <mosaic/objc/WindowsHostRuntime.h>
@@ -232,6 +233,78 @@ int main() {
     require(objc::releaseWindowsHostObject(associated),
             "associated test object releases");
 
+    // Swift's runtime inspects the Objective-C class header directly through
+    // pointers returned by objc_lookUpClass and OBJC_CLASS imports. Those
+    // libobjc2 class objects live in host memory, so guest loads must observe
+    // them read-only without adding them to the guest memory map.
+    status = runtime::bindWin32LibObjCProviderCall(
+        "_objc_lookUpClass", bridge, appKit, guestAddress, handled);
+    require(status && handled && guestAddress != 0, "objc_lookUpClass binds");
+    char lookupName[] = "NSObject";
+    std::array<exec::AArch64GuestMemoryRegion, 1> lookupMemory{{
+        {reinterpret_cast<uint64_t>(lookupName),
+         reinterpret_cast<uint8_t*>(lookupName), sizeof(lookupName),
+         exec::GuestMemoryAccess::Read},
+    }};
+    frame.memory = lookupMemory;
+    frame.generalPurpose.fill(0);
+    frame.generalPurpose[0] = reinterpret_cast<uint64_t>(lookupName);
+    const uint32_t lookupService =
+        exec::AArch64HostCallBridge::kFirstService +
+        static_cast<uint32_t>(bridge.size() - 1);
+    status = bridge.dispatch(lookupService, frame);
+    require(status && frame.generalPurpose[0] ==
+                          reinterpret_cast<uint64_t>(nsObject),
+            "objc_lookUpClass returns the host NSObject class pointer");
+
+    auto readableClassExecutor = exec::makeDynarmicAArch64GuestExecutor();
+    require(readableClassExecutor != nullptr,
+            "Dynarmic executor is available for the host class readability test");
+    alignas(16) std::array<uint32_t, 2> readClassHeader{
+        0x39408000U,  // ldrb w0, [x0, #0x20]
+        0xD65F03C0U,  // ret
+    };
+    std::vector<exec::AArch64GuestMemoryRegion> classReadMemory{
+        bridge.memoryRegion(),
+        {reinterpret_cast<uint64_t>(readClassHeader.data()),
+         reinterpret_cast<uint8_t*>(readClassHeader.data()),
+         readClassHeader.size() * sizeof(uint32_t),
+         exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Execute},
+    };
+    exec::AArch64GuestCall classReadCall;
+    classReadCall.entryPoint =
+        reinterpret_cast<uint64_t>(readClassHeader.data());
+    classReadCall.arguments[0] = reinterpret_cast<uint64_t>(nsObject);
+    classReadCall.argumentCount = 1;
+    classReadCall.serviceDispatcher = &bridge;
+    exec::AArch64GuestCallResult classReadResult;
+    status = readableClassExecutor->invoke(
+        classReadCall, classReadMemory, classReadResult);
+    require(status && classReadResult.x0 ==
+                          reinterpret_cast<const uint8_t*>(nsObject)[0x20],
+            "guest code can read the host libobjc2 class Swift-metadata flag");
+
+    alignas(16) std::array<uint32_t, 2> writeClassHeader{
+        0x39008001U,  // strb w1, [x0, #0x20]
+        0xD65F03C0U,  // ret
+    };
+    classReadMemory[1] = {
+        reinterpret_cast<uint64_t>(writeClassHeader.data()),
+        reinterpret_cast<uint8_t*>(writeClassHeader.data()),
+        writeClassHeader.size() * sizeof(uint32_t),
+        exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Execute};
+    classReadCall.entryPoint =
+        reinterpret_cast<uint64_t>(writeClassHeader.data());
+    classReadCall.arguments[1] = 0xFF;
+    classReadCall.argumentCount = 2;
+    classReadResult = {};
+    status = readableClassExecutor->invoke(
+        classReadCall, classReadMemory, classReadResult);
+    require(!status &&
+                reinterpret_cast<const uint8_t*>(nsObject)[0x20] != 0xFF,
+            "guest code cannot write the host libobjc2 class header");
+
+    frame.memory = memory;
     handled = true;
     guestAddress = 0;
     status = runtime::bindWin32LibObjCProviderCall(

@@ -11,15 +11,23 @@
 
 #include "../PlatformWindowPresenter.h"
 
+#include <algorithm>
+#include <array>
+#include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include <mosaic/appkit/SemanticWindow.h>
+#include <mosaic/core/PropertyList.h>
 #include <mosaic/appkit/SemanticView.h>
 #include <mosaic/appkit/SemanticOpenGL.h>
 #include <mosaic/graphics/AngleProvider.h>
@@ -80,6 +88,7 @@ struct Win32AppKitState {
     void* runningApplicationClass = nullptr;
     uint64_t runningApplicationObject = 0;
     std::unordered_map<std::string, void*> genericClasses;
+    std::unordered_map<uint64_t, uint64_t> sharedDocumentControllers;
     uint64_t applicationObject = 0;
     uint64_t workspaceObject = 0;
     uint64_t screenObject = 0;
@@ -141,6 +150,9 @@ std::optional<HostClassKind> classKindForToken(uint64_t token) {
     for (const auto& [name, genericClass] : value.genericClasses) {
         (void)name;
         if (matches(genericClass)) return HostClassKind::Generic;
+    }
+    if (objc::isWindowsHostClass(reinterpret_cast<void*>(token))) {
+        return HostClassKind::Generic;
     }
     return std::nullopt;
 }
@@ -280,6 +292,9 @@ core::Status initializeWin32AppKitRuntime(
     if (!status) return status;
     status = ensureClass("NSView", "NSObject", value.viewClass);
     if (!status) return status;
+    status = objc::addWindowsHostMethodStub(
+        value.viewClass, true, objc::internSelector("clipsToBounds"), "c@:", false);
+    if (!status) return status;
     status = ensureClass("NSTextField", "NSView", value.textFieldClass);
     if (!status) return status;
     status = ensureClass("NSButton", "NSView", value.buttonClass);
@@ -383,9 +398,291 @@ uint64_t win32AppKitApplicationSlot() noexcept {
     return reinterpret_cast<uint64_t>(&state().applicationObject);
 }
 
+namespace {
+
+std::mutex gAppKitRuntimeMutex;
+Win32AppKitGuestFunctionInvoker gAppKitGuestInvoker;
+std::string gAppKitBundlePath;
+
+Win32AppKitGuestFunctionInvoker appKitGuestInvoker() {
+    std::lock_guard lock(gAppKitRuntimeMutex);
+    return gAppKitGuestInvoker;
+}
+
+std::string appKitBundlePath() {
+    std::lock_guard lock(gAppKitRuntimeMutex);
+    return gAppKitBundlePath;
+}
+
+std::string readBundleInfoPlistString(std::string_view key) {
+    const std::string bundlePath = appKitBundlePath();
+    if (bundlePath.empty()) return {};
+    std::filesystem::path path(bundlePath);
+    path /= "Contents";
+    path /= "Info.plist";
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) return {};
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
+                               std::istreambuf_iterator<char>());
+    if (bytes.empty()) return {};
+    core::PropertyListValue parsed;
+    if (!core::parseBinaryPropertyList(bytes, parsed)) return {};
+    const auto* dictionary = parsed.dictionary();
+    if (dictionary == nullptr) return {};
+    return core::propertyListString(*dictionary, key);
+}
+
+std::string findMainNibPath(std::string_view nibName) {
+    const std::string bundlePath = appKitBundlePath();
+    if (bundlePath.empty() || nibName.empty()) return {};
+    const std::string filename = std::string(nibName) + ".nib";
+    const std::filesystem::path resources =
+        std::filesystem::path(bundlePath) / "Contents" / "Resources";
+    std::error_code error;
+    if (!std::filesystem::is_directory(resources, error)) return {};
+    std::filesystem::recursive_directory_iterator iterator(resources, error);
+    if (error) return {};
+    for (const auto& entry : iterator) {
+        if (!entry.is_regular_file(error)) continue;
+        if (entry.path().filename().string() == filename) {
+            return entry.path().string();
+        }
+    }
+    return {};
+}
+
+std::string discoverDelegateClassName(const std::string& nibPath) {
+    if (nibPath.empty()) return {};
+    std::ifstream stream(std::filesystem::u8path(nibPath), std::ios::binary);
+    if (!stream) return {};
+    std::vector<char> bytes((std::istreambuf_iterator<char>(stream)),
+                            std::istreambuf_iterator<char>());
+    std::vector<std::string> candidates;
+    for (size_t index = 0; index < bytes.size();) {
+        if (bytes[index] < 0x21 || bytes[index] > 0x7e) {
+            ++index;
+            continue;
+        }
+        size_t end = index;
+        while (end < bytes.size() && bytes[end] >= 0x21 && bytes[end] <= 0x7e) {
+            ++end;
+        }
+        if (end - index >= 4) {
+            std::string candidate(bytes.data() + index, end - index);
+            if (candidate.find(' ') == std::string::npos) {
+                candidates.push_back(std::move(candidate));
+            }
+        }
+        index = end + 1;
+    }
+    const uint64_t willFinish =
+        objc::internSelector("applicationWillFinishLaunching:");
+    const uint64_t didFinish =
+        objc::internSelector("applicationDidFinishLaunching:");
+    for (const auto& candidate : candidates) {
+        void* cls = objc::nativeClass(candidate);
+        if (cls == nullptr) continue;
+        const uint64_t clsToken = reinterpret_cast<uint64_t>(cls);
+        if (objc::windowsClassInstancesRespondToSelector(clsToken, willFinish) ||
+            objc::windowsClassInstancesRespondToSelector(clsToken, didFinish)) {
+            return candidate;
+        }
+    }
+    return {};
+}
+
+core::Status invokeGuestInstanceNoArgs(uint64_t classToken, uint64_t receiver,
+                                       std::string_view name,
+                                       uint64_t& result) {
+    result = receiver;
+    if (classToken == 0 || receiver == 0) return core::Status::ok();
+    const uint64_t selector = objc::internSelector(name);
+    const auto method = objc::resolveMethod(classToken, selector, false);
+    if (!method.has_value() || method->implementation == 0) {
+        return core::Status::ok();
+    }
+    const auto invoker = appKitGuestInvoker();
+    if (!invoker) return core::Status::ok();
+    std::array<uint64_t, 8> arguments{};
+    arguments[0] = receiver;
+    arguments[1] = selector;
+    uint64_t callResult = 0;
+    auto status = invoker(method->implementation, arguments, 2, callResult);
+    if (!status) return status;
+    if (callResult != 0) result = callResult;
+    return core::Status::ok();
+}
+
+core::Status sharedDocumentControllerForClass(uint64_t classToken,
+                                              uint64_t& result) {
+    result = 0;
+    if (classToken == 0) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "NSDocumentController shared instance has no class");
+    }
+    auto& value = state();
+    {
+        std::lock_guard lock(value.mutex);
+        if (const auto found = value.sharedDocumentControllers.find(classToken);
+            found != value.sharedDocumentControllers.end()) {
+            result = found->second;
+            return core::Status::ok();
+        }
+    }
+    uint64_t object = 0;
+    if (objc::isWindowsHostClass(reinterpret_cast<void*>(classToken))) {
+        void* hostObject = objc::createWindowsHostObject(
+            reinterpret_cast<void*>(classToken));
+        object = reinterpret_cast<uint64_t>(hostObject);
+        if (object == 0) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "could not allocate NSDocumentController");
+        }
+        auto status = registerObject(object, HostClassKind::Generic);
+        if (!status) return status;
+    } else {
+        object = reinterpret_cast<uint64_t>(
+            objc::createWindowsGuestObject(classToken));
+        if (object == 0) {
+            return core::Status::error(
+                core::StatusCode::InternalError,
+                "could not allocate guest NSDocumentController subclass");
+        }
+    }
+    uint64_t initialized = object;
+    auto status = invokeGuestInstanceNoArgs(classToken, object, "init",
+                                            initialized);
+    if (!status) return status;
+    if (initialized != 0) object = initialized;
+    {
+        std::lock_guard lock(value.mutex);
+        const auto [entry, inserted] =
+            value.sharedDocumentControllers.emplace(classToken, object);
+        result = entry->second;
+    }
+    return core::Status::ok();
+}
+
+core::Status invokeDelegateMethod(uint64_t receiver, std::string_view name,
+                                  uint64_t argument, bool& invoked) {
+    invoked = false;
+    if (receiver == 0) return core::Status::ok();
+    const uint64_t selector = objc::internSelector(name);
+    const auto method = objc::resolveWindowsHostMethod(receiver, selector);
+    if (!method.has_value() || method->implementation == 0) {
+        return core::Status::ok();
+    }
+    const auto invoker = appKitGuestInvoker();
+    if (!invoker) {
+        return core::Status::error(
+            core::StatusCode::Unsupported,
+            "AppKit guest callback invoker is unavailable");
+    }
+    std::array<uint64_t, 8> arguments{};
+    arguments[0] = receiver;
+    arguments[1] = selector;
+    arguments[2] = argument;
+    uint64_t result = 0;
+    invoked = true;
+    return invoker(method->implementation, arguments, 3, result);
+}
+
+}  // namespace
+
+void setWin32AppKitGuestFunctionInvoker(
+    Win32AppKitGuestFunctionInvoker invoker) {
+    std::lock_guard lock(gAppKitRuntimeMutex);
+    gAppKitGuestInvoker = std::move(invoker);
+}
+
+void setWin32AppKitBundlePath(std::string path) {
+    std::lock_guard lock(gAppKitRuntimeMutex);
+    gAppKitBundlePath = std::move(path);
+}
+
 core::Status runWin32ApplicationMain(int argc, uint64_t argv, int& exitCode) {
     (void)argc;
     (void)argv;
+    const bool trace = std::getenv("MOSAIC_APPKIT_TRACE") != nullptr;
+    if (trace) std::fprintf(stderr, "[MosaicAppKit] NSApplicationMain enter\n");
+    auto& value = state();
+    std::string principalName = readBundleInfoPlistString("NSPrincipalClass");
+    if (principalName.empty()) principalName = "NSApplication";
+    void* principalClass = objc::nativeClass(principalName);
+    if (principalClass == nullptr) principalClass = value.applicationClass;
+    if (principalClass != nullptr) {
+        uint64_t existingClass = 0;
+        const bool existingKnown = value.applicationObject != 0 &&
+            objc::windowsHostObjectClass(value.applicationObject, existingClass);
+        if (!existingKnown ||
+            existingClass != reinterpret_cast<uint64_t>(principalClass)) {
+            void* object = objc::createWindowsHostObject(principalClass);
+            if (object != nullptr) {
+                const uint64_t token = reinterpret_cast<uint64_t>(object);
+                if (registerObject(token, HostClassKind::Application)) {
+                    value.applicationObject = token;
+                }
+            }
+        }
+    }
+    HostObject* application = objectForToken(value.applicationObject);
+    std::string delegateClassName;
+    const std::string nibName = readBundleInfoPlistString("NSMainNibFile");
+    if (!nibName.empty()) {
+        const std::string nibPath = findMainNibPath(nibName);
+        delegateClassName = discoverDelegateClassName(nibPath);
+        if (trace) {
+            std::fprintf(stderr, "[MosaicAppKit] nib=%s path=%s delegate=%s\n",
+                         nibName.c_str(), nibPath.c_str(),
+                         delegateClassName.c_str());
+        }
+    }
+    uint64_t delegateToken = 0;
+    if (!delegateClassName.empty()) {
+        if (void* delegateClass = objc::nativeClass(delegateClassName);
+            delegateClass != nullptr) {
+            void* delegate = objc::createWindowsHostObject(delegateClass);
+            delegateToken = reinterpret_cast<uint64_t>(delegate);
+        }
+    }
+    if (application != nullptr) {
+        application->platformView = reinterpret_cast<void*>(delegateToken);
+    }
+    if (trace) {
+        std::fprintf(stderr,
+                     "[MosaicAppKit] principal=%s class=%p app=0x%llx delegate=0x%llx\n",
+                     principalName.c_str(), principalClass,
+                     static_cast<unsigned long long>(value.applicationObject),
+                     static_cast<unsigned long long>(delegateToken));
+    }
+    if (delegateToken != 0) {
+        bool invoked = false;
+        auto status = invokeDelegateMethod(
+            delegateToken, "applicationWillFinishLaunching:", 0, invoked);
+        if (!status) return status;
+        if (trace) {
+            std::fprintf(stderr, "[MosaicAppKit] willFinish invoked=%d\n",
+                         invoked ? 1 : 0);
+        }
+        status = invokeDelegateMethod(
+            delegateToken, "applicationDidFinishLaunching:", 0, invoked);
+        if (!status) return status;
+        if (trace) {
+            std::fprintf(stderr, "[MosaicAppKit] didFinish invoked=%d\n",
+                         invoked ? 1 : 0);
+        }
+        status = invokeDelegateMethod(
+            delegateToken, "applicationShouldOpenUntitledFile:", 0, invoked);
+        if (!status) return status;
+        if (trace) {
+            std::fprintf(stderr, "[MosaicAppKit] shouldOpenUntitled invoked=%d\n",
+                         invoked ? 1 : 0);
+        }
+    }
+    if (trace) {
+        std::fprintf(stderr, "[MosaicAppKit] windows=%zu entering event loop\n",
+                     platformWindowPresenter().presentedWindowCount());
+    }
     platformWindowPresenter().runEventLoop();
     exitCode = 0;
     return core::Status::ok();
@@ -443,6 +740,18 @@ core::Status dispatchWin32AppKitMessage(
                 return found != state().genericClasses.end() &&
                     receiver == reinterpret_cast<uint64_t>(found->second);
             };
+            std::string className;
+            if (objc::windowsRuntimeClassName(receiver, className) &&
+                className == "NSDocumentController" &&
+                selector == "sharedDocumentController") {
+                uint64_t objectToken = 0;
+                auto status = sharedDocumentControllerForClass(receiver,
+                                                                objectToken);
+                if (!status) return status;
+                frame.generalPurpose[0] = objectToken;
+                handled = true;
+                return core::Status::ok();
+            }
             if ((matchesGeneric("NSColor") && selector == "blackColor") ||
                 (matchesGeneric("NSFont") && selector == "systemFontOfSize:")) {
                 uint64_t objectToken = 0;
@@ -497,6 +806,32 @@ core::Status dispatchWin32AppKitMessage(
         if (*kind == HostClassKind::OpenGLContext && selector == "clearCurrentContext") {
             (void)MOSAICAngleClearCurrent(MOSAICGraphicsAPIOpenGL);
             currentOpenGLContext = 0;
+            handled = true;
+            return core::Status::ok();
+        }
+        if (*kind == HostClassKind::Event) {
+            if (selector == "modifierFlags" || selector == "pressedMouseButtons" ||
+                selector == "buttonState" || selector == "doubleClickInterval" ||
+                selector == "currentEvent") {
+                frame.generalPurpose[0] = 0;
+                handled = true;
+                return core::Status::ok();
+            }
+            if (selector == "mouseLocation") {
+                setVectorDouble(frame, 0, 0.0);
+                setVectorDouble(frame, 1, 0.0);
+                handled = true;
+                return core::Status::ok();
+            }
+        }
+        if (*kind == HostClassKind::Window &&
+            selector == "setAllowsAutomaticWindowTabbing:") {
+            handled = true;
+            return core::Status::ok();
+        }
+        if (*kind == HostClassKind::Window &&
+            selector == "allowsAutomaticWindowTabbing") {
+            frame.generalPurpose[0] = 0;
             handled = true;
             return core::Status::ok();
         }
@@ -726,12 +1061,24 @@ core::Status dispatchWin32AppKitMessage(
     }
     if (object->kind == HostClassKind::Application) {
         if (selector == "run") {
+            handled = true;
             presenter.runEventLoop();
         } else if (selector == "setDelegate:") {
+            handled = true;
             object->platformView = reinterpret_cast<void*>(frame.generalPurpose[2]);
         } else if (selector == "delegate") {
+            handled = true;
             frame.generalPurpose[0] = reinterpret_cast<uint64_t>(object->platformView);
-        } else if (selector != "activateIgnoringOtherApps:") {
+        } else if (selector == "activate" ||
+                   selector == "activateIgnoringOtherApps:") {
+            handled = true;
+        } else if (selector == "setActivationPolicy:") {
+            handled = true;
+            frame.generalPurpose[0] = 1;
+        } else if (selector == "isActive") {
+            handled = true;
+            frame.generalPurpose[0] = 1;
+        } else {
             handled = false;
         }
         return core::Status::ok();
@@ -1296,6 +1643,36 @@ core::Status dispatchWin32AppKitMessage(
         return core::Status::ok();
     }
     handled = false;
+    return core::Status::ok();
+}
+
+core::Status dispatchWin32AppKitSuperMessage(
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t superClassToken,
+    bool& handled) {
+    handled = false;
+    const uint64_t receiver = frame.generalPurpose[0];
+    const std::string_view selector = objc::selectorName(frame.generalPurpose[1]);
+    std::string superClassName;
+    if (!objc::windowsRuntimeClassName(superClassToken, superClassName)) {
+        return core::Status::ok();
+    }
+    if (superClassName == "NSDocumentController") {
+        if (selector == "sharedDocumentController") {
+            uint64_t objectToken = 0;
+            auto status = sharedDocumentControllerForClass(receiver, objectToken);
+            if (!status) return status;
+            frame.generalPurpose[0] = objectToken;
+            handled = true;
+            return core::Status::ok();
+        }
+        if (selector == "init" || selector == "dealloc" ||
+            selector == "release" || selector == "autorelease" ||
+            selector == "retain") {
+            frame.generalPurpose[0] = receiver;
+            handled = true;
+            return core::Status::ok();
+        }
+    }
     return core::Status::ok();
 }
 

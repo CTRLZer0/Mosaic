@@ -7,10 +7,14 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <limits>
 #include <mutex>
@@ -21,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include <mosaic/core/PropertyList.h>
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
 #include <mosaic/objc/RuntimeBridge.h>
@@ -33,8 +38,8 @@
 namespace mosaic::runtime::detail {
 namespace {
 
-constexpr size_t kStringArenaSize = 128U * 1024U;
-constexpr size_t kDataArenaSize = 512U * 1024U;
+constexpr size_t kStringArenaSize = 16U * 1024U * 1024U;
+constexpr size_t kDataArenaSize = 4U * 1024U * 1024U;
 
 // Darwin arm64 uses 16 KiB pages. Guests size and align buffers with the
 // Foundation page helpers, so report the platform page size even though the
@@ -44,9 +49,18 @@ constexpr uint64_t kFoundationPageSize = 16U * 1024U;
 enum class ObjectKind {
     String,
     Array,
+    Set,
     Dictionary,
+    MapTable,
+    Bundle,
+    URL,
+    Number,
+    Date,
     UserDefaults,
     ProcessInfo,
+    Thread,
+    FileManager,
+    NotificationCenter,
     Generic,
 };
 
@@ -56,6 +70,7 @@ struct ObjectPayload {
     uint64_t utf8Address = 0;
     std::vector<uint64_t> values;
     std::unordered_map<std::string, uint64_t> keyedValues;
+    double scalarValue = 0.0;
 };
 
 struct MapTableState {
@@ -81,18 +96,39 @@ struct State {
     void* nsObjectClass = nullptr;
     void* nsStringClass = nullptr;
     void* nsArrayClass = nullptr;
+    void* nsSetClass = nullptr;
+    void* nsMutableSetClass = nullptr;
     void* nsDictionaryClass = nullptr;
+    void* nsMapTableClass = nullptr;
+    void* nsBundleClass = nullptr;
+    void* nsURLClass = nullptr;
+    void* nsNumberClass = nullptr;
     void* nsUserDefaultsClass = nullptr;
     void* nsProcessInfoClass = nullptr;
+    void* nsThreadClass = nullptr;
+    void* nsNotificationCenterClass = nullptr;
+    void* nsDateClass = nullptr;
+    void* nsFileManagerClass = nullptr;
     void* nsConstantStringClass = nullptr;
+    uint64_t notificationCenterObject = 0;
+    uint64_t fileManagerObject = 0;
     uint64_t standardUserDefaults = 0;
+    uint64_t mainBundle = 0;
+    std::string bundlePath;
+    std::string executablePath;
+    std::string bundleIdentifier;
     uint64_t processInfo = 0;
+    uint64_t currentThread = 0;
+    uint64_t threadDictionary = 0;
     uint64_t processEnvironment = 0;
     uint64_t processNameObject = 0;
     std::string processName = "mosaic";
     std::unordered_map<uint64_t, ObjectPayload> objects;
+    std::unordered_map<uint64_t, uint64_t> classNameStrings;
     std::unordered_map<std::string, uint64_t> defaultObjects;
     std::unordered_map<std::string, uint64_t> defaultScalars;
+    std::unordered_map<std::string, double> defaultDoubles;
+    std::unordered_map<std::string, uint64_t> bundlesByPath;
 };
 
 State& state() {
@@ -100,16 +136,102 @@ State& state() {
     return value;
 }
 
+std::mutex gFoundationGuestCallbackMutex;
+Win32FoundationGuestCallback gFoundationGuestCallback;
+
+core::Status invokeFoundationGuestFunction(
+    uint64_t function, const std::array<uint64_t, 8>& arguments,
+    size_t argumentCount, uint64_t& result) {
+    Win32FoundationGuestCallback callback;
+    {
+        std::lock_guard lock(gFoundationGuestCallbackMutex);
+        callback = gFoundationGuestCallback;
+    }
+    if (!callback) {
+        return core::Status::error(
+            core::StatusCode::Unsupported,
+            "Foundation guest callback invoker is unavailable");
+    }
+    return callback(function, arguments, argumentCount, result);
+}
+
+core::Status invokeFoundationGuestBlock(
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t block,
+    const std::array<uint64_t, 8>& userArguments, size_t userArgumentCount,
+    uint64_t& result) {
+    if (block == 0) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "Foundation callback block is null");
+    }
+    const auto* header = readableGuestBytes(frame, block, 24);
+    if (header == nullptr) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "Foundation callback block is unmapped");
+    }
+    uint64_t invoke = 0;
+    std::memcpy(&invoke, header + 16, sizeof(invoke));
+    if (invoke == 0) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "Foundation callback block has no invoke pointer");
+    }
+    std::array<uint64_t, 8> arguments{};
+    arguments[0] = block;
+    for (size_t i = 0; i < userArgumentCount && i + 1 < arguments.size(); ++i) {
+        arguments[i + 1] = userArguments[i];
+    }
+    return invokeFoundationGuestFunction(invoke, arguments, userArgumentCount + 1,
+                                         result);
+}
+
+struct EnumerationStopSlots {
+    std::array<uint64_t, 32> values{};
+    size_t next = 0;
+    bool registered = false;
+};
+thread_local EnumerationStopSlots tlsEnumerationStops;
+
+uint64_t* acquireEnumerationStop() {
+    auto& slots = tlsEnumerationStops;
+    if (!slots.registered) {
+        const uint64_t address =
+            reinterpret_cast<uint64_t>(slots.values.data());
+        const size_t size = sizeof(slots.values);
+        exec::registerHostReadableRange(address, size);
+        exec::registerHostWritableRange(address, size);
+        slots.registered = true;
+    }
+    if (slots.next >= slots.values.size()) return nullptr;
+    uint64_t* slot = &slots.values[slots.next++];
+    *slot = 0;
+    return slot;
+}
+
+void releaseEnumerationStop(uint64_t*) {
+    auto& slots = tlsEnumerationStops;
+    if (slots.next != 0) --slots.next;
+}
+
 std::string_view bareSymbol(std::string_view symbol) {
     if (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);
     return symbol;
 }
 
+std::string normalizeFoundationPath(std::string path) {
+    std::replace(path.begin(), path.end(), '\\', '/');
+    return path;
+}
+
 core::Status ensureClasses() {
     auto& value = state();
     if (value.nsObjectClass != nullptr && value.nsStringClass != nullptr &&
-        value.nsArrayClass != nullptr && value.nsDictionaryClass != nullptr &&
+        value.nsArrayClass != nullptr && value.nsSetClass != nullptr &&
+        value.nsMutableSetClass != nullptr && value.nsDictionaryClass != nullptr &&
+        value.nsMapTableClass != nullptr && value.nsBundleClass != nullptr &&
+        value.nsURLClass != nullptr && value.nsNumberClass != nullptr &&
         value.nsUserDefaultsClass != nullptr && value.nsProcessInfoClass != nullptr &&
+        value.nsThreadClass != nullptr &&
+        value.nsNotificationCenterClass != nullptr &&
+        value.nsDateClass != nullptr && value.nsFileManagerClass != nullptr &&
         value.nsConstantStringClass != nullptr)
         return core::Status::ok();
 
@@ -129,13 +251,46 @@ core::Status ensureClasses() {
         "NSArray", "NSObject", value.nsArrayClass);
     if (!status) return status;
     status = objc::ensureWindowsHostClass(
+        "NSSet", "NSObject", value.nsSetClass);
+    if (!status) return status;
+    status = objc::ensureWindowsHostClass(
+        "NSMutableSet", "NSSet", value.nsMutableSetClass);
+    if (!status) return status;
+    status = objc::ensureWindowsHostClass(
         "NSDictionary", "NSObject", value.nsDictionaryClass);
+    if (!status) return status;
+    status = objc::ensureWindowsHostClass(
+        "NSMapTable", "NSObject", value.nsMapTableClass);
+    if (!status) return status;
+    status = objc::ensureWindowsHostClass(
+        "NSBundle", "NSObject", value.nsBundleClass);
+    if (!status) return status;
+    status = objc::ensureWindowsHostClass(
+        "NSURL", "NSObject", value.nsURLClass);
+    if (!status) return status;
+    status = objc::ensureWindowsHostClass(
+        "NSNumber", "NSObject", value.nsNumberClass);
     if (!status) return status;
     status = objc::ensureWindowsHostClass(
         "NSUserDefaults", "NSObject", value.nsUserDefaultsClass);
     if (!status) return status;
-    return objc::ensureWindowsHostClass(
+    status = objc::ensureWindowsHostClass(
+        "NSThread", "NSObject", value.nsThreadClass);
+    if (!status) return status;
+    status = objc::ensureWindowsHostClass(
         "NSProcessInfo", "NSObject", value.nsProcessInfoClass);
+    if (!status) return status;
+    status = objc::ensureWindowsHostClass(
+        "NSNotificationCenter", "NSObject", value.nsNotificationCenterClass);
+    if (!status) return status;
+    status = win32FoundationPrepareHostClass(
+        "NSNotificationCenter", value.nsNotificationCenterClass);
+    if (!status) return status;
+    status = objc::ensureWindowsHostClass(
+        "NSDate", "NSObject", value.nsDateClass);
+    if (!status) return status;
+    return objc::ensureWindowsHostClass(
+        "NSFileManager", "NSObject", value.nsFileManagerClass);
 }
 
 template <typename T>
@@ -187,6 +342,21 @@ uint64_t createString(std::string text) {
     return token;
 }
 
+uint64_t createSet(std::vector<uint64_t> values, bool mutableSet = false) {
+    if (!ensureClasses()) return 0;
+    void* object = objc::createWindowsHostObject(
+        mutableSet ? state().nsMutableSetClass : state().nsSetClass);
+    if (object == nullptr) return 0;
+
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    std::lock_guard lock(state().mutex);
+    ObjectPayload payload;
+    payload.kind = ObjectKind::Set;
+    payload.values = std::move(values);
+    state().objects.emplace(token, std::move(payload));
+    return token;
+}
+
 uint64_t createDictionary(std::unordered_map<std::string, uint64_t> values) {
     if (!ensureClasses()) return 0;
     void* object = objc::createWindowsHostObject(state().nsDictionaryClass);
@@ -201,20 +371,403 @@ uint64_t createDictionary(std::unordered_map<std::string, uint64_t> values) {
     return token;
 }
 
+uint64_t createMapTable() {
+    if (!ensureClasses()) return 0;
+    void* object = objc::createWindowsHostObject(state().nsMapTableClass);
+    if (object == nullptr) return 0;
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    std::lock_guard lock(state().mutex);
+    ObjectPayload payload;
+    payload.kind = ObjectKind::MapTable;
+    state().objects.emplace(token, std::move(payload));
+    state().mapTables.emplace(token, MapTableState{});
+    return token;
+}
+
+uint64_t createBundleObject(std::string path) {
+    if (!ensureClasses()) return 0;
+    path = normalizeFoundationPath(std::move(path));
+    {
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().bundlesByPath.find(path);
+            found != state().bundlesByPath.end()) {
+            return found->second;
+        }
+    }
+    void* object = objc::createWindowsHostObject(state().nsBundleClass);
+    if (object == nullptr) return 0;
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    std::lock_guard lock(state().mutex);
+    const auto [entry, inserted] = state().bundlesByPath.emplace(path, token);
+    if (!inserted) return entry->second;
+    ObjectPayload payload;
+    payload.kind = ObjectKind::Bundle;
+    payload.text = std::move(path);
+    state().objects.emplace(token, std::move(payload));
+    return token;
+}
+
+std::string bundlePathForImagePath(const std::string& imagePath) {
+    const std::string normalized = normalizeFoundationPath(imagePath);
+    constexpr std::string_view suffixes[] = {".framework", ".bundle", ".xpc",
+                                             ".app"};
+    size_t best = std::string::npos;
+    size_t bestEnd = 0;
+    for (const auto suffix : suffixes) {
+        const size_t position = normalized.rfind(suffix);
+        if (position != std::string::npos && position + suffix.size() > bestEnd) {
+            best = position;
+            bestEnd = position + suffix.size();
+        }
+    }
+    if (best == std::string::npos) return normalized;
+    return normalized.substr(0, bestEnd);
+}
+
+uint64_t createURLObject(std::string path) {
+    if (!ensureClasses()) return 0;
+    path = normalizeFoundationPath(std::move(path));
+    void* object = objc::createWindowsHostObject(state().nsURLClass);
+    if (object == nullptr) return 0;
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    std::lock_guard lock(state().mutex);
+    ObjectPayload payload;
+    payload.kind = ObjectKind::URL;
+    payload.text = std::move(path);
+    state().objects.emplace(token, std::move(payload));
+    return token;
+}
+
+uint64_t createNumberObject(std::string text) {
+    if (!ensureClasses()) return 0;
+    void* object = objc::createWindowsHostObject(state().nsNumberClass);
+    if (object == nullptr) return 0;
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    std::lock_guard lock(state().mutex);
+    ObjectPayload payload;
+    payload.kind = ObjectKind::Number;
+    payload.text = std::move(text);
+    state().objects.emplace(token, std::move(payload));
+    return token;
+}
+
+double currentUnixTimeSeconds() {
+    return std::chrono::duration<double>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+uint64_t createDateObject(double unixSeconds) {
+    if (!ensureClasses()) return 0;
+    void* object = objc::createWindowsHostObject(state().nsDateClass);
+    if (object == nullptr) return 0;
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    ObjectPayload payload;
+    payload.kind = ObjectKind::Date;
+    payload.scalarValue = unixSeconds;
+    std::lock_guard lock(state().mutex);
+    state().objects.emplace(token, std::move(payload));
+    return token;
+}
+
+uint64_t createFoundationObjectFromPlist(const core::PropertyListValue& value);
+
+uint64_t createFoundationDictionaryFromPlist(
+    const core::PropertyListValue::Dictionary& dictionary) {
+    std::unordered_map<std::string, uint64_t> values;
+    for (const auto& [key, item] : dictionary) {
+        const uint64_t converted = createFoundationObjectFromPlist(item);
+        if (converted == 0) return 0;
+        values.insert_or_assign(key, converted);
+    }
+    return createDictionary(std::move(values));
+}
+
+uint64_t createFoundationObjectFromPlist(const core::PropertyListValue& value) {
+    if (const auto* text = value.string()) return createString(*text);
+    if (const auto* dictionary = value.dictionary())
+        return createFoundationDictionaryFromPlist(*dictionary);
+    if (const auto* array = value.array()) {
+        std::vector<uint64_t> values;
+        values.reserve(array->size());
+        for (const auto& item : *array) {
+            const uint64_t converted = createFoundationObjectFromPlist(item);
+            if (converted == 0) return 0;
+            values.push_back(converted);
+        }
+        return createArray(std::move(values));
+    }
+    if (const auto* boolean = std::get_if<bool>(&value.storage))
+        return createNumberObject(*boolean ? "1" : "0");
+    if (const auto* integer = std::get_if<std::int64_t>(&value.storage))
+        return createNumberObject(std::to_string(*integer));
+    if (const auto* real = std::get_if<double>(&value.storage))
+        return createNumberObject(std::to_string(*real));
+    return 0;
+}
+
+std::string foundationObjectPath(uint64_t token) {
+    {
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(token);
+            found != state().objects.end()) {
+            if (found->second.kind == ObjectKind::URL ||
+                found->second.kind == ObjectKind::Bundle ||
+                found->second.kind == ObjectKind::String) {
+                std::string text = found->second.text;
+                if (text.starts_with("file://")) text.erase(0, 7);
+                return text;
+            }
+        }
+    }
+    return {};
+}
+
+uint64_t readFoundationPlistObject(const std::string& path,
+                                   bool requireDictionary) {
+    std::ifstream stream(std::filesystem::u8path(path), std::ios::binary);
+    if (!stream) return 0;
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
+                               std::istreambuf_iterator<char>());
+    if (bytes.empty()) return 0;
+    core::PropertyListValue parsed;
+    const auto status = core::parseBinaryPropertyList(bytes, parsed);
+    if (!status) return 0;
+    if (requireDictionary && parsed.dictionary() == nullptr) return 0;
+    return createFoundationObjectFromPlist(parsed);
+}
+
+uint64_t readFoundationPlistDictionaryValue(const std::string& path,
+                                            std::string_view key) {
+    std::ifstream stream(std::filesystem::u8path(path), std::ios::binary);
+    if (!stream) return 0;
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
+                               std::istreambuf_iterator<char>());
+    if (bytes.empty()) return 0;
+    core::PropertyListValue parsed;
+    const auto status = core::parseBinaryPropertyList(bytes, parsed);
+    if (!status) return 0;
+    const auto* dictionary = parsed.dictionary();
+    if (dictionary == nullptr) return 0;
+    const auto* value = core::propertyListValue(*dictionary, key);
+    return value == nullptr ? 0 : createFoundationObjectFromPlist(*value);
+}
+
+template <typename ArgReader>
+std::string formatFoundationString(
+    const exec::AArch64GuestServiceCallFrame& frame,
+    const std::string& format, ArgReader readNextArgument) {
+    std::string result;
+    size_t index = 0;
+    while (index < format.size()) {
+        const char ch = format[index++];
+        if (ch != '%' || index >= format.size()) {
+            result.push_back(ch);
+            continue;
+        }
+        if (format[index] == '%') {
+            result.push_back('%');
+            ++index;
+            continue;
+        }
+        const size_t specStart = index - 1;
+        while (index < format.size() &&
+               (std::strchr("-+ #0'", format[index]) != nullptr)) {
+            ++index;
+        }
+        while (index < format.size() && format[index] >= '0' &&
+               format[index] <= '9') {
+            ++index;
+        }
+        if (index < format.size() && format[index] == '.') {
+            ++index;
+            while (index < format.size() && format[index] >= '0' &&
+                   format[index] <= '9') {
+                ++index;
+            }
+        }
+        size_t lengthStart = index;
+        while (index < format.size() &&
+               (format[index] == 'h' || format[index] == 'l' ||
+                format[index] == 'j' || format[index] == 'z' ||
+                format[index] == 't' || format[index] == 'L')) {
+            ++index;
+        }
+        const std::string length = format.substr(lengthStart, index - lengthStart);
+        if (index >= format.size()) {
+            result.append(format, specStart, std::string::npos);
+            break;
+        }
+        const char conversion = format[index++];
+        if (conversion == '@') {
+            const uint64_t object = readNextArgument();
+            std::string text;
+            if (object == 0) {
+                result += "(null)";
+            } else if (win32FoundationStringValue(frame, object, text)) {
+                result += text;
+            } else {
+                result += "(object)";
+            }
+            continue;
+        }
+        if (conversion == 's') {
+            const uint64_t pointer = readNextArgument();
+            std::string text;
+            if (pointer != 0 &&
+                readGuestCString(frame, pointer, text, "NSString format %s").ok()) {
+                result += text;
+            } else {
+                result += "(null)";
+            }
+            continue;
+        }
+        if (conversion == 'c') {
+            result.push_back(static_cast<char>(readNextArgument() & 0xffU));
+            continue;
+        }
+        if (conversion == 'd' || conversion == 'i' || conversion == 'u' ||
+            conversion == 'x' || conversion == 'X' || conversion == 'o') {
+            const uint64_t value = readNextArgument();
+            const bool isSigned = conversion == 'd' || conversion == 'i';
+            const bool longLong = length == "ll" || length == "l" ||
+                                  length == "z" || length == "j" ||
+                                  length == "t";
+            std::string spec = "%";
+            spec.append(format, specStart + 1, lengthStart - specStart - 1);
+            if (longLong) spec += "ll";
+            spec.push_back(conversion);
+            char buffer[128]{};
+            if (isSigned) {
+                const long long signedValue = longLong
+                    ? static_cast<long long>(value)
+                    : static_cast<long long>(static_cast<int32_t>(value));
+                std::snprintf(buffer, sizeof(buffer), spec.c_str(), signedValue);
+            } else {
+                const unsigned long long unsignedValue = longLong
+                    ? static_cast<unsigned long long>(value)
+                    : static_cast<unsigned long long>(static_cast<uint32_t>(value));
+                std::snprintf(buffer, sizeof(buffer), spec.c_str(), unsignedValue);
+            }
+            result += buffer;
+            continue;
+        }
+        if (conversion == 'p') {
+            char buffer[64]{};
+            std::snprintf(buffer, sizeof(buffer), "0x%llx",
+                          static_cast<unsigned long long>(readNextArgument()));
+            result += buffer;
+            continue;
+        }
+        if (conversion == 'f' || conversion == 'F' || conversion == 'e' ||
+            conversion == 'E' || conversion == 'g' || conversion == 'G' ||
+            conversion == 'a' || conversion == 'A') {
+            const uint64_t bits = readNextArgument();
+            double value = 0.0;
+            std::memcpy(&value, &bits, sizeof(value));
+            std::string spec = "%";
+            spec.append(format, specStart + 1, lengthStart - specStart - 1);
+            spec.push_back(conversion);
+            char buffer[128]{};
+            std::snprintf(buffer, sizeof(buffer), spec.c_str(), value);
+            result += buffer;
+            continue;
+        }
+        if (conversion == '@') continue;
+        result.push_back('%');
+        result.push_back(conversion);
+    }
+    return result;
+}
+
+std::string formatStringWithGuestArgumentList(
+    const exec::AArch64GuestServiceCallFrame& frame,
+    const std::string& format, uint64_t argumentList) {
+    size_t slot = 0;
+    return formatFoundationString(frame, format, [&]() {
+        uint64_t value = 0;
+        if (argumentList == 0 ||
+            readableGuestBytes(frame, argumentList + slot * 8U, 8) == nullptr) {
+            ++slot;
+            return value;
+        }
+        const auto* bytes = readableGuestBytes(frame, argumentList + slot * 8U, 8);
+        std::memcpy(&value, bytes, sizeof(value));
+        ++slot;
+        return value;
+    });
+}
+
+std::string formatStringWithGuestStackArguments(
+    const exec::AArch64GuestServiceCallFrame& frame,
+    const std::string& format, uint64_t stackPointer) {
+    size_t slot = 0;
+    return formatFoundationString(frame, format, [&]() {
+        uint64_t value = 0;
+        const uint64_t address = stackPointer + slot * 8U;
+        if (stackPointer != 0 &&
+            readableGuestBytes(frame, address, 8) != nullptr) {
+            const auto* bytes = readableGuestBytes(frame, address, 8);
+            std::memcpy(&value, bytes, sizeof(value));
+        }
+        ++slot;
+        return value;
+    });
+}
+
 std::optional<ObjectKind> classKind(uint64_t token) {
     if (!ensureClasses()) return std::nullopt;
     if (token == reinterpret_cast<uint64_t>(state().nsStringClass))
         return ObjectKind::String;
     if (token == reinterpret_cast<uint64_t>(state().nsArrayClass))
         return ObjectKind::Array;
+    if (token == reinterpret_cast<uint64_t>(state().nsSetClass) ||
+        token == reinterpret_cast<uint64_t>(state().nsMutableSetClass))
+        return ObjectKind::Set;
     if (token == reinterpret_cast<uint64_t>(state().nsDictionaryClass))
         return ObjectKind::Dictionary;
+    if (token == reinterpret_cast<uint64_t>(state().nsMapTableClass))
+        return ObjectKind::MapTable;
+    if (token == reinterpret_cast<uint64_t>(state().nsBundleClass))
+        return ObjectKind::Bundle;
+    if (token == reinterpret_cast<uint64_t>(state().nsURLClass))
+        return ObjectKind::URL;
+    if (token == reinterpret_cast<uint64_t>(state().nsNumberClass))
+        return ObjectKind::Number;
     if (token == reinterpret_cast<uint64_t>(state().nsUserDefaultsClass))
         return ObjectKind::UserDefaults;
     if (token == reinterpret_cast<uint64_t>(state().nsProcessInfoClass))
         return ObjectKind::ProcessInfo;
+    if (token == reinterpret_cast<uint64_t>(state().nsThreadClass))
+        return ObjectKind::Thread;
+    if (token == reinterpret_cast<uint64_t>(state().nsNotificationCenterClass))
+        return ObjectKind::NotificationCenter;
+    if (token == reinterpret_cast<uint64_t>(state().nsDateClass))
+        return ObjectKind::Date;
+    if (token == reinterpret_cast<uint64_t>(state().nsFileManagerClass))
+        return ObjectKind::FileManager;
     if (token == reinterpret_cast<uint64_t>(state().nsObjectClass))
         return ObjectKind::Generic;
+    std::string className;
+    if (objc::windowsRuntimeClassName(token, className)) {
+        if (className.find("String") != std::string::npos) return ObjectKind::String;
+        if (className.find("Array") != std::string::npos) return ObjectKind::Array;
+        if (className == "NSSet" || className == "NSMutableSet" ||
+            className == "__NSSetM" || className == "__NSCFSet")
+            return ObjectKind::Set;
+        if (className.find("Dictionary") != std::string::npos) return ObjectKind::Dictionary;
+        if (className == "NSMapTable") return ObjectKind::MapTable;
+        if (className == "NSBundle") return ObjectKind::Bundle;
+        if (className == "NSURL") return ObjectKind::URL;
+        if (className == "NSNumber" || className == "__NSCFNumber" ||
+            className == "NSDecimalNumber") return ObjectKind::Number;
+        if (className == "NSUserDefaults") return ObjectKind::UserDefaults;
+        if (className == "NSProcessInfo") return ObjectKind::ProcessInfo;
+        if (className == "NSThread") return ObjectKind::Thread;
+        if (className == "NSNotificationCenter")
+            return ObjectKind::NotificationCenter;
+        if (className == "NSDate") return ObjectKind::Date;
+        if (className == "NSFileManager") return ObjectKind::FileManager;
+    }
     return std::nullopt;
 }bool isGuestAbsolutePath(const char* value) {
     if (value == nullptr || value[0] != '/') return false;
@@ -288,6 +841,24 @@ std::string userPath(uint64_t directory, bool expandTilde) {
     return createArray(std::move(strings));
 }
 
+uint64_t mainBundleObject() {
+    if (!ensureClasses()) return 0;
+    {
+        std::lock_guard lock(state().mutex);
+        if (state().mainBundle != 0) return state().mainBundle;
+    }
+    std::string path;
+    {
+        std::lock_guard lock(state().mutex);
+        path = state().bundlePath;
+    }
+    const uint64_t token = createBundleObject(std::move(path));
+    if (token == 0) return 0;
+    std::lock_guard lock(state().mutex);
+    if (state().mainBundle == 0) state().mainBundle = token;
+    return state().mainBundle;
+}
+
 uint64_t standardUserDefaultsObject() {
     if (!ensureClasses()) return 0;
     {
@@ -304,6 +875,45 @@ uint64_t standardUserDefaultsObject() {
         return token;
     }
     return state().standardUserDefaults;
+}
+
+uint64_t fileManagerObject() {
+    if (!ensureClasses()) return 0;
+    {
+        std::lock_guard lock(state().mutex);
+        if (state().fileManagerObject != 0) return state().fileManagerObject;
+    }
+    void* object = objc::createWindowsHostObject(state().nsFileManagerClass);
+    if (object == nullptr) return 0;
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    std::lock_guard lock(state().mutex);
+    if (state().fileManagerObject == 0) {
+        state().fileManagerObject = token;
+        state().objects.emplace(token, ObjectPayload{ObjectKind::FileManager});
+        return token;
+    }
+    return state().fileManagerObject;
+}
+
+uint64_t notificationCenterObject() {
+    if (!ensureClasses()) return 0;
+    {
+        std::lock_guard lock(state().mutex);
+        if (state().notificationCenterObject != 0) {
+            return state().notificationCenterObject;
+        }
+    }
+    void* object = objc::createWindowsHostObject(
+        state().nsNotificationCenterClass);
+    if (object == nullptr) return 0;
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    std::lock_guard lock(state().mutex);
+    if (state().notificationCenterObject == 0) {
+        state().notificationCenterObject = token;
+        state().objects.emplace(token, ObjectPayload{ObjectKind::Generic});
+        return token;
+    }
+    return state().notificationCenterObject;
 }
 
 uint64_t processInfoObject() {
@@ -336,6 +946,37 @@ uint64_t processNameObject() {
     std::lock_guard lock(state().mutex);
     if (state().processNameObject == 0) state().processNameObject = token;
     return state().processNameObject;
+}
+
+uint64_t currentThreadObject() {
+    if (!ensureClasses()) return 0;
+    {
+        std::lock_guard lock(state().mutex);
+        if (state().currentThread != 0) return state().currentThread;
+    }
+    void* object = objc::createWindowsHostObject(state().nsThreadClass);
+    if (object == nullptr) return 0;
+    const uint64_t token = reinterpret_cast<uint64_t>(object);
+    std::lock_guard lock(state().mutex);
+    if (state().currentThread == 0) {
+        state().currentThread = token;
+        state().objects.emplace(token, ObjectPayload{ObjectKind::Thread});
+        return token;
+    }
+    return state().currentThread;
+}
+
+uint64_t threadDictionaryObject() {
+    if (!ensureClasses()) return 0;
+    {
+        std::lock_guard lock(state().mutex);
+        if (state().threadDictionary != 0) return state().threadDictionary;
+    }
+    const uint64_t token = createDictionary({});
+    if (token == 0) return 0;
+    std::lock_guard lock(state().mutex);
+    if (state().threadDictionary == 0) state().threadDictionary = token;
+    return state().threadDictionary;
 }
 
 std::array<int64_t, 3> guestOperatingSystemVersion() {
@@ -399,7 +1040,10 @@ core::Status dispatchClassMessage(
     exec::AArch64GuestServiceCallFrame& frame,
     ObjectKind kind, std::string_view selector, bool& handled) {
     handled = true;
-    if (kind == ObjectKind::String && selector == "stringWithUTF8String:") {
+    if (kind == ObjectKind::String &&
+        (selector == "stringWithUTF8String:" ||
+         selector == "stringWithCString:encoding:" ||
+         selector == "stringWithCString:")) {
         std::string text;
         auto status = readGuestCString(frame, frame.generalPurpose[2], text,
                                        "NSString UTF-8 input");
@@ -407,7 +1051,19 @@ core::Status dispatchClassMessage(
         frame.generalPurpose[0] = createString(std::move(text));
         return core::Status::ok();
     }
-    if (kind == ObjectKind::Array && selector == "array") {
+    if (kind == ObjectKind::String && selector == "string") {
+        frame.generalPurpose[0] = createString({});
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::String && selector == "stringWithFormat:") {
+        std::string format;
+        (void)win32FoundationStringValue(frame, frame.generalPurpose[2], format);
+        frame.generalPurpose[0] = createString(formatStringWithGuestStackArguments(
+            frame, format, frame.stackPointer));
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Array &&
+        (selector == "array" || selector == "arrayWithCapacity:")) {
         frame.generalPurpose[0] = createArray({});
         return core::Status::ok();
     }
@@ -415,8 +1071,248 @@ core::Status dispatchClassMessage(
         frame.generalPurpose[0] = createArray({frame.generalPurpose[2]});
         return core::Status::ok();
     }
-    if (kind == ObjectKind::Dictionary && selector == "dictionary") {
-        frame.generalPurpose[0] = createDictionary({});
+    if (kind == ObjectKind::Array && selector == "arrayWithArray:") {
+        std::vector<uint64_t> values;
+        {
+            std::lock_guard lock(state().mutex);
+            if (const auto found = state().objects.find(frame.generalPurpose[2]);
+                found != state().objects.end() && found->second.kind == ObjectKind::Array) {
+                values = found->second.values;
+            }
+        }
+        frame.generalPurpose[0] = createArray(std::move(values));
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Set &&
+        (selector == "set" || selector == "setWithCapacity:")) {
+        frame.generalPurpose[0] = createSet({});
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Set && selector == "setWithObject:") {
+        frame.generalPurpose[0] = createSet({frame.generalPurpose[2]});
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Set &&
+        (selector == "setWithArray:" || selector == "setWithSet:")) {
+        std::vector<uint64_t> values;
+        {
+            std::lock_guard lock(state().mutex);
+            if (const auto found = state().objects.find(frame.generalPurpose[2]);
+                found != state().objects.end() &&
+                (found->second.kind == ObjectKind::Array ||
+                 found->second.kind == ObjectKind::Set)) {
+                values = found->second.values;
+            }
+        }
+        frame.generalPurpose[0] = createSet(std::move(values));
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Dictionary &&
+        selector == "dictionaryWithObject:forKey:") {
+        std::string key;
+        (void)win32FoundationStringValue(frame, frame.generalPurpose[3], key);
+        std::unordered_map<std::string, uint64_t> values;
+        if (!key.empty()) values.emplace(std::move(key), frame.generalPurpose[2]);
+        frame.generalPurpose[0] = createDictionary(std::move(values));
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Dictionary &&
+        selector == "dictionaryWithObjects:forKeys:count:") {
+        const uint64_t objectsAddress = frame.generalPurpose[2];
+        const uint64_t keysAddress = frame.generalPurpose[3];
+        const uint64_t count = frame.generalPurpose[4];
+        std::unordered_map<std::string, uint64_t> values;
+        if (count <= (1ULL << 20) && objectsAddress != 0 && keysAddress != 0) {
+            const auto* objectBytes = readableGuestBytes(
+                frame, objectsAddress, static_cast<size_t>(count * sizeof(uint64_t)));
+            const auto* keyBytes = readableGuestBytes(
+                frame, keysAddress, static_cast<size_t>(count * sizeof(uint64_t)));
+            if (objectBytes != nullptr && keyBytes != nullptr) {
+                for (uint64_t index = 0; index < count; ++index) {
+                    uint64_t keyToken = 0;
+                    uint64_t valueToken = 0;
+                    std::memcpy(&keyToken, keyBytes + index * sizeof(uint64_t),
+                                sizeof(keyToken));
+                    std::memcpy(&valueToken, objectBytes + index * sizeof(uint64_t),
+                                sizeof(valueToken));
+                    std::string key;
+                    if (win32FoundationStringValue(frame, keyToken, key)) {
+                        values.insert_or_assign(std::move(key), valueToken);
+                    }
+                }
+            }
+        }
+        frame.generalPurpose[0] = createDictionary(std::move(values));
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Dictionary &&
+        (selector == "dictionary" || selector == "dictionaryWithCapacity:" ||
+         selector == "dictionaryWithDictionary:" ||
+         selector == "dictionaryWithContentsOfURL:" ||
+         selector == "dictionaryWithContentsOfURL:error:" ||
+         selector == "dictionaryWithContentsOfFile:" ||
+         selector == "dictionaryWithContentsOfFile:error:")) {
+        std::unordered_map<std::string, uint64_t> values;
+        if (selector == "dictionaryWithDictionary:") {
+            std::lock_guard lock(state().mutex);
+            if (const auto found = state().objects.find(frame.generalPurpose[2]);
+                found != state().objects.end() &&
+                found->second.kind == ObjectKind::Dictionary) {
+                values = found->second.keyedValues;
+            }
+        }
+        if (selector == "dictionaryWithContentsOfURL:error:" ||
+            selector == "dictionaryWithContentsOfFile:error:" ||
+            selector == "dictionaryWithContentsOfURL:" ||
+            selector == "dictionaryWithContentsOfFile:") {
+            const std::string path = foundationObjectPath(frame.generalPurpose[2]);
+            const uint64_t parsed = path.empty()
+                ? 0 : readFoundationPlistObject(path, true);
+            if (selector == "dictionaryWithContentsOfURL:error:" ||
+                selector == "dictionaryWithContentsOfFile:error:") {
+                const uint64_t errorPointer = frame.generalPurpose[3];
+                if (errorPointer != 0 && parsed != 0) {
+                    const uint64_t zero = 0;
+                    auto* out = writableGuestBytes(frame, errorPointer, sizeof(zero));
+                    if (out != nullptr) std::memcpy(out, &zero, sizeof(zero));
+                }
+            }
+            frame.generalPurpose[0] = parsed;
+            return core::Status::ok();
+        }
+        frame.generalPurpose[0] = createDictionary(std::move(values));
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::MapTable &&
+        (selector == "strongToStrongObjectsMapTable" ||
+         selector == "weakToStrongObjectsMapTable" ||
+         selector == "strongToWeakObjectsMapTable" ||
+         selector == "mapTableWithKeyOptions:valueOptions:")) {
+        frame.generalPurpose[0] = createMapTable();
+        return frame.generalPurpose[0] != 0
+            ? core::Status::ok()
+            : core::Status::error(core::StatusCode::InternalError,
+                                  "NSMapTable allocation failed");
+    }
+    if (kind == ObjectKind::Bundle && selector == "mainBundle") {
+        frame.generalPurpose[0] = mainBundleObject();
+        return frame.generalPurpose[0] != 0
+            ? core::Status::ok()
+            : core::Status::error(core::StatusCode::InternalError,
+                                  "NSBundle allocation failed");
+    }
+    if (kind == ObjectKind::Bundle && selector == "bundleForClass:") {
+        std::string imagePath;
+        if (objc::windowsClassImagePath(frame.generalPurpose[2], imagePath)) {
+            frame.generalPurpose[0] =
+                createBundleObject(bundlePathForImagePath(imagePath));
+        } else {
+            frame.generalPurpose[0] = mainBundleObject();
+        }
+        return frame.generalPurpose[0] != 0
+            ? core::Status::ok()
+            : core::Status::error(core::StatusCode::InternalError,
+                                  "NSBundle allocation failed");
+    }
+    if (kind == ObjectKind::Bundle && selector == "bundleWithIdentifier:") {
+        std::string identifier;
+        std::string mainIdentifier;
+        {
+            std::lock_guard lock(state().mutex);
+            mainIdentifier = state().bundleIdentifier;
+        }
+        if (win32FoundationStringValue(frame, frame.generalPurpose[2],
+                                       identifier) &&
+            !identifier.empty() && identifier == mainIdentifier) {
+            frame.generalPurpose[0] = mainBundleObject();
+        } else {
+            frame.generalPurpose[0] = 0;
+        }
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Bundle && selector == "bundleWithPath:") {
+        std::string path;
+        (void)win32FoundationStringValue(frame, frame.generalPurpose[2], path);
+        frame.generalPurpose[0] = createBundleObject(std::move(path));
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::URL &&
+        (selector == "fileURLWithPath:" ||
+         selector == "fileURLWithPath:isDirectory:" ||
+         selector == "URLWithString:" ||
+         selector == "URLWithString:relativeToURL:")) {
+        std::string path;
+        (void)win32FoundationStringValue(frame, frame.generalPurpose[2], path);
+        if (path.starts_with("file://")) path.erase(0, 7);
+        frame.generalPurpose[0] = createURLObject(std::move(path));
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Date) {
+        constexpr double kReferenceDateUnix = 978307200.0;
+        const auto readVector = [&frame]() {
+            double value = 0.0;
+            std::memcpy(&value, &frame.vectors[0][0], sizeof(value));
+            return value;
+        };
+        if (selector == "date") {
+            frame.generalPurpose[0] = createDateObject(currentUnixTimeSeconds());
+            return core::Status::ok();
+        }
+        if (selector == "dateWithTimeIntervalSinceNow:") {
+            frame.generalPurpose[0] =
+                createDateObject(currentUnixTimeSeconds() + readVector());
+            return core::Status::ok();
+        }
+        if (selector == "dateWithTimeIntervalSince1970:") {
+            frame.generalPurpose[0] = createDateObject(readVector());
+            return core::Status::ok();
+        }
+        if (selector == "dateWithTimeIntervalSinceReferenceDate:") {
+            frame.generalPurpose[0] =
+                createDateObject(kReferenceDateUnix + readVector());
+            return core::Status::ok();
+        }
+        if (selector == "distantPast") {
+            frame.generalPurpose[0] = createDateObject(-62135769600.0);
+            return core::Status::ok();
+        }
+        if (selector == "distantFuture") {
+            frame.generalPurpose[0] = createDateObject(64092384000.0);
+            return core::Status::ok();
+        }
+    }
+    if (kind == ObjectKind::Number) {
+        if (selector == "numberWithBool:") {
+            frame.generalPurpose[0] =
+                createNumberObject(frame.generalPurpose[2] != 0 ? "1" : "0");
+            return core::Status::ok();
+        }
+        if (selector == "numberWithInt:" || selector == "numberWithInteger:" ||
+            selector == "numberWithLong:" || selector == "numberWithLongLong:" ||
+            selector == "numberWithShort:" || selector == "numberWithChar:" ||
+            selector == "numberWithUnsignedInteger:" ||
+            selector == "numberWithUnsignedInt:" ||
+            selector == "numberWithUnsignedLong:" ||
+            selector == "numberWithUnsignedLongLong:") {
+            frame.generalPurpose[0] = createNumberObject(
+                std::to_string(static_cast<int64_t>(frame.generalPurpose[2])));
+            return core::Status::ok();
+        }
+        if (selector == "numberWithDouble:" || selector == "numberWithFloat:") {
+            double value = 0.0;
+            std::memcpy(&value, &frame.vectors[0][0], sizeof(double));
+            if (selector == "numberWithFloat:") {
+                const float narrowed = static_cast<float>(value);
+                value = narrowed;
+            }
+            frame.generalPurpose[0] = createNumberObject(std::to_string(value));
+            return core::Status::ok();
+        }
+    }
+    if (kind == ObjectKind::String && selector == "stringWithString:") {
+        std::string text;
+        (void)win32FoundationStringValue(frame, frame.generalPurpose[2], text);
+        frame.generalPurpose[0] = createString(std::move(text));
         return core::Status::ok();
     }
     if (kind == ObjectKind::ProcessInfo && selector == "processInfo") {
@@ -432,6 +1328,38 @@ core::Status dispatchClassMessage(
         if (frame.generalPurpose[0] == 0) {
             return core::Status::error(core::StatusCode::InternalError,
                                        "NSUserDefaults singleton allocation failed");
+        }
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Thread &&
+        (selector == "currentThread" || selector == "mainThread")) {
+        frame.generalPurpose[0] = currentThreadObject();
+        if (frame.generalPurpose[0] == 0) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "NSThread singleton allocation failed");
+        }
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::Thread &&
+        (selector == "isMainThread" || selector == "isMultiThreaded")) {
+        frame.generalPurpose[0] = 1;
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::FileManager &&
+        (selector == "defaultManager" || selector == "fileManager")) {
+        frame.generalPurpose[0] = fileManagerObject();
+        if (frame.generalPurpose[0] == 0) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "NSFileManager singleton allocation failed");
+        }
+        return core::Status::ok();
+    }
+    if (kind == ObjectKind::NotificationCenter &&
+        selector == "defaultCenter") {
+        frame.generalPurpose[0] = notificationCenterObject();
+        if (frame.generalPurpose[0] == 0) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "NSNotificationCenter singleton allocation failed");
         }
         return core::Status::ok();
     }
@@ -453,8 +1381,87 @@ core::Status dispatchStringMessage(
         frame.generalPurpose[0] = object.utf8Address;
         return core::Status::ok();
     }
+    if (selector == "_fastCStringContents:") {
+        uint64_t result = object.utf8Address;
+        if (result != 0 && frame.generalPurpose[2] != 0) {
+            const auto* terminator = readableGuestBytes(
+                frame, result + object.text.size(), 1);
+            if (terminator == nullptr || *terminator != 0) result = 0;
+        }
+        frame.generalPurpose[0] = result;
+        return core::Status::ok();
+    }
+    if (selector == "cStringUsingEncoding:") {
+        const uint64_t encoding = frame.generalPurpose[2];
+        // NSASCIIStringEncoding (1), NSUTF8StringEncoding (4), and the
+        // default C-string encodings share the UTF-8 arena representation.
+        frame.generalPurpose[0] =
+            (encoding == 1 || encoding == 4) ? object.utf8Address : 0;
+        return core::Status::ok();
+    }
+    if (selector == "getFileSystemRepresentation:maxLength:") {
+        const uint64_t destination = frame.generalPurpose[2];
+        const size_t capacity = static_cast<size_t>(frame.generalPurpose[3]);
+        if (destination == 0 || capacity <= object.text.size() ||
+            capacity > (1U << 20)) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        auto* out = writableGuestBytes(frame, destination, capacity);
+        if (out == nullptr) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        if (!object.text.empty()) {
+            std::memcpy(out, object.text.data(), object.text.size());
+        }
+        out[object.text.size()] = 0;
+        frame.generalPurpose[0] = 1;
+        return core::Status::ok();
+    }
+    if (selector == "getCString:maxLength:encoding:") {
+        const uint64_t destination = frame.generalPurpose[2];
+        const size_t capacity = static_cast<size_t>(frame.generalPurpose[3]);
+        const uint64_t encoding = frame.generalPurpose[4];
+        if ((encoding != 1 && encoding != 4) || capacity <= object.text.size() ||
+            capacity > (1U << 20)) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        auto* out = writableGuestBytes(frame, destination, capacity);
+        if (out == nullptr) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        if (!object.text.empty()) {
+            std::memcpy(out, object.text.data(), object.text.size());
+        }
+        out[object.text.size()] = 0;
+        frame.generalPurpose[0] = 1;
+        return core::Status::ok();
+    }
     if (selector == "length" || selector == "lengthOfBytesUsingEncoding:") {
         frame.generalPurpose[0] = object.text.size();
+        return core::Status::ok();
+    }
+    if (selector == "initWithFormat:arguments:") {
+        std::string format;
+        (void)win32FoundationStringValue(frame, frame.generalPurpose[2], format);
+        frame.generalPurpose[0] = createString(formatStringWithGuestArgumentList(
+            frame, format, frame.generalPurpose[3]));
+        return core::Status::ok();
+    }
+    if (selector == "initWithFormat:" || selector == "initWithString:") {
+        if (selector == "initWithString:") {
+            std::string text;
+            (void)win32FoundationStringValue(frame, frame.generalPurpose[2], text);
+            frame.generalPurpose[0] = createString(std::move(text));
+            return core::Status::ok();
+        }
+        std::string format;
+        (void)win32FoundationStringValue(frame, frame.generalPurpose[2], format);
+        frame.generalPurpose[0] = createString(formatStringWithGuestStackArguments(
+            frame, format, frame.stackPointer));
         return core::Status::ok();
     }
     if (selector == "boolValue") {
@@ -483,18 +1490,326 @@ core::Status dispatchStringMessage(
         frame.generalPurpose[0] = std::hash<std::string>{}(object.text);
         return core::Status::ok();
     }
+    if (selector == "copy" || selector == "copyWithZone:") {
+        frame.generalPurpose[0] = frame.generalPurpose[0];
+        return core::Status::ok();
+    }
+    if (selector == "mutableCopy" || selector == "mutableCopyWithZone:") {
+        frame.generalPurpose[0] = createString(object.text);
+        return core::Status::ok();
+    }
+    auto argumentString = [&](size_t index, std::string& out) {
+        return win32FoundationStringValue(frame, frame.generalPurpose[index], out);
+    };
+    if (selector == "stringByAppendingString:") {
+        std::string other;
+        (void)argumentString(2, other);
+        frame.generalPurpose[0] = createString(object.text + other);
+        return core::Status::ok();
+    }
+    if (selector == "stringByAppendingPathComponent:" ||
+        selector == "stringByAppendingPathExtension:") {
+        std::string other;
+        (void)argumentString(2, other);
+        std::string result = object.text;
+        if (selector == "stringByAppendingPathComponent:") {
+            if (!result.empty() && result.back() != '/' &&
+                result.back() != '\\' && !other.empty()) {
+                result += '/';
+            }
+            result += other;
+        } else if (!other.empty()) {
+            if (!result.empty() && result.back() != '.') result += '.';
+            result += other;
+        }
+        frame.generalPurpose[0] = createString(std::move(result));
+        return core::Status::ok();
+    }
+    if (selector == "lastPathComponent" || selector == "pathExtension" ||
+        selector == "stringByDeletingLastPathComponent" ||
+        selector == "stringByDeletingPathExtension") {
+        std::string result;
+        const size_t slash = object.text.find_last_of("/\\");
+        const size_t nameStart = slash == std::string::npos ? 0 : slash + 1;
+        if (selector == "lastPathComponent") {
+            result = object.text.substr(nameStart);
+        } else if (selector == "stringByDeletingLastPathComponent") {
+            if (slash == std::string::npos) {
+                result.clear();
+            } else if (slash == 0) {
+                result = "/";
+            } else if (slash == 2 && object.text.size() >= 2 &&
+                       object.text[1] == ':') {
+                result = object.text.substr(0, 3);
+            } else {
+                result = object.text.substr(0, slash);
+            }
+        } else {
+            const size_t dot = object.text.find_last_of('.');
+            if (dot != std::string::npos && dot >= nameStart) {
+                result = selector == "pathExtension"
+                    ? object.text.substr(dot + 1)
+                    : object.text.substr(0, dot);
+            } else if (selector == "pathExtension") {
+                result.clear();
+            } else {
+                result = object.text;
+            }
+        }
+        frame.generalPurpose[0] = createString(std::move(result));
+        return core::Status::ok();
+    }
+    if (selector == "stringByExpandingTildeInPath") {
+        std::string result = object.text;
+        if (!result.empty() && result.front() == '~' &&
+            (result.size() == 1 || result[1] == '/')) {
+            result = guestHome() + result.substr(1);
+        }
+        frame.generalPurpose[0] = createString(std::move(result));
+        return core::Status::ok();
+    }
+    if (selector == "stringByStandardizingPath" ||
+        selector == "stringByResolvingSymlinksInPath") {
+        frame.generalPurpose[0] =
+            createString(normalizeFoundationPath(object.text));
+        return core::Status::ok();
+    }
+    if (selector == "isAbsolutePath") {
+        const bool absolute = !object.text.empty() &&
+            (object.text.front() == '/' ||
+             (object.text.size() >= 3 &&
+              ((object.text[0] >= 'A' && object.text[0] <= 'Z') ||
+               (object.text[0] >= 'a' && object.text[0] <= 'z')) &&
+              object.text[1] == ':' &&
+              (object.text[2] == '/' || object.text[2] == '\\')));
+        frame.generalPurpose[0] = absolute ? 1U : 0U;
+        return core::Status::ok();
+    }
+    if (selector == "hasPrefix:" || selector == "hasSuffix:" ||
+        selector == "containsString:") {
+        std::string other;
+        (void)argumentString(2, other);
+        bool match = false;
+        if (selector == "hasPrefix:") {
+            match = object.text.size() >= other.size() &&
+                    object.text.compare(0, other.size(), other) == 0;
+        } else if (selector == "hasSuffix:") {
+            match = object.text.size() >= other.size() &&
+                    object.text.compare(object.text.size() - other.size(),
+                                        other.size(), other) == 0;
+        } else {
+            match = object.text.find(other) != std::string::npos;
+        }
+        frame.generalPurpose[0] = match ? 1U : 0U;
+        return core::Status::ok();
+    }
+    if (selector == "substringFromIndex:" || selector == "substringToIndex:") {
+        const size_t index = static_cast<size_t>(frame.generalPurpose[2]);
+        std::string result;
+        if (selector == "substringFromIndex:") {
+            if (index < object.text.size()) result = object.text.substr(index);
+        } else {
+            result = object.text.substr(0, std::min(index, object.text.size()));
+        }
+        frame.generalPurpose[0] = createString(std::move(result));
+        return core::Status::ok();
+    }
+    if (selector == "substringWithRange:") {
+        const size_t location = static_cast<size_t>(frame.generalPurpose[2]);
+        const size_t length = static_cast<size_t>(frame.generalPurpose[3]);
+        std::string result;
+        if (location <= object.text.size()) {
+            result = object.text.substr(
+                location, std::min(length, object.text.size() - location));
+        }
+        frame.generalPurpose[0] = createString(std::move(result));
+        return core::Status::ok();
+    }
+    if (selector == "rangeOfString:") {
+        std::string other;
+        (void)argumentString(2, other);
+        const size_t found = object.text.find(other);
+        frame.generalPurpose[0] = found == std::string::npos
+            ? ~uint64_t{0} : static_cast<uint64_t>(found);
+        frame.generalPurpose[1] = found == std::string::npos ? 0U
+                                                            : static_cast<uint64_t>(other.size());
+        return core::Status::ok();
+    }
+    if (selector == "lowercaseString" || selector == "uppercaseString") {
+        std::string result = object.text;
+        for (char& ch : result) {
+            const unsigned char uch = static_cast<unsigned char>(ch);
+            if (selector == "lowercaseString" && uch >= 'A' && uch <= 'Z') {
+                ch = static_cast<char>(uch - 'A' + 'a');
+            } else if (selector == "uppercaseString" && uch >= 'a' && uch <= 'z') {
+                ch = static_cast<char>(uch - 'a' + 'A');
+            }
+        }
+        frame.generalPurpose[0] = createString(std::move(result));
+        return core::Status::ok();
+    }
+    if (selector == "componentsSeparatedByString:") {
+        std::string separator;
+        (void)argumentString(2, separator);
+        std::vector<uint64_t> components;
+        if (separator.empty()) {
+            components.push_back(createString(object.text));
+        } else {
+            size_t start = 0;
+            while (true) {
+                const size_t separatorIndex = object.text.find(separator, start);
+                const size_t end = separatorIndex == std::string::npos
+                    ? object.text.size() : separatorIndex;
+                components.push_back(createString(object.text.substr(start, end - start)));
+                if (separatorIndex == std::string::npos) break;
+                start = separatorIndex + separator.size();
+            }
+        }
+        frame.generalPurpose[0] = createArray(std::move(components));
+        return core::Status::ok();
+    }
+    if (selector == "pathComponents") {
+        std::vector<uint64_t> components;
+        size_t start = 0;
+        if (!object.text.empty() && object.text.front() == '/') {
+            components.push_back(createString("/"));
+            while (start < object.text.size() && object.text[start] == '/') ++start;
+        }
+        while (start < object.text.size()) {
+            const size_t slash = object.text.find('/', start);
+            const size_t end = slash == std::string::npos ? object.text.size() : slash;
+            if (end > start) {
+                components.push_back(createString(object.text.substr(start, end - start)));
+            }
+            if (slash == std::string::npos) break;
+            start = slash + 1;
+        }
+        frame.generalPurpose[0] = createArray(std::move(components));
+        return core::Status::ok();
+    }
+    if (selector == "stringByReplacingOccurrencesOfString:withString:") {
+        std::string target, replacement;
+        (void)argumentString(2, target);
+        (void)argumentString(3, replacement);
+        std::string result = object.text;
+        if (!target.empty()) {
+            size_t position = 0;
+            while ((position = result.find(target, position)) != std::string::npos) {
+                result.replace(position, target.size(), replacement);
+                position += replacement.size();
+            }
+        }
+        frame.generalPurpose[0] = createString(std::move(result));
+        return core::Status::ok();
+    }
+    if (selector == "stringByAppendingFormat:") {
+        std::string format;
+        (void)argumentString(2, format);
+        frame.generalPurpose[0] = createString(
+            object.text + formatStringWithGuestStackArguments(frame, format, frame.stackPointer));
+        return core::Status::ok();
+    }
     handled = false;
     return core::Status::ok();
 }
 
-core::Status dispatchArrayMessage(
+core::Status dispatchFastEnumeration(
     exec::AArch64GuestServiceCallFrame& frame,
+    const std::vector<uint64_t>& values) {
+    const uint64_t stateAddress = frame.generalPurpose[2];
+    const uint64_t objectsAddress = frame.generalPurpose[3];
+    const uint64_t capacity = frame.generalPurpose[4];
+    auto* state = writableGuestBytes(frame, stateAddress, 64);
+    if (state == nullptr) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "NSFastEnumerationState is not writable");
+    }
+    uint64_t index = 0;
+    std::memcpy(&index, state, sizeof(index));
+    const uint64_t remaining = index < values.size()
+        ? static_cast<uint64_t>(values.size()) - index : 0;
+    const uint64_t count = std::min(remaining, capacity);
+    if (count != 0) {
+        auto* destination = writableGuestBytes(
+            frame, objectsAddress, static_cast<size_t>(count) * sizeof(uint64_t));
+        if (destination == nullptr) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "NSFastEnumeration objects buffer is not writable");
+        }
+        std::memcpy(destination, values.data() + static_cast<size_t>(index),
+                    static_cast<size_t>(count) * sizeof(uint64_t));
+    }
+    index += count;
+    const uint64_t itemsPointer = count == 0 ? 0 : objectsAddress;
+    const uint64_t mutationsPointer = stateAddress + 24;
+    std::memcpy(state, &index, sizeof(index));
+    std::memcpy(state + 8, &itemsPointer, sizeof(itemsPointer));
+    std::memcpy(state + 16, &mutationsPointer, sizeof(mutationsPointer));
+    frame.generalPurpose[0] = count;
+    return core::Status::ok();
+}
+
+core::Status dispatchArrayMessage(
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t receiver,
     const ObjectPayload& object,
     std::string_view selector,
     bool& handled) {
     handled = true;
-    if (selector == "init") {
-        frame.generalPurpose[0] = frame.generalPurpose[0];
+    if (selector == "init" || selector == "initWithCapacity:") {
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "countByEnumeratingWithState:objects:count:") {
+        return dispatchFastEnumeration(frame, object.values);
+    }
+    if (selector == "enumerateObjectsUsingBlock:" ||
+        selector == "enumerateObjectsWithOptions:usingBlock:") {
+        const uint64_t block = selector == "enumerateObjectsUsingBlock:"
+            ? frame.generalPurpose[2] : frame.generalPurpose[3];
+        uint64_t* stop = acquireEnumerationStop();
+        if (stop == nullptr) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "NSArray enumeration nesting is too deep");
+        }
+        struct StopGuard {
+            uint64_t* slot;
+            ~StopGuard() { releaseEnumerationStop(slot); }
+        } guard{stop};
+        const std::vector<uint64_t> values = object.values;
+        for (size_t index = 0; index < values.size(); ++index) {
+            std::array<uint64_t, 8> arguments{};
+            arguments[0] = values[index];
+            arguments[1] = index;
+            arguments[2] = reinterpret_cast<uint64_t>(stop);
+            uint64_t ignored = 0;
+            const auto status = invokeFoundationGuestBlock(
+                frame, block, arguments, 3, ignored);
+            if (!status) return status;
+            if (*stop != 0) break;
+        }
+        frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }
+    if (selector == "initWithArray:") {
+        std::lock_guard lock(state().mutex);
+        const auto other = state().objects.find(frame.generalPurpose[2]);
+        if (other != state().objects.end() &&
+            other->second.kind == ObjectKind::Array) {
+            if (const auto found = state().objects.find(receiver);
+                found != state().objects.end() &&
+                found->second.kind == ObjectKind::Array) {
+                found->second.values = other->second.values;
+            }
+        }
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "copy" || selector == "copyWithZone:") {
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "mutableCopy" || selector == "mutableCopyWithZone:") {
+        frame.generalPurpose[0] = createArray(object.values);
         return core::Status::ok();
     }
     if (selector == "count") {
@@ -514,15 +1829,340 @@ core::Status dispatchArrayMessage(
         frame.generalPurpose[0] = index < object.values.size() ? object.values[index] : 0;
         return core::Status::ok();
     }
+    if (selector == "addObject:") {
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() && found->second.kind == ObjectKind::Array) {
+            found->second.values.push_back(frame.generalPurpose[2]);
+        }
+        return core::Status::ok();
+    }
+    if (selector == "addObjectsFromArray:") {
+        std::lock_guard lock(state().mutex);
+        const auto other = state().objects.find(frame.generalPurpose[2]);
+        if (other != state().objects.end() && other->second.kind == ObjectKind::Array) {
+            if (const auto found = state().objects.find(receiver);
+                found != state().objects.end() && found->second.kind == ObjectKind::Array) {
+                found->second.values.insert(found->second.values.end(),
+                                            other->second.values.begin(),
+                                            other->second.values.end());
+            }
+        }
+        return core::Status::ok();
+    }
+    if (selector == "insertObject:atIndex:") {
+        const uint64_t value = frame.generalPurpose[2];
+        const size_t index = static_cast<size_t>(frame.generalPurpose[3]);
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() && found->second.kind == ObjectKind::Array) {
+            auto& values = found->second.values;
+            if (index <= values.size()) values.insert(values.begin() + static_cast<ptrdiff_t>(index), value);
+        }
+        return core::Status::ok();
+    }
+    if (selector == "replaceObjectAtIndex:withObject:") {
+        const size_t index = static_cast<size_t>(frame.generalPurpose[2]);
+        const uint64_t value = frame.generalPurpose[3];
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() && found->second.kind == ObjectKind::Array) {
+            auto& values = found->second.values;
+            if (index < values.size()) values[index] = value;
+        }
+        return core::Status::ok();
+    }
+    if (selector == "setObject:atIndexedSubscript:") {
+        const uint64_t value = frame.generalPurpose[2];
+        const size_t index = static_cast<size_t>(frame.generalPurpose[3]);
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() && found->second.kind == ObjectKind::Array) {
+            auto& values = found->second.values;
+            if (index < values.size()) values[index] = value;
+            else if (index == values.size()) values.push_back(value);
+        }
+        return core::Status::ok();
+    }
+    if (selector == "removeObjectAtIndex:") {
+        const size_t index = static_cast<size_t>(frame.generalPurpose[2]);
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() && found->second.kind == ObjectKind::Array) {
+            auto& values = found->second.values;
+            if (index < values.size()) values.erase(values.begin() + static_cast<ptrdiff_t>(index));
+        }
+        return core::Status::ok();
+    }
+    if (selector == "removeLastObject") {
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() && found->second.kind == ObjectKind::Array) {
+            if (!found->second.values.empty()) found->second.values.pop_back();
+        }
+        return core::Status::ok();
+    }
+    if (selector == "removeAllObjects") {
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() && found->second.kind == ObjectKind::Array) {
+            found->second.values.clear();
+        }
+        return core::Status::ok();
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+bool foundationObjectsEqual(
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t left,
+    uint64_t right) {
+    if (left == right) return true;
+    std::string leftText;
+    std::string rightText;
+    if (win32FoundationStringValue(frame, left, leftText) &&
+        win32FoundationStringValue(frame, right, rightText)) {
+        return leftText == rightText;
+    }
+    return false;
+}
+
+core::Status dispatchSetMessage(
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t receiver,
+    const ObjectPayload& object, std::string_view selector, bool& handled) {
+    handled = true;
+    if (selector == "init" || selector == "initWithCapacity:" ||
+        selector == "initWithSet:" || selector == "initWithArray:") {
+        if (selector != "init" && selector != "initWithCapacity:") {
+            std::lock_guard lock(state().mutex);
+            if (const auto other = state().objects.find(frame.generalPurpose[2]);
+                other != state().objects.end() &&
+                (other->second.kind == ObjectKind::Set ||
+                 other->second.kind == ObjectKind::Array)) {
+                if (const auto found = state().objects.find(receiver);
+                    found != state().objects.end() &&
+                    found->second.kind == ObjectKind::Set) {
+                    found->second.values = other->second.values;
+                }
+            }
+        }
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "countByEnumeratingWithState:objects:count:") {
+        return dispatchFastEnumeration(frame, object.values);
+    }
+    if (selector == "copy" || selector == "copyWithZone:") {
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "mutableCopy" || selector == "mutableCopyWithZone:") {
+        frame.generalPurpose[0] = createSet(object.values, true);
+        return core::Status::ok();
+    }
+    if (selector == "count") {
+        frame.generalPurpose[0] = object.values.size();
+        return core::Status::ok();
+    }
+    if (selector == "allObjects") {
+        frame.generalPurpose[0] = createArray(object.values);
+        return core::Status::ok();
+    }
+    if (selector == "anyObject") {
+        frame.generalPurpose[0] = object.values.empty() ? 0 : object.values.front();
+        return core::Status::ok();
+    }
+    if (selector == "containsObject:" || selector == "contains:") {
+        const uint64_t candidate = frame.generalPurpose[2];
+        bool found = false;
+        for (const uint64_t value : object.values) {
+            if (foundationObjectsEqual(frame, value, candidate)) {
+                found = true;
+                break;
+            }
+        }
+        frame.generalPurpose[0] = found ? 1U : 0U;
+        return core::Status::ok();
+    }
+    if (selector == "member:") {
+        const uint64_t candidate = frame.generalPurpose[2];
+        uint64_t found = 0;
+        for (const uint64_t value : object.values) {
+            if (foundationObjectsEqual(frame, value, candidate)) {
+                found = value;
+                break;
+            }
+        }
+        frame.generalPurpose[0] = found;
+        return core::Status::ok();
+    }
+    if (selector == "isEqualToSet:" || selector == "isEqual:") {
+        std::vector<uint64_t> other;
+        {
+            std::lock_guard lock(state().mutex);
+            if (const auto found = state().objects.find(frame.generalPurpose[2]);
+                found != state().objects.end() &&
+                (found->second.kind == ObjectKind::Set ||
+                 found->second.kind == ObjectKind::Array)) {
+                other = found->second.values;
+            }
+        }
+        bool equal = other.size() == object.values.size();
+        if (equal) {
+            for (const uint64_t value : object.values) {
+                bool matched = false;
+                for (const uint64_t candidate : other) {
+                    if (foundationObjectsEqual(frame, value, candidate)) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    equal = false;
+                    break;
+                }
+            }
+        }
+        frame.generalPurpose[0] = equal ? 1U : 0U;
+        return core::Status::ok();
+    }
+    if (selector == "addObject:") {
+        const uint64_t value = frame.generalPurpose[2];
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() && found->second.kind == ObjectKind::Set) {
+            auto& values = found->second.values;
+            bool present = false;
+            for (const uint64_t existing : values) {
+                if (existing == value) {
+                    present = true;
+                    break;
+                }
+            }
+            if (!present) values.push_back(value);
+        }
+        return core::Status::ok();
+    }
+    if (selector == "addObjectsFromArray:") {
+        std::lock_guard lock(state().mutex);
+        const auto other = state().objects.find(frame.generalPurpose[2]);
+        if (other != state().objects.end() && other->second.kind == ObjectKind::Array) {
+            if (const auto found = state().objects.find(receiver);
+                found != state().objects.end() && found->second.kind == ObjectKind::Set) {
+                for (const uint64_t value : other->second.values) {
+                    bool present = false;
+                    for (const uint64_t existing : found->second.values) {
+                        if (existing == value) {
+                            present = true;
+                            break;
+                        }
+                    }
+                    if (!present) found->second.values.push_back(value);
+                }
+            }
+        }
+        return core::Status::ok();
+    }
+    if (selector == "unionSet:") {
+        std::lock_guard lock(state().mutex);
+        const auto other = state().objects.find(frame.generalPurpose[2]);
+        if (other != state().objects.end() && other->second.kind == ObjectKind::Set) {
+            if (const auto found = state().objects.find(receiver);
+                found != state().objects.end() && found->second.kind == ObjectKind::Set) {
+                for (const uint64_t value : other->second.values) {
+                    bool present = false;
+                    for (const uint64_t existing : found->second.values) {
+                        if (existing == value) {
+                            present = true;
+                            break;
+                        }
+                    }
+                    if (!present) found->second.values.push_back(value);
+                }
+            }
+        }
+        return core::Status::ok();
+    }
+    if (selector == "removeObject:" || selector == "minusSet:") {
+        std::vector<uint64_t> removed;
+        if (selector == "removeObject:") {
+            removed.push_back(frame.generalPurpose[2]);
+        } else {
+            std::lock_guard lock(state().mutex);
+            if (const auto other = state().objects.find(frame.generalPurpose[2]);
+                other != state().objects.end() && other->second.kind == ObjectKind::Set) {
+                removed = other->second.values;
+            }
+        }
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() && found->second.kind == ObjectKind::Set) {
+            auto& values = found->second.values;
+            values.erase(std::remove_if(values.begin(), values.end(),
+                [&](uint64_t value) {
+                    if (selector == "removeObject:") {
+                        return foundationObjectsEqual(frame, value, removed.front());
+                    }
+                    for (const uint64_t candidate : removed) {
+                        if (value == candidate) return true;
+                    }
+                    return false;
+                }), values.end());
+        }
+        return core::Status::ok();
+    }
+    if (selector == "removeAllObjects") {
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() && found->second.kind == ObjectKind::Set) {
+            found->second.values.clear();
+        }
+        return core::Status::ok();
+    }
     handled = false;
     return core::Status::ok();
 }
 
 core::Status dispatchDictionaryMessage(
-    exec::AArch64GuestServiceCallFrame& frame,
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t receiver,
     const ObjectPayload& object, std::string_view selector, bool& handled) {
     handled = true;
-    if (selector == "init") return core::Status::ok();
+    if (selector == "init" || selector == "initWithCapacity:") {
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "countByEnumeratingWithState:objects:count:") {
+        std::vector<uint64_t> keys;
+        keys.reserve(object.keyedValues.size());
+        for (const auto& [key, value] : object.keyedValues) {
+            (void)value;
+            const uint64_t keyString = createString(key);
+            if (keyString != 0) keys.push_back(keyString);
+        }
+        return dispatchFastEnumeration(frame, keys);
+    }
+    if (selector == "initWithDictionary:") {
+        std::lock_guard lock(state().mutex);
+        const auto other = state().objects.find(frame.generalPurpose[2]);
+        if (other != state().objects.end() &&
+            other->second.kind == ObjectKind::Dictionary) {
+            if (const auto found = state().objects.find(receiver);
+                found != state().objects.end() &&
+                found->second.kind == ObjectKind::Dictionary) {
+                found->second.keyedValues = other->second.keyedValues;
+            }
+        }
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "copy" || selector == "copyWithZone:") {
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "mutableCopy" || selector == "mutableCopyWithZone:") {
+        frame.generalPurpose[0] = createDictionary(object.keyedValues);
+        return core::Status::ok();
+    }
     if (selector == "count") {
         frame.generalPurpose[0] = object.keyedValues.size();
         return core::Status::ok();
@@ -551,6 +2191,739 @@ core::Status dispatchDictionaryMessage(
             keys.push_back(string);
         }
         frame.generalPurpose[0] = createArray(std::move(keys));
+        return core::Status::ok();
+    }
+    if (selector == "allValues") {
+        std::vector<uint64_t> values;
+        values.reserve(object.keyedValues.size());
+        for (const auto& [key, value] : object.keyedValues) {
+            (void)key;
+            values.push_back(value);
+        }
+        frame.generalPurpose[0] = createArray(std::move(values));
+        return core::Status::ok();
+    }
+    if (selector == "setObject:forKey:" || selector == "setValue:forKey:") {
+        std::string key;
+        if (!win32FoundationStringValue(frame, frame.generalPurpose[3], key)) {
+            return core::Status::ok();
+        }
+        const uint64_t value = frame.generalPurpose[2];
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() && found->second.kind == ObjectKind::Dictionary) {
+            if (value == 0) found->second.keyedValues.erase(key);
+            else found->second.keyedValues.insert_or_assign(key, value);
+        }
+        return core::Status::ok();
+    }
+    if (selector == "removeObjectForKey:") {
+        std::string key;
+        if (!win32FoundationStringValue(frame, frame.generalPurpose[2], key)) {
+            return core::Status::ok();
+        }
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() && found->second.kind == ObjectKind::Dictionary) {
+            found->second.keyedValues.erase(key);
+        }
+        return core::Status::ok();
+    }
+    if (selector == "removeAllObjects") {
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() && found->second.kind == ObjectKind::Dictionary) {
+            found->second.keyedValues.clear();
+        }
+        return core::Status::ok();
+    }
+    if (selector == "addEntriesFromDictionary:" || selector == "setDictionary:") {
+        std::lock_guard lock(state().mutex);
+        const auto other = state().objects.find(frame.generalPurpose[2]);
+        if (other != state().objects.end() && other->second.kind == ObjectKind::Dictionary) {
+            if (const auto found = state().objects.find(receiver);
+                found != state().objects.end() && found->second.kind == ObjectKind::Dictionary) {
+                if (selector == "setDictionary:") found->second.keyedValues.clear();
+                for (const auto& [key, value] : other->second.keyedValues) {
+                    found->second.keyedValues.insert_or_assign(key, value);
+                }
+            }
+        }
+        return core::Status::ok();
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+core::Status dispatchBundleMessage(
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t receiver,
+    const ObjectPayload& object, std::string_view selector, bool& handled) {
+    handled = true;
+    if (selector == "init" || selector == "description") {
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "bundlePath") {
+        frame.generalPurpose[0] = createString(object.text);
+        return core::Status::ok();
+    }
+    if (selector == "bundleURL" || selector == "resourceURL" ||
+        selector == "executableURL" || selector == "builtInPlugInsURL" ||
+        selector == "privateFrameworksURL" || selector == "sharedFrameworksURL" ||
+        selector == "sharedSupportURL") {
+        std::filesystem::path path(object.text);
+        if (selector == "resourceURL") {
+            path = path / "Contents" / "Resources";
+            std::error_code error;
+            if (!std::filesystem::exists(path, error)) path = std::filesystem::path(object.text) / "Resources";
+        } else if (selector == "executableURL") {
+            std::string executable;
+            {
+                std::lock_guard lock(state().mutex);
+                if (object.text == state().bundlePath) executable = state().executablePath;
+            }
+            path = executable.empty()
+                ? path / "Contents" / "MacOS" / path.stem()
+                : std::filesystem::path(executable);
+        } else if (selector == "builtInPlugInsURL") {
+            path = path / "Contents" / "PlugIns";
+        } else if (selector == "privateFrameworksURL") {
+            path = path / "Contents" / "Frameworks";
+        } else if (selector == "sharedFrameworksURL") {
+            path = path / "Contents" / "SharedFrameworks";
+        } else if (selector == "sharedSupportURL") {
+            path = path / "Contents" / "SharedSupport";
+        }
+        frame.generalPurpose[0] = createURLObject(path.generic_string());
+        return core::Status::ok();
+    }
+    if (selector == "resourcePath") {
+        std::filesystem::path path(object.text);
+        std::filesystem::path resources = path / "Contents" / "Resources";
+        std::error_code error;
+        if (!std::filesystem::exists(resources, error)) {
+            resources = path / "Resources";
+        }
+        frame.generalPurpose[0] = createString(resources.generic_string());
+        return core::Status::ok();
+    }
+    if (selector == "executablePath") {
+        std::string executable;
+        {
+            std::lock_guard lock(state().mutex);
+            if (object.text == state().bundlePath) executable = state().executablePath;
+        }
+        if (executable.empty()) {
+            const std::filesystem::path path(object.text);
+            executable = (path / "Contents" / "MacOS" / path.stem()).generic_string();
+        }
+        frame.generalPurpose[0] = createString(std::move(executable));
+        return core::Status::ok();
+    }
+    if (selector == "bundleIdentifier") {
+        std::string identifier;
+        {
+            std::lock_guard lock(state().mutex);
+            if (object.text == state().bundlePath) identifier = state().bundleIdentifier;
+        }
+        if (identifier.empty()) {
+            std::filesystem::path plist(object.text);
+            std::filesystem::path candidate = plist / "Contents" / "Info.plist";
+            std::error_code error;
+            if (!std::filesystem::exists(candidate, error)) {
+                candidate = plist / "Resources" / "Info.plist";
+            }
+            if (!std::filesystem::exists(candidate, error)) {
+                candidate = plist / "Versions" / "A" / "Resources" / "Info.plist";
+            }
+            if (std::filesystem::exists(candidate, error)) {
+                const uint64_t token =
+                    readFoundationPlistDictionaryValue(candidate.string(),
+                                                       "CFBundleIdentifier");
+                (void)win32FoundationStringValue(frame, token, identifier);
+            }
+        }
+        frame.generalPurpose[0] = identifier.empty()
+            ? 0 : createString(std::move(identifier));
+        return core::Status::ok();
+    }
+    if (selector == "infoDictionary") {
+        std::filesystem::path plist(object.text);
+        std::filesystem::path candidate = plist / "Contents" / "Info.plist";
+        std::error_code error;
+        if (!std::filesystem::exists(candidate, error)) candidate = plist / "Info.plist";
+        const uint64_t dictionary = readFoundationPlistObject(candidate.string(), true);
+        frame.generalPurpose[0] = dictionary != 0 ? dictionary : createDictionary({});
+        return core::Status::ok();
+    }
+    if (selector == "objectForInfoDictionaryKey:") {
+        std::string key;
+        (void)win32FoundationStringValue(frame, frame.generalPurpose[2], key);
+        std::filesystem::path plist(object.text);
+        std::filesystem::path candidate = plist / "Contents" / "Info.plist";
+        std::error_code error;
+        if (!std::filesystem::exists(candidate, error)) candidate = plist / "Info.plist";
+        frame.generalPurpose[0] =
+            key.empty() ? 0 : readFoundationPlistDictionaryValue(candidate.string(), key);
+        return core::Status::ok();
+    }
+    if (selector == "pathForResource:ofType:" ||
+        selector == "pathForResource:ofType:inDirectory:") {
+        std::string name;
+        std::string type;
+        std::string directory;
+        (void)win32FoundationStringValue(frame, frame.generalPurpose[2], name);
+        if (frame.generalPurpose[3] != 0) {
+            (void)win32FoundationStringValue(frame, frame.generalPurpose[3], type);
+        }
+        if (selector == "pathForResource:ofType:inDirectory:" &&
+            frame.generalPurpose[4] != 0) {
+            (void)win32FoundationStringValue(frame, frame.generalPurpose[4], directory);
+        }
+        std::filesystem::path root(object.text);
+        std::filesystem::path resources = root / "Contents" / "Resources";
+        std::error_code error;
+        if (!std::filesystem::exists(resources, error)) {
+            resources = root / "Resources";
+        }
+        if (!directory.empty()) resources /= directory;
+        std::string filename = name;
+        if (!type.empty()) {
+            if (type.front() == '.') filename += type;
+            else filename += "." + type;
+        }
+        std::filesystem::path candidate = resources / filename;
+        if (!name.empty() && !std::filesystem::exists(candidate, error)) {
+            candidate = root / filename;
+        }
+        frame.generalPurpose[0] =
+            (!name.empty() && std::filesystem::exists(candidate, error))
+            ? createString(candidate.generic_string()) : 0;
+        return core::Status::ok();
+    }
+    if (selector == "localizedStringForKey:value:table:") {
+        frame.generalPurpose[0] = frame.generalPurpose[3] != 0
+            ? frame.generalPurpose[3] : frame.generalPurpose[2];
+        return core::Status::ok();
+    }
+    if (selector == "URLForResource:withExtension:" ||
+        selector == "URLForResource:withExtension:subdirectory:") {
+        std::string name;
+        std::string type;
+        std::string directory;
+        (void)win32FoundationStringValue(frame, frame.generalPurpose[2], name);
+        if (frame.generalPurpose[3] != 0) {
+            (void)win32FoundationStringValue(frame, frame.generalPurpose[3], type);
+        }
+        if (selector == "URLForResource:withExtension:subdirectory:" &&
+            frame.generalPurpose[4] != 0) {
+            (void)win32FoundationStringValue(frame, frame.generalPurpose[4], directory);
+        }
+        std::filesystem::path root(object.text);
+        std::filesystem::path resources = root / "Contents" / "Resources";
+        std::error_code error;
+        if (!std::filesystem::exists(resources, error)) resources = root / "Resources";
+        if (!directory.empty()) resources /= directory;
+        std::string filename = name;
+        if (!type.empty()) {
+            if (type.front() == '.') filename += type;
+            else filename += "." + type;
+        }
+        std::filesystem::path candidate = resources / filename;
+        if (!name.empty() && !std::filesystem::exists(candidate, error)) {
+            candidate = root / filename;
+        }
+        frame.generalPurpose[0] =
+            (!name.empty() && std::filesystem::exists(candidate, error))
+            ? createURLObject(candidate.generic_string()) : 0;
+        return core::Status::ok();
+    }
+    if (selector == "load" || selector == "isLoaded") {
+        frame.generalPurpose[0] = 1;
+        return core::Status::ok();
+    }
+    if (selector == "principalClass") {
+        frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }
+    if (selector == "developmentRegion") {
+        frame.generalPurpose[0] = createString("en");
+        return core::Status::ok();
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+core::Status dispatchNumberMessage(
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t receiver,
+    const ObjectPayload& object, std::string_view selector, bool& handled) {
+    handled = true;
+    if (selector == "init" || selector == "copy" || selector == "copyWithZone:" ||
+        selector == "retain" || selector == "autorelease") {
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "boolValue") {
+        const bool truthy = object.text == "1" || object.text == "true" ||
+            object.text == "YES" ||
+            std::strtod(object.text.c_str(), nullptr) != 0.0;
+        frame.generalPurpose[0] = truthy ? 1 : 0;
+        return core::Status::ok();
+    }
+    if (selector == "integerValue" || selector == "intValue" ||
+        selector == "longValue" || selector == "longLongValue" ||
+        selector == "shortValue" || selector == "charValue" ||
+        selector == "unsignedIntegerValue" ||
+        selector == "unsignedIntValue" || selector == "unsignedLongValue" ||
+        selector == "unsignedLongLongValue") {
+        if (object.text == "1" || object.text == "0") {
+            frame.generalPurpose[0] = object.text == "1" ? 1U : 0U;
+        } else {
+            const double number = std::strtod(object.text.c_str(), nullptr);
+            frame.generalPurpose[0] = static_cast<uint64_t>(
+                static_cast<int64_t>(number));
+        }
+        return core::Status::ok();
+    }
+    if (selector == "doubleValue" || selector == "floatValue") {
+        double value = std::strtod(object.text.c_str(), nullptr);
+        if (selector == "floatValue") value = static_cast<float>(value);
+        std::memcpy(&frame.vectors[0][0], &value, sizeof(double));
+        return core::Status::ok();
+    }
+    if (selector == "stringValue" || selector == "description") {
+        frame.generalPurpose[0] = createString(object.text);
+        return core::Status::ok();
+    }
+    if (selector == "isEqual:" || selector == "isEqualToNumber:") {
+        std::string other;
+        const uint64_t otherToken = frame.generalPurpose[2];
+        bool equal = false;
+        {
+            std::lock_guard lock(state().mutex);
+            if (const auto found = state().objects.find(otherToken);
+                found != state().objects.end() &&
+                found->second.kind == ObjectKind::Number) {
+                other = found->second.text;
+                equal = other == object.text ||
+                    std::strtod(other.c_str(), nullptr) ==
+                        std::strtod(object.text.c_str(), nullptr);
+            }
+        }
+        frame.generalPurpose[0] = equal ? 1 : 0;
+        return core::Status::ok();
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+core::Status dispatchDateMessage(
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t receiver,
+    const ObjectPayload& object, std::string_view selector, bool& handled) {
+    handled = true;
+    constexpr double kReferenceDateUnix = 978307200.0;
+    const auto readVector = [&frame]() {
+        double value = 0.0;
+        std::memcpy(&value, &frame.vectors[0][0], sizeof(value));
+        return value;
+    };
+    const auto writeVector = [&frame](double value) {
+        std::memcpy(&frame.vectors[0][0], &value, sizeof(value));
+        frame.vectors[0][1] = 0;
+    };
+    const auto otherDateValue = [&](uint64_t otherToken, double& out) {
+        std::lock_guard lock(state().mutex);
+        const auto found = state().objects.find(otherToken);
+        if (found == state().objects.end() ||
+            found->second.kind != ObjectKind::Date) return false;
+        out = found->second.scalarValue;
+        return true;
+    };
+    const auto setDateValue = [&](double value) {
+        std::lock_guard lock(state().mutex);
+        if (const auto found = state().objects.find(receiver);
+            found != state().objects.end() &&
+            found->second.kind == ObjectKind::Date) {
+            found->second.scalarValue = value;
+        }
+    };
+    if (selector == "init") {
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "initWithTimeIntervalSince1970:") {
+        setDateValue(readVector());
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "initWithTimeIntervalSinceReferenceDate:") {
+        setDateValue(kReferenceDateUnix + readVector());
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "initWithTimeIntervalSinceNow:") {
+        setDateValue(currentUnixTimeSeconds() + readVector());
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "copy" || selector == "copyWithZone:" ||
+        selector == "retain" || selector == "autorelease") {
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "timeIntervalSince1970") {
+        writeVector(object.scalarValue);
+        return core::Status::ok();
+    }
+    if (selector == "timeIntervalSinceReferenceDate") {
+        writeVector(object.scalarValue - kReferenceDateUnix);
+        return core::Status::ok();
+    }
+    if (selector == "timeIntervalSinceNow") {
+        writeVector(object.scalarValue - currentUnixTimeSeconds());
+        return core::Status::ok();
+    }
+    if (selector == "timeIntervalSinceDate:") {
+        double other = currentUnixTimeSeconds();
+        if (otherDateValue(frame.generalPurpose[2], other)) {
+            writeVector(object.scalarValue - other);
+        } else {
+            writeVector(0.0);
+        }
+        return core::Status::ok();
+    }
+    if (selector == "compare:" || selector == "isEqualToDate:" ||
+        selector == "isEqual:") {
+        double other = 0.0;
+        const bool valid = otherDateValue(frame.generalPurpose[2], other);
+        if (selector == "compare:") {
+            int64_t comparison = 0;
+            if (valid) {
+                comparison = object.scalarValue < other ? -1
+                           : object.scalarValue > other ? 1 : 0;
+            }
+            frame.generalPurpose[0] = static_cast<uint64_t>(comparison);
+        } else {
+            frame.generalPurpose[0] = valid && object.scalarValue == other ? 1U : 0U;
+        }
+        return core::Status::ok();
+    }
+    if (selector == "earlierDate:" || selector == "laterDate:") {
+        double other = 0.0;
+        if (!otherDateValue(frame.generalPurpose[2], other)) {
+            frame.generalPurpose[0] = receiver;
+            return core::Status::ok();
+        }
+        const bool chooseOther = selector == "earlierDate:"
+            ? other < object.scalarValue
+            : other > object.scalarValue;
+        frame.generalPurpose[0] = chooseOther ? frame.generalPurpose[2] : receiver;
+        return core::Status::ok();
+    }
+    if (selector == "description") {
+        char buffer[64]{};
+        std::snprintf(buffer, sizeof(buffer), "%.6f", object.scalarValue);
+        frame.generalPurpose[0] = createString(buffer);
+        return core::Status::ok();
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+core::Status dispatchFileManagerMessage(
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t receiver,
+    std::string_view selector, bool& handled) {
+    handled = true;
+    if (selector == "init") {
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    const auto pathFromToken = [&frame](uint64_t token) {
+        std::string text;
+        if (win32FoundationStringValue(frame, token, text)) {
+            return normalizeFoundationPath(std::move(text));
+        }
+        return normalizeFoundationPath(foundationObjectPath(token));
+    };
+    const auto clearError = [&frame](uint64_t errorPointer) {
+        if (errorPointer != 0) {
+            const uint64_t zero = 0;
+            if (auto* out = writableGuestBytes(frame, errorPointer, sizeof(zero));
+                out != nullptr) {
+                std::memcpy(out, &zero, sizeof(zero));
+            }
+        }
+    };
+    if (selector == "fileExistsAtPath:") {
+        const std::string path = pathFromToken(frame.generalPurpose[2]);
+        std::error_code error;
+        const bool exists = !path.empty() &&
+            std::filesystem::exists(std::filesystem::path(path), error);
+        frame.generalPurpose[0] = exists ? 1U : 0U;
+        return core::Status::ok();
+    }
+    if (selector == "fileExistsAtPath:isDirectory:") {
+        const std::string path = pathFromToken(frame.generalPurpose[2]);
+        std::error_code error;
+        const auto status = !path.empty()
+            ? std::filesystem::status(std::filesystem::path(path), error)
+            : std::filesystem::file_status{};
+        const bool exists = !error && std::filesystem::exists(status);
+        const bool directory = exists && std::filesystem::is_directory(status);
+        if (const uint64_t outPointer = frame.generalPurpose[3]; outPointer != 0) {
+            if (auto* out = writableGuestBytes(frame, outPointer, 1);
+                out != nullptr) {
+                *out = directory ? 1U : 0U;
+            }
+        }
+        frame.generalPurpose[0] = exists ? 1U : 0U;
+        return core::Status::ok();
+    }
+    if (selector == "isReadableFileAtPath:" ||
+        selector == "isWritableFileAtPath:" ||
+        selector == "isDeletableFileAtPath:") {
+        const std::string path = pathFromToken(frame.generalPurpose[2]);
+        std::error_code error;
+        const bool exists = !path.empty() &&
+            std::filesystem::exists(std::filesystem::path(path), error);
+        frame.generalPurpose[0] = exists ? 1U : 0U;
+        return core::Status::ok();
+    }
+    if (selector == "contentsOfDirectoryAtPath:error:") {
+        const std::string path = pathFromToken(frame.generalPurpose[2]);
+        clearError(frame.generalPurpose[3]);
+        std::error_code error;
+        std::vector<uint64_t> names;
+        if (!path.empty()) {
+            std::filesystem::directory_iterator iterator(
+                std::filesystem::path(path), error);
+            if (!error) {
+                for (const auto end = std::filesystem::directory_iterator();
+                     iterator != end; iterator.increment(error)) {
+                    if (error) break;
+                    const std::string name =
+                        iterator->path().filename().generic_string();
+                    const uint64_t token = createString(name);
+                    if (token == 0) break;
+                    names.push_back(token);
+                }
+            }
+        }
+        frame.generalPurpose[0] =
+            error ? 0 : createArray(std::move(names));
+        return core::Status::ok();
+    }
+    if (selector == "removeItemAtPath:error:") {
+        const std::string path = pathFromToken(frame.generalPurpose[2]);
+        clearError(frame.generalPurpose[3]);
+        std::error_code error;
+        const bool removed = !path.empty() &&
+            std::filesystem::remove_all(std::filesystem::path(path), error) > 0;
+        frame.generalPurpose[0] = removed && !error ? 1U : 0U;
+        return core::Status::ok();
+    }
+    if (selector == "createDirectoryAtPath:withIntermediateDirectories:attributes:error:") {
+        const std::string path = pathFromToken(frame.generalPurpose[2]);
+        const bool intermediate = frame.generalPurpose[3] != 0;
+        clearError(frame.generalPurpose[5]);
+        std::error_code error;
+        bool created = false;
+        if (!path.empty()) {
+            created = intermediate
+                ? std::filesystem::create_directories(std::filesystem::path(path), error)
+                : std::filesystem::create_directory(std::filesystem::path(path), error);
+        }
+        frame.generalPurpose[0] = created && !error ? 1U : 0U;
+        return core::Status::ok();
+    }
+    if (selector == "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:") {
+        const std::string urlPath = foundationObjectPath(frame.generalPurpose[2]);
+        clearError(frame.generalPurpose[6]);
+        if (urlPath.empty()) {
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }
+        std::error_code error;
+        std::vector<uint64_t> urls;
+        std::filesystem::directory_iterator iterator(
+            std::filesystem::path(normalizeFoundationPath(urlPath)), error);
+        if (!error) {
+            for (const auto end = std::filesystem::directory_iterator();
+                 iterator != end; iterator.increment(error)) {
+                if (error) break;
+                const uint64_t token = createURLObject(
+                    iterator->path().generic_string());
+                if (token == 0) break;
+                urls.push_back(token);
+            }
+        }
+        frame.generalPurpose[0] =
+            error ? 0 : createArray(std::move(urls));
+        return core::Status::ok();
+    }
+    if (selector == "currentDirectoryPath") {
+        std::error_code error;
+        const auto current = std::filesystem::current_path(error);
+        frame.generalPurpose[0] = error
+            ? createString("/")
+            : createString(normalizeFoundationPath(current.generic_string()));
+        return core::Status::ok();
+    }
+    if (selector == "changeCurrentDirectoryPath:") {
+        const std::string path = pathFromToken(frame.generalPurpose[2]);
+        std::error_code error;
+        if (!path.empty()) std::filesystem::current_path(
+            std::filesystem::path(path), error);
+        frame.generalPurpose[0] = !error ? 1U : 0U;
+        return core::Status::ok();
+    }
+    if (selector == "destinationOfSymbolicLinkAtPath:error:") {
+        const std::string path = pathFromToken(frame.generalPurpose[2]);
+        clearError(frame.generalPurpose[3]);
+        std::error_code error;
+        if (!path.empty()) {
+            const auto target = std::filesystem::read_symlink(
+                std::filesystem::path(path), error);
+            if (!error) {
+                frame.generalPurpose[0] =
+                    createString(normalizeFoundationPath(target.generic_string()));
+                return core::Status::ok();
+            }
+        }
+        frame.generalPurpose[0] = 0;
+        return core::Status::ok();
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+core::Status dispatchURLMessage(
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t receiver,
+    const ObjectPayload& object, std::string_view selector, bool& handled) {
+    handled = true;
+    if (selector == "init" || selector == "copy" || selector == "copyWithZone:") {
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "path" || selector == "relativePath" ||
+        selector == "description" || selector == "absoluteString") {
+        std::string text = object.text;
+        if (selector == "absoluteString" &&
+            !text.starts_with("file://") && !text.empty() &&
+            (text.front() == '/' || (text.size() > 1 && text[1] == ':'))) {
+            text = "file://" + text;
+        }
+        frame.generalPurpose[0] = createString(std::move(text));
+        return core::Status::ok();
+    }
+    if (selector == "isFileURL") {
+        const bool file = !object.text.empty() &&
+            (object.text.front() == '/' ||
+             (object.text.size() > 1 && object.text[1] == ':'));
+        frame.generalPurpose[0] = file ? 1 : 0;
+        return core::Status::ok();
+    }
+    if (selector == "lastPathComponent") {
+        frame.generalPurpose[0] = createString(
+            std::filesystem::path(object.text).filename().generic_string());
+        return core::Status::ok();
+    }
+    if (selector == "pathExtension") {
+        frame.generalPurpose[0] = createString(
+            std::filesystem::path(object.text).extension().string().erase(0, 1));
+        return core::Status::ok();
+    }
+    if (selector == "URLByAppendingPathComponent:" ||
+        selector == "URLByAppendingPathComponent:isDirectory:" ||
+        selector == "URLByAppendingPathExtension:") {
+        std::string component;
+        (void)win32FoundationStringValue(frame, frame.generalPurpose[2], component);
+        std::filesystem::path path(object.text);
+        if (selector == "URLByAppendingPathExtension:") path += "." + component;
+        else path /= component;
+        frame.generalPurpose[0] = createURLObject(path.generic_string());
+        return core::Status::ok();
+    }
+    if (selector == "URLByDeletingLastPathComponent" ||
+        selector == "URLByDeletingPathExtension") {
+        std::filesystem::path path(object.text);
+        if (selector == "URLByDeletingLastPathComponent") path = path.parent_path();
+        else path = path.replace_extension();
+        frame.generalPurpose[0] = createURLObject(path.generic_string());
+        return core::Status::ok();
+    }
+    if (selector == "standardizedFileURL" || selector == "standardizedURL") {
+        std::filesystem::path path(object.text);
+        frame.generalPurpose[0] = createURLObject(path.lexically_normal().generic_string());
+        return core::Status::ok();
+    }
+    if (selector == "checkResourceIsReachableAndReturnError:") {
+        std::error_code error;
+        const bool exists = !object.text.empty() &&
+            std::filesystem::exists(std::filesystem::path(object.text), error);
+        frame.generalPurpose[0] = exists ? 1 : 0;
+        return core::Status::ok();
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+core::Status dispatchMapTableMessage(
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t receiver,
+    std::string_view selector, bool& handled) {
+    handled = true;
+    if (selector == "init" || selector == "initWithKeyOptions:valueOptions:capacity:") {
+        frame.generalPurpose[0] = receiver;
+        return core::Status::ok();
+    }
+    if (selector == "count") {
+        std::lock_guard lock(state().mutex);
+        const auto table = state().mapTables.find(receiver);
+        frame.generalPurpose[0] = table == state().mapTables.end()
+            ? 0 : table->second.entries.size();
+        return core::Status::ok();
+    }
+    if (selector == "objectForKey:") {
+        const uint64_t key = frame.generalPurpose[2];
+        std::lock_guard lock(state().mutex);
+        uint64_t value = 0;
+        const auto table = state().mapTables.find(receiver);
+        if (table != state().mapTables.end()) {
+            for (const auto& entry : table->second.entries) {
+                if (entry.first == key) { value = entry.second; break; }
+            }
+        }
+        frame.generalPurpose[0] = value;
+        return core::Status::ok();
+    }
+    if (selector == "setObject:forKey:") {
+        const uint64_t value = frame.generalPurpose[2];
+        const uint64_t key = frame.generalPurpose[3];
+        std::lock_guard lock(state().mutex);
+        auto& entries = state().mapTables[receiver].entries;
+        const auto found = std::find_if(entries.begin(), entries.end(),
+            [&](const auto& entry) { return entry.first == key; });
+        if (value == 0) {
+            if (found != entries.end()) entries.erase(found);
+        } else if (found != entries.end()) {
+            found->second = value;
+        } else {
+            entries.emplace_back(key, value);
+        }
+        return core::Status::ok();
+    }
+    if (selector == "removeObjectForKey:") {
+        const uint64_t key = frame.generalPurpose[2];
+        std::lock_guard lock(state().mutex);
+        auto& entries = state().mapTables[receiver].entries;
+        entries.erase(std::remove_if(entries.begin(), entries.end(),
+            [&](const auto& entry) { return entry.first == key; }),
+            entries.end());
+        return core::Status::ok();
+    }
+    if (selector == "removeAllObjects") {
+        std::lock_guard lock(state().mutex);
+        state().mapTables[receiver].entries.clear();
         return core::Status::ok();
     }
     handled = false;
@@ -589,6 +2962,72 @@ core::Status dispatchProcessInfoMessage(
         std::memcpy(destination, version.data(), sizeof(version));
         return core::Status::ok();
     }
+    if (selector == "operatingSystemVersionString") {
+        frame.generalPurpose[0] = createString("Version 26.0 (Build 27C)");
+        return core::Status::ok();
+    }
+    if (selector == "systemUptime") {
+        const double seconds = std::chrono::duration<double>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        std::memcpy(&frame.vectors[0][0], &seconds, sizeof(seconds));
+        return core::Status::ok();
+    }
+    if (selector == "processorCount" || selector == "activeProcessorCount") {
+        const unsigned count = std::thread::hardware_concurrency();
+        frame.generalPurpose[0] = count == 0 ? 4U : count;
+        return core::Status::ok();
+    }
+    if (selector == "physicalMemory") {
+        frame.generalPurpose[0] = 16ULL * 1024ULL * 1024ULL * 1024ULL;
+        return core::Status::ok();
+    }
+    if (selector == "processIdentifier") {
+        frame.generalPurpose[0] = 1;
+        return core::Status::ok();
+    }
+    if (selector == "hostName" || selector == "globallyUniqueString") {
+        frame.generalPurpose[0] = createString(
+            selector == "hostName" ? "localhost" : "Mosaic-1");
+        return core::Status::ok();
+    }
+    if (selector == "arguments") {
+        frame.generalPurpose[0] = createArray({processNameObject()});
+        return core::Status::ok();
+    }
+    handled = false;
+    return core::Status::ok();
+}
+
+core::Status dispatchThreadMessage(
+    exec::AArch64GuestServiceCallFrame& frame, std::string_view selector, bool& handled) {
+    handled = true;
+    if (selector == "init") return core::Status::ok();
+    if (selector == "threadDictionary") {
+        frame.generalPurpose[0] = threadDictionaryObject();
+        if (frame.generalPurpose[0] == 0) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "NSThread threadDictionary allocation failed");
+        }
+        return core::Status::ok();
+    }
+    if (selector == "isMainThread") {
+        frame.generalPurpose[0] = 1;
+        return core::Status::ok();
+    }
+    if (selector == "name") {
+        frame.generalPurpose[0] = processNameObject();
+        return core::Status::ok();
+    }
+    if (selector == "description" || selector == "debugDescription") {
+        frame.generalPurpose[0] = processNameObject();
+        if (frame.generalPurpose[0] == 0) {
+            frame.generalPurpose[0] = createString("NSThread");
+        }
+        return core::Status::ok();
+    }
+    if (selector == "setName:") {
+        return core::Status::ok();
+    }
     handled = false;
     return core::Status::ok();
 }
@@ -603,43 +3042,144 @@ core::Status dispatchUserDefaultsMessage(
         frame.generalPurpose[0] = 1;
         return core::Status::ok();
     }
+    if (selector == "registerDefaults:") {
+        const uint64_t dictionaryToken = frame.generalPurpose[2];
+        if (dictionaryToken == 0) return core::Status::ok();
+        std::lock_guard lock(state().mutex);
+        const auto dictionary = state().objects.find(dictionaryToken);
+        if (dictionary == state().objects.end() ||
+            dictionary->second.kind != ObjectKind::Dictionary) {
+            return core::Status::ok();
+        }
+        const auto values = dictionary->second.keyedValues;
+        for (const auto& [registeredKey, value] : values) {
+            if (state().defaultObjects.contains(registeredKey) ||
+                state().defaultScalars.contains(registeredKey) ||
+                state().defaultDoubles.contains(registeredKey)) {
+                continue;
+            }
+            state().defaultObjects.insert_or_assign(registeredKey, value);
+        }
+        return core::Status::ok();
+    }
 
     std::string key;
     if (selector == "objectForKey:" || selector == "stringForKey:" ||
+        selector == "arrayForKey:" || selector == "dictionaryForKey:" ||
         selector == "boolForKey:" || selector == "integerForKey:" ||
+        selector == "doubleForKey:" || selector == "floatForKey:" ||
         selector == "removeObjectForKey:") {
         if (!defaultsKey(frame, frame.generalPurpose[2], key)) {
             frame.generalPurpose[0] = 0;
+            if (selector == "doubleForKey:" || selector == "floatForKey:") {
+                double zero = 0.0;
+                std::memcpy(&frame.vectors[0][0], &zero, sizeof(zero));
+                frame.vectors[0][1] = 0;
+            }
             return core::Status::ok();
         }
         std::lock_guard lock(state().mutex);
         if (selector == "removeObjectForKey:") {
             state().defaultObjects.erase(key);
             state().defaultScalars.erase(key);
+            state().defaultDoubles.erase(key);
             return core::Status::ok();
         }
-        if (selector == "objectForKey:" || selector == "stringForKey:") {
+        if (selector == "objectForKey:" || selector == "stringForKey:" ||
+            selector == "arrayForKey:" || selector == "dictionaryForKey:") {
             const auto found = state().defaultObjects.find(key);
             frame.generalPurpose[0] = found == state().defaultObjects.end() ? 0 : found->second;
+        } else if (selector == "doubleForKey:" || selector == "floatForKey:") {
+            double value = 0.0;
+            if (const auto found = state().defaultDoubles.find(key);
+                found != state().defaultDoubles.end()) {
+                value = found->second;
+            } else if (const auto scalar = state().defaultScalars.find(key);
+                       scalar != state().defaultScalars.end()) {
+                value = static_cast<double>(scalar->second);
+            } else if (const auto object = state().defaultObjects.find(key);
+                       object != state().defaultObjects.end()) {
+                if (const auto payload = state().objects.find(object->second);
+                    payload != state().objects.end()) {
+                    if (payload->second.kind == ObjectKind::Number) {
+                        value = std::strtod(payload->second.text.c_str(), nullptr);
+                    } else if (payload->second.kind == ObjectKind::String) {
+                        value = std::strtod(payload->second.text.c_str(), nullptr);
+                    }
+                }
+            }
+            std::memcpy(&frame.vectors[0][0], &value, sizeof(value));
+            frame.vectors[0][1] = 0;
         } else {
-            const auto found = state().defaultScalars.find(key);
-            frame.generalPurpose[0] = found == state().defaultScalars.end() ? 0 : found->second;
+            if (const auto found = state().defaultScalars.find(key);
+                found != state().defaultScalars.end()) {
+                frame.generalPurpose[0] = found->second;
+            } else if (const auto found = state().defaultDoubles.find(key);
+                       found != state().defaultDoubles.end()) {
+                frame.generalPurpose[0] = static_cast<uint64_t>(
+                    static_cast<int64_t>(found->second));
+            } else {
+                uint64_t result = 0;
+                if (const auto object = state().defaultObjects.find(key);
+                    object != state().defaultObjects.end()) {
+                    if (const auto payload = state().objects.find(object->second);
+                        payload != state().objects.end()) {
+                        if (payload->second.kind == ObjectKind::Number) {
+                            if (selector == "boolForKey:") {
+                                result = (payload->second.text == "1" ||
+                                          payload->second.text == "true" ||
+                                          payload->second.text == "YES" ||
+                                          std::strtod(payload->second.text.c_str(),
+                                                      nullptr) != 0.0) ? 1U : 0U;
+                            } else {
+                                result = static_cast<uint64_t>(
+                                    std::strtoll(payload->second.text.c_str(),
+                                                 nullptr, 10));
+                            }
+                        } else if (payload->second.kind == ObjectKind::String) {
+                            if (selector == "boolForKey:") {
+                                result = (payload->second.text == "YES" ||
+                                          payload->second.text == "true" ||
+                                          payload->second.text == "1") ? 1U : 0U;
+                            } else {
+                                result = static_cast<uint64_t>(std::strtoll(
+                                    payload->second.text.c_str(), nullptr, 10));
+                            }
+                        }
+                    }
+                }
+                frame.generalPurpose[0] = result;
+            }
         }
         return core::Status::ok();
     }
 
     if (selector == "setObject:forKey:" || selector == "setBool:forKey:" ||
-        selector == "setInteger:forKey:") {
-        if (!defaultsKey(frame, frame.generalPurpose[3], key))
+        selector == "setInteger:forKey:" || selector == "setDouble:forKey:" ||
+        selector == "setFloat:forKey:") {
+        auto keyToken = frame.generalPurpose[3];
+        if (selector == "setDouble:forKey:" || selector == "setFloat:forKey:") {
+            // ObjC arm64 passes the scalar in v0 and the key in x2.
+            keyToken = frame.generalPurpose[2];
+        }
+        if (!defaultsKey(frame, keyToken, key))
             return core::Status::ok();
         std::lock_guard lock(state().mutex);
         if (selector == "setObject:forKey:") {
             if (frame.generalPurpose[2] == 0) state().defaultObjects.erase(key);
             else state().defaultObjects.insert_or_assign(key, frame.generalPurpose[2]);
             state().defaultScalars.erase(key);
+            state().defaultDoubles.erase(key);
+        } else if (selector == "setDouble:forKey:" || selector == "setFloat:forKey:") {
+            double value = 0.0;
+            std::memcpy(&value, &frame.vectors[0][0], sizeof(value));
+            state().defaultDoubles.insert_or_assign(key, value);
+            state().defaultScalars.erase(key);
+            state().defaultObjects.erase(key);
         } else {
             state().defaultScalars.insert_or_assign(key, frame.generalPurpose[2]);
             state().defaultObjects.erase(key);
+            state().defaultDoubles.erase(key);
         }
         return core::Status::ok();
     }
@@ -652,6 +3192,10 @@ core::Status dispatchUserDefaultsMessage(
 
 uint64_t win32FoundationStringConstant(std::string_view text) {
     return createString(std::string(text));
+}
+
+uint64_t win32FoundationCreateNumberObject(std::string_view text) {
+    return createNumberObject(std::string(text));
 }
 
 namespace {
@@ -1012,6 +3556,112 @@ uint64_t win32FoundationEmptyDictionary() {
     return createDictionary({});
 }
 
+Win32FoundationObjectCategory win32FoundationObjectCategory(
+    uint64_t objectToken) noexcept {
+    std::lock_guard lock(state().mutex);
+    const auto found = state().objects.find(objectToken);
+    if (found == state().objects.end()) {
+        return Win32FoundationObjectCategory::None;
+    }
+    switch (found->second.kind) {
+        case ObjectKind::String: return Win32FoundationObjectCategory::String;
+        case ObjectKind::Array: return Win32FoundationObjectCategory::Array;
+        case ObjectKind::Dictionary:
+            return Win32FoundationObjectCategory::Dictionary;
+        default: return Win32FoundationObjectCategory::Other;
+    }
+}
+
+size_t win32FoundationArrayCount(uint64_t objectToken) noexcept {
+    std::lock_guard lock(state().mutex);
+    const auto found = state().objects.find(objectToken);
+    if (found == state().objects.end() ||
+        found->second.kind != ObjectKind::Array) {
+        return 0;
+    }
+    return found->second.values.size();
+}
+
+bool win32FoundationArrayValue(uint64_t objectToken, size_t index,
+                               uint64_t& out) noexcept {
+    std::lock_guard lock(state().mutex);
+    const auto found = state().objects.find(objectToken);
+    if (found == state().objects.end() ||
+        found->second.kind != ObjectKind::Array ||
+        index >= found->second.values.size()) {
+        return false;
+    }
+    out = found->second.values[index];
+    return true;
+}
+
+bool win32FoundationDictionaryTextValue(uint64_t objectToken,
+                                        std::string_view key,
+                                        uint64_t& out) noexcept {
+    std::lock_guard lock(state().mutex);
+    const auto found = state().objects.find(objectToken);
+    if (found == state().objects.end() ||
+        found->second.kind != ObjectKind::Dictionary) {
+        return false;
+    }
+    const auto value = found->second.keyedValues.find(std::string(key));
+    if (value == found->second.keyedValues.end()) return false;
+    out = value->second;
+    return true;
+}
+
+namespace {
+
+// Swift's String._bridgeToObjectiveCImpl returns either __SharedStringStorage
+// or __StringStorage, which are Objective-C-visible Swift classes (not
+// Foundation host objects). Their first word is the Swift class metadata;
+// ASCII/immortal storage carries the code-unit count in the low 48 bits of
+// countAndFlags with bit 63 set, and exposes contiguous UTF-8 bytes directly.
+bool readSwiftNativeStringView(
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t objectToken,
+    std::string& out, uint64_t& utf8Address) {
+    if (objectToken == 0) return false;
+    uint64_t isa = 0;
+    if (!readGuestScalar(frame, objectToken, isa) || isa == 0) return false;
+    std::string className;
+    if (!objc::windowsRuntimeClassName(isa, className)) return false;
+    const bool shared =
+        className.find("__SharedStringStorage") != std::string::npos;
+    const bool storage =
+        className.find("__StringStorage") != std::string::npos;
+    if (!shared && !storage) return false;
+
+    uint64_t countAndFlags = 0;
+    if (!readGuestScalar(frame, objectToken + (shared ? 0x20U : 0x18U),
+                         countAndFlags)) {
+        return false;
+    }
+    if ((countAndFlags & (uint64_t{1} << 63)) == 0) return false;
+    const uint64_t length = countAndFlags & 0x0000ffffffffffffULL;
+    if (length > (1U << 24)) return false;
+
+    uint64_t bytesAddress = objectToken + 0x20U;
+    if (shared) {
+        if (!readGuestScalar(frame, objectToken + 0x18U, bytesAddress) ||
+            bytesAddress == 0) {
+            return false;
+        }
+    }
+    if (length != 0) {
+        const auto* bytes = readableGuestBytes(
+            frame, bytesAddress, static_cast<size_t>(length));
+        if (bytes == nullptr) return false;
+        out.assign(reinterpret_cast<const char*>(bytes),
+                   static_cast<size_t>(length));
+    } else {
+        out.clear();
+    }
+    utf8Address = bytesAddress;
+    return true;
+}
+
+}  // namespace
+
 bool win32FoundationStringValue(
     const exec::AArch64GuestServiceCallFrame& frame,
     uint64_t objectToken, std::string& out) {
@@ -1023,6 +3673,10 @@ bool win32FoundationStringValue(
             out = found->second.text;
             return true;
         }
+    }
+    uint64_t swiftUtf8Address = 0;
+    if (readSwiftNativeStringView(frame, objectToken, out, swiftUtf8Address)) {
+        return true;
     }
     const auto* header = readableGuestBytes(frame, objectToken, 32);
     if (header == nullptr) return false;
@@ -1045,6 +3699,59 @@ void win32FoundationSetProcessName(std::string_view processName) {
     state().processEnvironment = 0;
 }
 
+void win32FoundationSetApplicationContext(std::string_view bundlePath,
+                                          std::string_view executablePath,
+                                          std::string_view bundleIdentifier) {
+    std::lock_guard lock(state().mutex);
+    state().bundlePath = normalizeFoundationPath(std::string(bundlePath));
+    state().executablePath = normalizeFoundationPath(std::string(executablePath));
+    state().bundleIdentifier = std::string(bundleIdentifier);
+    state().mainBundle = 0;
+    state().bundlesByPath.clear();
+}
+
+void win32FoundationSetGuestFunctionCallback(
+    Win32FoundationGuestCallback callback) {
+    std::lock_guard lock(gFoundationGuestCallbackMutex);
+    gFoundationGuestCallback = std::move(callback);
+}
+
+core::Status win32FoundationPrepareHostClass(std::string_view className,
+                                             void* hostClass) {
+    if (hostClass == nullptr) return core::Status::ok();
+    const auto addStub = [&](bool classMethod, std::string_view selector,
+                             std::string_view types, bool returnSelf) {
+        return objc::addWindowsHostMethodStub(
+            hostClass, classMethod, objc::internSelector(selector), types,
+            returnSelf);
+    };
+    if (className == "NSAppleEventManager") {
+        auto status = addStub(false,
+            "dispatchRawAppleEvent:withRawReply:handlerRefCon:",
+            "v@:@@^v", false);
+        if (!status) return status;
+    } else if (className == "NSBundle") {
+        auto status = addStub(true, "bundleForClass:", "@@:", true);
+        if (!status) return status;
+    } else if (className == "NSView") {
+        auto status = addStub(true, "clipsToBounds", "c@:", false);
+        if (!status) return status;
+    } else if (className == "NSNotificationCenter") {
+        for (const auto& [selector, types] : {
+                 std::pair<std::string_view, std::string_view>{
+                     "addObserver:selector:name:object:", "v@:@@@@"},
+                 {"addObserverForName:object:queue:usingBlock:", "@@:@@@"},
+                 {"removeObserver:", "v@:@"},
+                 {"removeObserver:name:object:", "v@:@@@"},
+                 {"postNotificationName:object:", "v@:@@"},
+                 {"postNotificationName:object:userInfo:", "v@:@@@"}}) {
+            auto status = addStub(false, selector, types, false);
+            if (!status) return status;
+        }
+    }
+    return core::Status::ok();
+}
+
 Win32FoundationRuntimeData win32FoundationRuntimeData() noexcept {
     auto& value = state();
     return {reinterpret_cast<uint64_t>(value.stringArena.data()),
@@ -1061,7 +3768,26 @@ bool allocateWin32FoundationObject(uint64_t classToken,
 
     if (*kind == ObjectKind::String) objectToken = createString({});
     else if (*kind == ObjectKind::Array) objectToken = createArray({});
+    else if (*kind == ObjectKind::Set) {
+        objectToken = createSet({},
+            classToken == reinterpret_cast<uint64_t>(state().nsMutableSetClass));
+    }
     else if (*kind == ObjectKind::Dictionary) objectToken = createDictionary({});
+    else if (*kind == ObjectKind::MapTable) objectToken = createMapTable();
+    else if (*kind == ObjectKind::Bundle) objectToken = createBundleObject({});
+    else if (*kind == ObjectKind::URL) objectToken = createURLObject({});
+    else if (*kind == ObjectKind::Number) objectToken = createNumberObject("0");
+    else if (*kind == ObjectKind::Date) objectToken = createDateObject(currentUnixTimeSeconds());
+    else if (*kind == ObjectKind::FileManager) {
+        void* object = objc::createWindowsHostObject(
+            state().nsFileManagerClass);
+        objectToken = reinterpret_cast<uint64_t>(object);
+        if (objectToken != 0) {
+            std::lock_guard lock(state().mutex);
+            state().objects.emplace(objectToken,
+                                    ObjectPayload{ObjectKind::FileManager});
+        }
+    }
     else if (*kind == ObjectKind::UserDefaults || *kind == ObjectKind::ProcessInfo) {
         void* object = objc::createWindowsHostObject(
             reinterpret_cast<void*>(classToken));
@@ -1081,12 +3807,55 @@ bool allocateWin32FoundationObject(uint64_t classToken,
     }
     return objectToken != 0;
 }
+core::Status dispatchWin32FoundationSuperMessage(
+    exec::AArch64GuestServiceCallFrame& frame,
+    uint64_t superClassToken, bool& handled) {
+    handled = false;
+    const auto kind = classKind(superClassToken);
+    if (!kind.has_value()) return core::Status::ok();
+    const uint64_t receiver = frame.generalPurpose[0];
+    const std::string_view selector = objc::selectorName(frame.generalPurpose[1]);
+    if (*kind == ObjectKind::Generic) {
+        if (selector == "init") {
+            frame.generalPurpose[0] = receiver;
+            handled = true;
+            return core::Status::ok();
+        }
+        if (selector == "dealloc" || selector == "release" ||
+            selector == "autorelease" || selector == "retain") {
+            frame.generalPurpose[0] = receiver;
+            handled = true;
+            return core::Status::ok();
+        }
+    }
+    return core::Status::ok();
+}
+
 core::Status dispatchWin32FoundationMessage(
     exec::AArch64GuestServiceCallFrame& frame,
     bool& handled) {
     handled = false;
     const uint64_t receiver = frame.generalPurpose[0];
     const std::string_view selector = objc::selectorName(frame.generalPurpose[1]);
+    if (std::getenv("MOSAIC_TRACE_FOUNDATION") != nullptr) {
+        std::fprintf(stderr, "[MosaicFM] recv=0x%llx sel=%.*s\n",
+                     static_cast<unsigned long long>(receiver),
+                     static_cast<int>(selector.size()), selector.data());
+        std::fflush(stderr);
+    }
+
+    if ((selector == "willChangeValueForKey:" ||
+         selector == "didChangeValueForKey:") &&
+        !objc::resolveMethod(receiver, frame.generalPurpose[1], true)
+             .has_value()) {
+        std::string receiverClassName;
+        if (objc::isWindowsHostClass(reinterpret_cast<void*>(receiver)) ||
+            objc::windowsRuntimeClassName(receiver, receiverClassName)) {
+            frame.generalPurpose[0] = receiver;
+            handled = true;
+            return core::Status::ok();
+        }
+    }
 
     if (const auto kind = classKind(receiver); kind.has_value()) {
         return dispatchClassMessage(frame, *kind, selector, handled);
@@ -1103,32 +3872,60 @@ core::Status dispatchWin32FoundationMessage(
         }
     }
     if (!tracked) {
-        // NSString constants live in the guest's __cfstring section as
-        // {isa, flags, cString, length}. The isa slot is a relocated
-        // CFConstantStringClassReference data import, so compare it against
-        // the host class instead of expecting an object-map entry.
-        uint64_t isa = 0;
-        auto& value = state();
-        if (!readGuestScalar(frame, receiver, isa) ||
-            value.nsConstantStringClass == nullptr ||
-            isa != reinterpret_cast<uint64_t>(value.nsConstantStringClass)) {
-            return core::Status::ok();
+        uint64_t hostClass = 0;
+        std::string receiverClassName;
+        if (objc::windowsHostObjectClass(receiver, hostClass) &&
+            objc::isWindowsHostClass(reinterpret_cast<void*>(hostClass)) &&
+            objc::windowsRuntimeClassName(hostClass, receiverClassName) &&
+            (receiverClassName == "NSRecursiveLock" ||
+             receiverClassName == "NSLock")) {
+            if (selector == "init" || selector == "lock" ||
+                selector == "unlock" || selector == "setName:") {
+                frame.generalPurpose[0] = receiver;
+                handled = true;
+                return core::Status::ok();
+            }
+            if (selector == "tryLock" || selector == "lockBeforeDate:") {
+                frame.generalPurpose[0] = 1;
+                handled = true;
+                return core::Status::ok();
+            }
         }
-        uint64_t bytes = 0;
-        int64_t length = 0;
-        if (!readGuestScalar(frame, receiver + 2U * sizeof(uint64_t), bytes) ||
-            !readGuestScalar(frame, receiver + 3U * sizeof(uint64_t), length) ||
-            length < 0 || length > (1 << 20)) {
-            return core::Status::ok();
-        }
-        payload.kind = ObjectKind::String;
-        payload.utf8Address = bytes;
-        if (bytes != 0) {
-            if (const auto* text = readableGuestBytes(
-                    frame, bytes, static_cast<size_t>(length));
-                text != nullptr) {
-                payload.text.assign(reinterpret_cast<const char*>(text),
-                                    static_cast<size_t>(length));
+        std::string swiftText;
+        uint64_t swiftUtf8Address = 0;
+        if (readSwiftNativeStringView(frame, receiver, swiftText,
+                                      swiftUtf8Address)) {
+            payload.kind = ObjectKind::String;
+            payload.text = std::move(swiftText);
+            payload.utf8Address = swiftUtf8Address;
+        } else {
+            // NSString constants live in the guest's __cfstring section as
+            // {isa, flags, cString, length}. The isa slot is a relocated
+            // CFConstantStringClassReference data import, so compare it against
+            // the host class instead of expecting an object-map entry.
+            uint64_t isa = 0;
+            auto& value = state();
+            if (!readGuestScalar(frame, receiver, isa) ||
+                value.nsConstantStringClass == nullptr ||
+                isa != reinterpret_cast<uint64_t>(value.nsConstantStringClass)) {
+                return core::Status::ok();
+            }
+            uint64_t bytes = 0;
+            int64_t length = 0;
+            if (!readGuestScalar(frame, receiver + 2U * sizeof(uint64_t), bytes) ||
+                !readGuestScalar(frame, receiver + 3U * sizeof(uint64_t), length) ||
+                length < 0 || length > (1 << 20)) {
+                return core::Status::ok();
+            }
+            payload.kind = ObjectKind::String;
+            payload.utf8Address = bytes;
+            if (bytes != 0) {
+                if (const auto* text = readableGuestBytes(
+                        frame, bytes, static_cast<size_t>(length));
+                    text != nullptr) {
+                    payload.text.assign(reinterpret_cast<const char*>(text),
+                                        static_cast<size_t>(length));
+                }
             }
         }
     }
@@ -1136,13 +3933,29 @@ core::Status dispatchWin32FoundationMessage(
     if (payload.kind == ObjectKind::String)
         return dispatchStringMessage(frame, payload, selector, handled);
     if (payload.kind == ObjectKind::Array)
-        return dispatchArrayMessage(frame, payload, selector, handled);
+        return dispatchArrayMessage(frame, receiver, payload, selector, handled);
+    if (payload.kind == ObjectKind::Set)
+        return dispatchSetMessage(frame, receiver, payload, selector, handled);
     if (payload.kind == ObjectKind::Dictionary)
-        return dispatchDictionaryMessage(frame, payload, selector, handled);
+        return dispatchDictionaryMessage(frame, receiver, payload, selector, handled);
+    if (payload.kind == ObjectKind::MapTable)
+        return dispatchMapTableMessage(frame, receiver, selector, handled);
+    if (payload.kind == ObjectKind::Bundle)
+        return dispatchBundleMessage(frame, receiver, payload, selector, handled);
+    if (payload.kind == ObjectKind::URL)
+        return dispatchURLMessage(frame, receiver, payload, selector, handled);
+    if (payload.kind == ObjectKind::Number)
+        return dispatchNumberMessage(frame, receiver, payload, selector, handled);
+    if (payload.kind == ObjectKind::Date)
+        return dispatchDateMessage(frame, receiver, payload, selector, handled);
     if (payload.kind == ObjectKind::UserDefaults)
         return dispatchUserDefaultsMessage(frame, selector, handled);
     if (payload.kind == ObjectKind::ProcessInfo)
         return dispatchProcessInfoMessage(frame, selector, handled);
+    if (payload.kind == ObjectKind::Thread)
+        return dispatchThreadMessage(frame, selector, handled);
+    if (payload.kind == ObjectKind::FileManager)
+        return dispatchFileManagerMessage(frame, receiver, selector, handled);
     if (selector == "init") {
         frame.generalPurpose[0] = receiver;
         handled = true;
@@ -1772,14 +4585,14 @@ core::Status bindWin32FoundationFunction(
             return core::Status::ok();
         });
     }
-    if (symbol == "__NSDictionaryOfVariableBindings") {
+    if (symbol == "_NSDictionaryOfVariableBindings") {
         return geometryResult([](auto& frame) {
             frame.generalPurpose[0] = createDictionary({});
             return core::Status::ok();
         });
     }
-    if (symbol == "__NSErrorWithFilePathErrnoAndVariant" ||
-        symbol == "__NSMethodExceptionProem") {
+    if (symbol == "_NSErrorWithFilePathErrnoAndVariant" ||
+        symbol == "_NSMethodExceptionProem") {
         return geometryResult([](auto& frame) {
             frame.generalPurpose[0] = 0;
             return core::Status::ok();
@@ -1960,17 +4773,32 @@ core::Status bindWin32FoundationFunction(
         return bindWin32ProviderCall(
             "Foundation", symbolName, bridge,
             [](auto& frame) {
+                const uint64_t clsToken = frame.generalPurpose[0];
+                {
+                    std::lock_guard lock(state().mutex);
+                    if (const auto cached = state().classNameStrings.find(clsToken);
+                        cached != state().classNameStrings.end()) {
+                        frame.generalPurpose[0] = cached->second;
+                        return core::Status::ok();
+                    }
+                }
                 std::string className;
-                if (!objc::windowsRuntimeClassName(frame.generalPurpose[0], className) ||
+                if (!objc::windowsRuntimeClassName(clsToken, className) ||
                     className.empty()) {
                     frame.generalPurpose[0] = 0;
                     return core::Status::ok();
                 }
-                frame.generalPurpose[0] = createString(std::move(className));
-                return frame.generalPurpose[0] != 0
-                    ? core::Status::ok()
-                    : core::Status::error(core::StatusCode::InternalError,
-                                          "Foundation class-name allocation failed");
+                const uint64_t string = createString(std::move(className));
+                if (string == 0) {
+                    return core::Status::error(core::StatusCode::InternalError,
+                                               "Foundation class-name allocation failed");
+                }
+                {
+                    std::lock_guard lock(state().mutex);
+                    state().classNameStrings.emplace(clsToken, string);
+                }
+                frame.generalPurpose[0] = string;
+                return core::Status::ok();
             }, guestAddress);
     }
     if (symbol == "NSTemporaryDirectory") {

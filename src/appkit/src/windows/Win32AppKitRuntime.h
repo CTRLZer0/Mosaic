@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 
@@ -17,9 +20,17 @@ namespace mosaic::appkit::detail {
 core::Status initializeWin32AppKitRuntime(
     std::map<std::string, uint64_t>& symbols);
 core::Status runWin32ApplicationMain(int argc, uint64_t argv, int& exitCode);
+using Win32AppKitGuestFunctionInvoker = std::function<core::Status(
+    uint64_t function, const std::array<uint64_t, 8>& arguments,
+    size_t argumentCount, uint64_t& result)>;
+void setWin32AppKitGuestFunctionInvoker(Win32AppKitGuestFunctionInvoker invoker);
+void setWin32AppKitBundlePath(std::string path);
 uint64_t win32AppKitApplicationSlot() noexcept;
 bool allocateWin32AppKitObject(uint64_t classToken, uint64_t& objectToken);
 core::Status dispatchWin32AppKitMessage(
     exec::AArch64GuestServiceCallFrame& frame, bool& handled);
+core::Status dispatchWin32AppKitSuperMessage(
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t superClassToken,
+    bool& handled);
 
 }  // namespace mosaic::appkit::detail

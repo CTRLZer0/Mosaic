@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <mosaic/exec/AArch64GuestExecutor.h>
@@ -104,12 +105,37 @@ int main() {
         return mosaic::core::Status::ok();
     };
     const auto contractThread = std::this_thread::get_id();
+    uint64_t dispatchBlockInvoke = 0, dispatchBlockArgument = 0;
+    int dispatchBlockCalls = 0;
     loader.invokeGuest = [&](uint64_t function, uint64_t argument, size_t stackSize, uint64_t& result) {
+        if (function == 0x55550000ULL) {
+            require(stackSize == 0, "dispatch block invocation uses the default stack");
+            ++dispatchBlockCalls;
+            dispatchBlockInvoke = function;
+            dispatchBlockArgument = argument;
+            result = 0;
+            return mosaic::core::Status::ok();
+        }
         require(function == 0x44440000ULL, "pthread forwards the guest start routine");
         require(stackSize == 0, "pthread default attributes preserve the default guest stack request");
         require(std::this_thread::get_id() != contractThread, "pthread start routine runs on a host thread");
         pthreadInvoked.store(true, std::memory_order_release);
         result = argument ^ 0x55aa55aa55aa55aaULL;
+        return mosaic::core::Status::ok();
+    };
+    uint64_t onceFunctionSeen = 0, onceContextSeen = 0;
+    size_t onceArgumentCountSeen = 0;
+    int onceCalls = 0;
+    loader.invokeGuestArgs = [&](uint64_t function,
+                                 const std::array<uint64_t, 8>& arguments,
+                                 size_t argumentCount, size_t stackSize,
+                                 uint64_t& result) {
+        require(stackSize == 0, "dispatch_once_f callback uses the default stack");
+        ++onceCalls;
+        onceFunctionSeen = function;
+        onceContextSeen = argumentCount > 0 ? arguments[0] : 0;
+        onceArgumentCountSeen = argumentCount;
+        result = 0;
         return mosaic::core::Status::ok();
     };
     status = runtime::configureWin32LibSystemDynamicLoader(state, std::move(loader));
@@ -537,6 +563,269 @@ int main() {
         require(static_cast<bool>(callStatus), "POSIX surface call executes");
         return result.x0;
     };
+
+    // ---- libdispatch once predicates ------------------------------------
+    // Swift's Lazy<T> tests the predicate word against -1, so completion must
+    // store ~0 rather than 1.
+    {
+        std::array<uint64_t, 2> onceStorage{};
+        const uint64_t predicateAddress =
+            reinterpret_cast<uint64_t>(&onceStorage[0]);
+        const uint64_t contextStorage =
+            reinterpret_cast<uint64_t>(&onceStorage[1]);
+        const exec::AArch64GuestMemoryRegion onceRegion{
+            reinterpret_cast<uint64_t>(onceStorage.data()),
+            reinterpret_cast<uint8_t*>(onceStorage.data()), sizeof(onceStorage),
+            exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write};
+        const uint64_t dispatchOnceF = bindSurface("_dispatch_once_f");
+        onceCalls = 0;
+        require(invokeSurface(dispatchOnceF,
+                              {predicateAddress, contextStorage, 0x66667777ULL},
+                              {onceRegion}) == 0 &&
+                    onceStorage[0] == ~uint64_t{0} && onceCalls == 1 &&
+                    onceFunctionSeen == 0x66667777ULL &&
+                    onceContextSeen == contextStorage &&
+                    onceArgumentCountSeen == 1,
+                "dispatch_once_f runs its callback and stamps the Swift Lazy sentinel");
+        require(invokeSurface(dispatchOnceF,
+                              {predicateAddress, contextStorage, 0x88889999ULL},
+                              {onceRegion}) == 0 &&
+                    onceCalls == 1,
+                "dispatch_once_f skips an already completed predicate");
+
+        struct alignas(8) DispatchOnceBlock {
+            uint64_t isa = 0;
+            uint64_t flags = 0;
+            uint64_t invoke = 0x55550000ULL;
+        } onceBlock;
+        std::array<uint64_t, 2> blockPredicate{};
+        const uint64_t blockPredicateAddress =
+            reinterpret_cast<uint64_t>(&blockPredicate[0]);
+        const uint64_t blockAddress = reinterpret_cast<uint64_t>(&onceBlock);
+        std::vector<exec::AArch64GuestMemoryRegion> blockMemory{
+            {reinterpret_cast<uint64_t>(&onceBlock),
+             reinterpret_cast<uint8_t*>(&onceBlock), sizeof(onceBlock),
+             exec::GuestMemoryAccess::Read},
+            {reinterpret_cast<uint64_t>(blockPredicate.data()),
+             reinterpret_cast<uint8_t*>(blockPredicate.data()),
+             sizeof(blockPredicate),
+             exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write}};
+        const uint64_t dispatchOnce = bindSurface("_dispatch_once");
+        dispatchBlockCalls = 0;
+        require(invokeSurface(dispatchOnce, {blockPredicateAddress, blockAddress},
+                              blockMemory) == 0 &&
+                    blockPredicate[0] == ~uint64_t{0} &&
+                    dispatchBlockCalls == 1 && dispatchBlockInvoke == 0x55550000ULL &&
+                    dispatchBlockArgument == blockAddress,
+                "dispatch_once invokes its block once and stamps the Swift sentinel");
+        require(invokeSurface(dispatchOnce, {blockPredicateAddress, blockAddress},
+                              blockMemory) == 0 &&
+                    dispatchBlockCalls == 1,
+                "dispatch_once skips an already completed block predicate");
+
+        const uint64_t dispatchSyncF = bindSurface("_dispatch_sync_f");
+        dispatchBlockCalls = 0;
+        dispatchBlockInvoke = 0;
+        dispatchBlockArgument = 0;
+        (void)invokeSurface(dispatchSyncF,
+                            {0x1000ULL, 0x22223333ULL, 0x55550000ULL});
+        require(dispatchBlockCalls == 1 &&
+                    dispatchBlockInvoke == 0x55550000ULL &&
+                    dispatchBlockArgument == 0x22223333ULL,
+                "dispatch_sync_f invokes work(context) with context before function");
+    }
+
+    // ---- ARMv8.1 LSE compare-and-swap pair fallback --------------------
+    {
+        alignas(16) std::array<uint64_t, 2> caspStorage{};
+        alignas(16) std::array<uint32_t, 3> caspCode{
+            0x48227c80U,  // casp x2, x3, x0, x1, [x4]
+            0xAA0203E0U,  // mov x0, x2
+            0xD65F03C0U,  // ret
+        };
+        std::vector<exec::AArch64GuestMemoryRegion> caspMemory{
+            bridge.memoryRegion(),
+            {reinterpret_cast<uint64_t>(caspCode.data()),
+             reinterpret_cast<uint8_t*>(caspCode.data()),
+             caspCode.size() * sizeof(uint32_t),
+             exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Execute},
+            {reinterpret_cast<uint64_t>(caspStorage.data()),
+             reinterpret_cast<uint8_t*>(caspStorage.data()), sizeof(caspStorage),
+             exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write},
+        };
+        exec::AArch64GuestCall caspCall;
+        caspCall.entryPoint = reinterpret_cast<uint64_t>(caspCode.data());
+        caspCall.argumentCount = 5;
+        caspCall.serviceDispatcher = &bridge;
+        const uint64_t expectedOldLow = 0x1111222233334444ULL;
+        const uint64_t expectedOldHigh = 0x5555666677778888ULL;
+        const uint64_t desiredLow = 0xAAAABBBBCCCCDDDDULL;
+        const uint64_t desiredHigh = 0xEEEEFFFF00001111ULL;
+        auto invokeCasp = [&]() {
+            exec::AArch64GuestCallResult result;
+            const auto callStatus =
+                lifetimeExecutor->invoke(caspCall, caspMemory, result);
+            return std::pair<decltype(callStatus), uint64_t>{callStatus, result.x0};
+        };
+        auto prepareCaspCall = [&](uint64_t compareLow, uint64_t compareHigh) {
+            caspStorage = {expectedOldLow, expectedOldHigh};
+            caspCall.arguments = {};
+            caspCall.arguments[0] = desiredLow;
+            caspCall.arguments[1] = desiredHigh;
+            caspCall.arguments[2] = compareLow;
+            caspCall.arguments[3] = compareHigh;
+            caspCall.arguments[4] =
+                reinterpret_cast<uint64_t>(caspStorage.data());
+        };
+        prepareCaspCall(expectedOldLow, expectedOldHigh);
+        auto [successStatus, successResult] = invokeCasp();
+        require(successStatus && successResult == expectedOldLow &&
+                    caspStorage[0] == desiredLow &&
+                    caspStorage[1] == desiredHigh,
+                "CASP stores the pair when both compare registers match");
+        prepareCaspCall(expectedOldLow ^ 1U, expectedOldHigh);
+        auto [mismatchStatus, mismatchResult] = invokeCasp();
+        require(mismatchStatus && mismatchResult == expectedOldLow &&
+                    caspStorage[0] == expectedOldLow &&
+                    caspStorage[1] == expectedOldHigh,
+                "CASP leaves memory unchanged and returns the old pair on mismatch");
+
+        alignas(16) std::array<uint32_t, 2> casp32Storage{};
+        alignas(16) std::array<uint32_t, 3> casp32Code{
+            0x08227c80U,  // casp w2, w3, w0, w1, [x4]
+            0xAA0203E0U,  // mov x0, x2
+            0xD65F03C0U,  // ret
+        };
+        casp32Storage = {0x12345678U, 0x9abcdef0U};
+        std::vector<exec::AArch64GuestMemoryRegion> casp32Memory{
+            bridge.memoryRegion(),
+            {reinterpret_cast<uint64_t>(casp32Code.data()),
+             reinterpret_cast<uint8_t*>(casp32Code.data()),
+             casp32Code.size() * sizeof(uint32_t),
+             exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Execute},
+            {reinterpret_cast<uint64_t>(casp32Storage.data()),
+             reinterpret_cast<uint8_t*>(casp32Storage.data()),
+             sizeof(casp32Storage),
+             exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write},
+        };
+        exec::AArch64GuestCall casp32Call;
+        casp32Call.entryPoint = reinterpret_cast<uint64_t>(casp32Code.data());
+        casp32Call.arguments = {};
+        casp32Call.arguments[0] = 0xdeadbeefULL;
+        casp32Call.arguments[1] = 0xfeedfaceULL;
+        casp32Call.arguments[2] = 0x12345678ULL;
+        casp32Call.arguments[3] = 0x9abcdef0ULL;
+        casp32Call.arguments[4] = reinterpret_cast<uint64_t>(casp32Storage.data());
+        casp32Call.argumentCount = 5;
+        casp32Call.serviceDispatcher = &bridge;
+        exec::AArch64GuestCallResult casp32Result;
+        auto casp32Status = lifetimeExecutor->invoke(
+            casp32Call, casp32Memory, casp32Result);
+        require(casp32Status && casp32Result.x0 == 0x12345678ULL &&
+                    casp32Storage[0] == 0xdeadbeefU &&
+                    casp32Storage[1] == 0xfeedfaceU,
+                "32-bit CASP swaps the 32-bit pair and returns zero-extended values");
+    }
+
+    // ---- Mach-O section lookup and symbol callback lifetime ------------
+    {
+        std::vector<uint8_t> macho(0x1100, 0);
+        auto put32 = [&](size_t offset, uint32_t value) {
+            std::memcpy(macho.data() + offset, &value, sizeof(value));
+        };
+        auto put64 = [&](size_t offset, uint64_t value) {
+            std::memcpy(macho.data() + offset, &value, sizeof(value));
+        };
+        auto putName = [&](size_t offset, std::string_view name) {
+            std::memcpy(macho.data() + offset, name.data(),
+                        std::min(name.size(), size_t{16}));
+        };
+        put32(0, 0xfeedfacfU);
+        put32(4, 0x0100000cU);
+        put32(12, 2);
+        put32(16, 2);
+        put32(20, 72 + 152);
+        // __PAGEZERO: fileoff == 0 but filesize == 0, so it must not be
+        // mistaken for the segment that contains the Mach-O header.
+        const size_t pageZero = 32;
+        put32(pageZero, 0x19);
+        put32(pageZero + 4, 72);
+        putName(pageZero + 8, "__PAGEZERO");
+        put64(pageZero + 32, 0x100000000ULL);
+        // __TEXT with one __swift5_proto section whose data lives at +0x1000.
+        const size_t text = 32 + 72;
+        put32(text, 0x19);
+        put32(text + 4, 152);
+        putName(text + 8, "__TEXT");
+        put64(text + 24, 0x100000000ULL);
+        put64(text + 32, 0x2000);
+        put64(text + 40, 0);
+        put64(text + 48, 0x2000);
+        put32(text + 56, 7);
+        put32(text + 60, 5);
+        put32(text + 64, 1);
+        const size_t section = text + 72;
+        putName(section, "__swift5_proto");
+        putName(section + 16, "__TEXT");
+        put64(section + 32, 0x100001000ULL);
+        put64(section + 40, 16);
+        put32(section + 48, 0x1000);
+        put32(section + 52, 3);
+        putName(0x600, "__TEXT");
+        putName(0x610, "__swift5_proto");
+        putName(0x630, "__missing");
+        for (size_t index = 0; index < 16; ++index) {
+            macho[0x1000 + index] = static_cast<uint8_t>(0xA0 + index);
+        }
+        const exec::AArch64GuestMemoryRegion machoRegion{
+            reinterpret_cast<uint64_t>(macho.data()), macho.data(), macho.size(),
+            exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write};
+        uint64_t getSectionData = 0;
+        {
+            std::string temporaryIdentity = "_getsectiondata";
+            handled = false;
+            status = runtime::bindWin32LibSystemProviderSymbol(
+                temporaryIdentity, bridge, state, getSectionData, handled);
+            require(status && handled && getSectionData != 0,
+                    "getsectiondata binds from a temporary symbol identity");
+        }
+        uint64_t getSegmentData = 0;
+        handled = false;
+        status = runtime::bindWin32LibSystemProviderSymbol(
+            "_getsegmentdata", bridge, state, getSegmentData, handled);
+        require(status && handled && getSegmentData != 0,
+                "getsegmentdata binds through the libSystem provider");
+        const uint64_t headerAddress = reinterpret_cast<uint64_t>(macho.data());
+        const uint64_t sizeAddress = reinterpret_cast<uint64_t>(macho.data() + 0x620);
+        auto readSize = [&]() {
+            uint64_t value = 0;
+            std::memcpy(&value, macho.data() + 0x620, sizeof(value));
+            return value;
+        };
+        require(invokeSurface(getSectionData,
+                              {headerAddress,
+                               reinterpret_cast<uint64_t>(macho.data() + 0x600),
+                               reinterpret_cast<uint64_t>(macho.data() + 0x610),
+                               sizeAddress},
+                              {machoRegion}) == headerAddress + 0x1000 &&
+                    readSize() == 16,
+                "getsectiondata resolves a main-executable section past __PAGEZERO");
+        require(invokeSurface(getSectionData,
+                              {headerAddress,
+                               reinterpret_cast<uint64_t>(macho.data() + 0x600),
+                               reinterpret_cast<uint64_t>(macho.data() + 0x630),
+                               sizeAddress},
+                              {machoRegion}) == 0 &&
+                    readSize() == 0,
+                "getsectiondata clears the size and returns NULL for missing sections");
+        require(invokeSurface(getSegmentData,
+                              {headerAddress,
+                               reinterpret_cast<uint64_t>(macho.data() + 0x600),
+                               sizeAddress},
+                              {machoRegion}) == headerAddress &&
+                    readSize() == 0x2000,
+                "getsegmentdata resolves __TEXT without relying on __PAGEZERO");
+    }
 
     const std::filesystem::path scratchDirectory =
         std::filesystem::temp_directory_path() / "mosaic-libsystem-posix-surface";

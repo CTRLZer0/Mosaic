@@ -106,4 +106,17 @@ public:
 std::unique_ptr<AArch64GuestExecutor> makeDynarmicAArch64GuestExecutor();
 bool dynarmicAArch64GuestExecutorAvailable() noexcept;
 
+// Allows translated guest loads to read a host-owned address range directly
+// (read-only) without adding it to the guest memory map. The Objective-C
+// bridge uses this for host libobjc2 class objects, whose headers Swift's
+// runtime inspects directly when canonicalizing Objective-C class metadata.
+// Writes and instruction fetches from these ranges remain rejected.
+void registerHostReadableRange(uint64_t address, size_t size);
+// Allows translated guest loads and stores to access a bounded host-owned
+// object allocation directly (for example libobjc2-allocated instances of
+// guest shadow classes whose ivars are accessed by translated code).
+void registerHostWritableRange(uint64_t address, size_t size);
+bool isHostReadableRange(uint64_t address, size_t size);
+bool isHostWritableRange(uint64_t address, size_t size);
+
 }  // namespace mosaic::exec

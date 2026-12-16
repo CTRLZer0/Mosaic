@@ -10,9 +10,9 @@ Active hosts:
 Reserved host areas:
 
 - `common/` — host contracts and genuinely host-neutral adapter helpers;
-- `linux/` — future Linux implementations.
+- `linux/` — dormant Linux host scaffold only (opt-in manifest target, no backend implementations or guest support).
 
-Windows is no longer scaffold-only. Host facilities that directly depend on Win32 belong under `src/platform/windows`, while guest-facing Darwin semantics remain owned by their runtime/module and may use local `windows/` implementation directories.
+Windows is no longer scaffold-only. Host facilities that directly depend on Win32 belong under `src/platform/windows`, while guest-facing Darwin semantics remain owned by their runtime/module and may use local `windows/` implementation directories. The static Linux host-boundary audit is in `docs/LINUX_HOST_BOUNDARY_AUDIT.md`; the dormant Linux scaffold manifest lives in `src/platform/linux/include/mosaic/platform/linux/HostScaffold.h`.
 
 ## Ownership rule
 

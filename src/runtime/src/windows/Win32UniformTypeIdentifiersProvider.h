@@ -10,6 +10,7 @@
 #include <mosaic/core/Status.h>
 
 namespace mosaic::exec {
+class AArch64HostCallBridge;
 struct AArch64GuestServiceCallFrame;
 }
 
@@ -26,6 +27,11 @@ Win32UniformTypeIdentifiersRuntimeData
 win32UniformTypeIdentifiersRuntimeData() noexcept;
 core::Status resolveWin32UniformTypeIdentifiersSymbol(
     std::string_view symbolName,
+    uint64_t& guestAddress,
+    bool& handled);
+core::Status bindWin32UniformTypeIdentifiersSymbol(
+    std::string_view symbolName,
+    exec::AArch64HostCallBridge& bridge,
     uint64_t& guestAddress,
     bool& handled);
 core::Status dispatchWin32UniformTypeIdentifiersMessage(

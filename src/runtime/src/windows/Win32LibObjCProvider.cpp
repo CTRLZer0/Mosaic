@@ -4,7 +4,13 @@
 
 #if defined(_WIN32)
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -22,6 +28,7 @@
 #include "Win32ProviderBridge.h"
 #include "Win32ProviderMemory.h"
 #include "Win32FoundationRuntime.h"
+#include "Win32LibSystemProvider.h"
 
 namespace mosaic::runtime::detail {
 namespace {
@@ -81,6 +88,16 @@ core::Status unsupportedObject(std::string_view symbol) {
         core::StatusCode::Unsupported,
         "libobjc provider received an object outside the Win32 host runtime: " +
             std::string(symbol));
+}
+
+// Guest-side Objective-C and Swift objects live in translated memory rather
+// than libobjc2's host object set. Their retain/release state is owned by the
+// guest runtime, so the host ARC entry points must pass them through instead
+// of rejecting a valid guest pointer.
+bool isReadableGuestObject(
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t object) {
+    return object != 0 &&
+        readableGuestBytes(frame, object, sizeof(uint64_t)) != nullptr;
 }
 
 // objc_retain_xN / objc_release_xN take their object in xN and move it to x0
@@ -169,7 +186,8 @@ core::Status bindWin32LibObjCProviderCall(
     exec::AArch64HostCallBridge& bridge,
     const appkit::AppKitCompat& appKit,
     uint64_t& guestAddress,
-    bool& handled) {
+    bool& handled,
+    const std::shared_ptr<Win32LibSystemProviderState>& systemState) {
     handled = true;
     const auto symbol = bareSymbol(symbolName);
 
@@ -238,7 +256,19 @@ core::Status bindWin32LibObjCProviderCall(
         }, guestAddress);
     }
     if (symbol == "objc_opt_class") {
-        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto&) {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            const uint64_t object = frame.generalPurpose[0];
+            uint64_t result = 0;
+            if (!objc::windowsObjectOptClassToken(object, result)) {
+                const auto* bytes = readableGuestBytes(frame, object, sizeof(uint64_t));
+                if (object != 0 && bytes == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "objc_opt_class receiver is outside readable guest memory");
+                }
+                if (bytes != nullptr) std::memcpy(&result, bytes, sizeof(result));
+            }
+            frame.generalPurpose[0] = result;
             return core::Status::ok();
         }, guestAddress);
     }
@@ -279,6 +309,28 @@ core::Status bindWin32LibObjCProviderCall(
             return core::Status::ok();
         }, guestAddress);
     }
+    if (symbol == "objc_retainBlock") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [systemState](auto& frame) {
+                const uint64_t block = frame.generalPurpose[0];
+                if (block == 0) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                if (systemState &&
+                    readableGuestBytes(frame, block, 32) != nullptr) {
+                    uint64_t result = 0;
+                    const auto status =
+                        win32LibSystemCopyGuestBlock(systemState, frame, block, result);
+                    if (!status) return status;
+                    frame.generalPurpose[0] = result;
+                    return core::Status::ok();
+                }
+                frame.generalPurpose[0] = reinterpret_cast<uint64_t>(
+                    objc::copyWindowsBlock(reinterpret_cast<const void*>(block)));
+                return core::Status::ok();
+            }, guestAddress);
+    }
     if (symbol == "objc_opt_isKindOfClass") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
             frame.generalPurpose[0] = objc::windowsHostObjectIsKindOfClass(
@@ -288,8 +340,13 @@ core::Status bindWin32LibObjCProviderCall(
     }
     if (symbol == "objc_retainAutoreleaseReturnValue") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
-            frame.generalPurpose[0] = objc::retainAutoreleaseReturnWindowsObject(
-                frame.generalPurpose[0]);
+            const uint64_t object = frame.generalPurpose[0];
+            const uint64_t result =
+                objc::retainAutoreleaseReturnWindowsObject(object);
+            frame.generalPurpose[0] =
+                (result == 0 && isReadableGuestObject(frame, object))
+                    ? object
+                    : result;
             return core::Status::ok();
         }, guestAddress);
     }
@@ -383,7 +440,14 @@ core::Status bindWin32LibObjCProviderCall(
     if (symbol == "objc_setExceptionPreprocessor") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
             std::lock_guard lock(providerState().mutex);
-            const uint64_t previous = providerState().exceptionPreprocessor;
+            uint64_t previous = providerState().exceptionPreprocessor;
+            if (previous == 0) {
+                // Darwin installs a system exception preprocessor before
+                // DVTFoundation's failure-hint preprocessor chains onto it.
+                // Return an identity guest stub so chaining observes a callable
+                // previous preprocessor instead of NULL.
+                previous = objc::windowsGuestReturnSelfStubAddress();
+            }
             providerState().exceptionPreprocessor = frame.generalPurpose[0];
             frame.generalPurpose[0] = previous;
             return core::Status::ok();
@@ -827,9 +891,14 @@ core::Status bindWin32LibObjCProviderCall(
     }
     if (symbol == "objc_autorelease") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            const uint64_t object = frame.generalPurpose[0];
             uint64_t result = 0;
-            if (!objc::autoreleaseWindowsHostObject(frame.generalPurpose[0], result))
-                return unsupportedObject("objc_autorelease");
+            if (!objc::autoreleaseWindowsHostObject(object, result)) {
+                if (!isReadableGuestObject(frame, object)) {
+                    return unsupportedObject("objc_autorelease");
+                }
+                result = object;
+            }
             frame.generalPurpose[0] = result;
             return core::Status::ok();
         }, guestAddress);
@@ -849,7 +918,7 @@ core::Status bindWin32LibObjCProviderCall(
     if (symbol == "object_getClass") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
             uint64_t result = 0;
-            if (objc::windowsHostObjectClass(frame.generalPurpose[0], result)) {
+            if (objc::windowsObjectClassToken(frame.generalPurpose[0], result)) {
                 frame.generalPurpose[0] = result;
                 return core::Status::ok();
             }
@@ -913,9 +982,34 @@ core::Status bindWin32LibObjCProviderCall(
     if (symbol == "objc_retain" ||
         symbol == "objc_retainAutoreleasedReturnValue") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [symbol](auto& frame) {
+            const uint64_t object = frame.generalPurpose[0];
             uint64_t result = 0;
-            if (!objc::retainWindowsHostObject(frame.generalPurpose[0], result)) {
-                return unsupportedObject(symbol);
+            if (!objc::retainWindowsHostObject(object, result)) {
+                if (!isReadableGuestObject(frame, object)) {
+                    char detail[400]{};
+                    uint64_t probes[2]{};
+                    SIZE_T readBytes = 0;
+                    const BOOL readable = ReadProcessMemory(
+                        GetCurrentProcess(), reinterpret_cast<const void*>(object),
+                        probes, sizeof(probes), &readBytes);
+                    std::string isaName;
+                    if (readable) {
+                        (void)objc::windowsRuntimeClassName(probes[0], isaName);
+                    }
+                    std::snprintf(detail, sizeof(detail),
+                                  " [objc object=%#llx mem=%d/%llu:%#llx,%#llx isaClass=%s]",
+                                  static_cast<unsigned long long>(object),
+                                  static_cast<int>(readable),
+                                  static_cast<unsigned long long>(readBytes),
+                                  static_cast<unsigned long long>(probes[0]),
+                                  static_cast<unsigned long long>(probes[1]),
+                                  isaName.c_str());
+                    return core::Status::error(
+                        core::StatusCode::Unsupported,
+                        std::string("libobjc provider received an object outside the Win32 host runtime: ") +
+                            std::string(symbol) + detail);
+                }
+                result = object;
             }
             frame.generalPurpose[0] = result;
             return core::Status::ok();
@@ -923,10 +1017,67 @@ core::Status bindWin32LibObjCProviderCall(
     }
     if (symbol == "objc_claimAutoreleasedReturnValue") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            const uint64_t object = frame.generalPurpose[0];
             uint64_t result = 0;
-            if (!objc::autoreleaseReturnWindowsHostObject(
-                    frame.generalPurpose[0], result)) {
-                return unsupportedObject("objc_claimAutoreleasedReturnValue");
+            if (!objc::autoreleaseReturnWindowsHostObject(object, result)) {
+                if (!isReadableGuestObject(frame, object)) {
+                    char detail[512]{};
+                    uint64_t lowerBase = 0;
+                    uint64_t lowerSize = 0;
+                    uint64_t upperBase = ~uint64_t{0};
+                    uint64_t upperSize = 0;
+                    uint64_t bigBase = 0;
+                    uint64_t bigSize = 0;
+                    for (const auto& region : frame.memory) {
+                        if (region.guestBase <= object &&
+                            region.guestBase >= lowerBase) {
+                            lowerBase = region.guestBase;
+                            lowerSize = region.size;
+                        }
+                        if (region.guestBase > object &&
+                            region.guestBase < upperBase) {
+                            upperBase = region.guestBase;
+                            upperSize = region.size;
+                        }
+                        if (region.size > bigSize) {
+                            bigBase = region.guestBase;
+                            bigSize = region.size;
+                        }
+                    }
+                    uint64_t probes[4]{};
+                    SIZE_T readBytes = 0;
+                    const BOOL readable = ReadProcessMemory(
+                        GetCurrentProcess(), reinterpret_cast<const void*>(object),
+                        probes, sizeof(probes), &readBytes);
+                    std::string objectClassName;
+                    if (readable) {
+                        (void)objc::windowsRuntimeClassName(probes[0], objectClassName);
+                    }
+                    std::snprintf(
+                        detail, sizeof(detail),
+                        " [object=%#llx regions=%zu lower=%#llx+%#llx upper=%#llx+%#llx "
+                        "big=%#llx+%#llx mem=%d/%llu:%#llx,%#llx,%#llx,%#llx isaClass=%s]",
+                        static_cast<unsigned long long>(object),
+                        frame.memory.size(),
+                        static_cast<unsigned long long>(lowerBase),
+                        static_cast<unsigned long long>(lowerSize),
+                        static_cast<unsigned long long>(upperBase),
+                        static_cast<unsigned long long>(upperSize),
+                        static_cast<unsigned long long>(bigBase),
+                        static_cast<unsigned long long>(bigSize),
+                        static_cast<int>(readable),
+                        static_cast<unsigned long long>(readBytes),
+                        static_cast<unsigned long long>(probes[0]),
+                        static_cast<unsigned long long>(probes[1]),
+                        static_cast<unsigned long long>(probes[2]),
+                        static_cast<unsigned long long>(probes[3]),
+                        objectClassName.c_str());
+                    return core::Status::error(
+                        core::StatusCode::Unsupported,
+                        std::string("libobjc provider received an object outside the Win32 host runtime: "
+                                    "objc_claimAutoreleasedReturnValue") + detail);
+                }
+                result = object;
             }
             frame.generalPurpose[0] = result;
             return core::Status::ok();
@@ -934,10 +1085,13 @@ core::Status bindWin32LibObjCProviderCall(
     }
     if (symbol == "objc_retainAutorelease") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            const uint64_t object = frame.generalPurpose[0];
             uint64_t result = 0;
-            if (!objc::retainAutoreleaseWindowsHostObject(
-                    frame.generalPurpose[0], result)) {
-                return unsupportedObject("objc_retainAutorelease");
+            if (!objc::retainAutoreleaseWindowsHostObject(object, result)) {
+                if (!isReadableGuestObject(frame, object)) {
+                    return unsupportedObject("objc_retainAutorelease");
+                }
+                result = object;
             }
             frame.generalPurpose[0] = result;
             return core::Status::ok();
@@ -945,10 +1099,13 @@ core::Status bindWin32LibObjCProviderCall(
     }
     if (symbol == "objc_autoreleaseReturnValue") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            const uint64_t object = frame.generalPurpose[0];
             uint64_t result = 0;
-            if (!objc::autoreleaseReturnWindowsHostObject(
-                    frame.generalPurpose[0], result)) {
-                return unsupportedObject("objc_autoreleaseReturnValue");
+            if (!objc::autoreleaseReturnWindowsHostObject(object, result)) {
+                if (!isReadableGuestObject(frame, object)) {
+                    return unsupportedObject("objc_autoreleaseReturnValue");
+                }
+                result = object;
             }
             frame.generalPurpose[0] = result;
             return core::Status::ok();
@@ -956,7 +1113,9 @@ core::Status bindWin32LibObjCProviderCall(
     }
     if (symbol == "objc_release") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
-            if (!objc::releaseWindowsHostObject(frame.generalPurpose[0])) {
+            const uint64_t object = frame.generalPurpose[0];
+            if (!objc::releaseWindowsHostObject(object) &&
+                !isReadableGuestObject(frame, object)) {
                 return unsupportedObject("objc_release");
             }
             return core::Status::ok();
@@ -967,10 +1126,14 @@ core::Status bindWin32LibObjCProviderCall(
         if (parseRegisterVariant(symbol, "objc_retain_x", variantRegister)) {
             return bindWin32ProviderCall("libobjc", symbolName, bridge,
                 [symbol, variantRegister](auto& frame) {
+                    const uint64_t object =
+                        variantObjectArgument(frame, variantRegister);
                     uint64_t result = 0;
-                    if (!objc::retainWindowsHostObject(
-                            variantObjectArgument(frame, variantRegister), result)) {
-                        return unsupportedObject(symbol);
+                    if (!objc::retainWindowsHostObject(object, result)) {
+                        if (!isReadableGuestObject(frame, object)) {
+                            return unsupportedObject(symbol);
+                        }
+                        result = object;
                     }
                     frame.generalPurpose[0] = result;
                     return core::Status::ok();
@@ -979,8 +1142,10 @@ core::Status bindWin32LibObjCProviderCall(
         if (parseRegisterVariant(symbol, "objc_release_x", variantRegister)) {
             return bindWin32ProviderCall("libobjc", symbolName, bridge,
                 [symbol, variantRegister](auto& frame) {
-                    if (!objc::releaseWindowsHostObject(
-                            variantObjectArgument(frame, variantRegister))) {
+                    const uint64_t object =
+                        variantObjectArgument(frame, variantRegister);
+                    if (!objc::releaseWindowsHostObject(object) &&
+                        !isReadableGuestObject(frame, object)) {
                         return unsupportedObject(symbol);
                     }
                     return core::Status::ok();
@@ -1094,6 +1259,28 @@ core::Status bindWin32LibObjCProviderCall(
             }
             return core::Status::ok();
         }, guestAddress);
+    }
+    if (symbol == "objc_addLoadImageFunc") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [systemState](auto& frame) {
+                const uint64_t callback = frame.generalPurpose[0];
+                if (std::getenv("MOSAIC_TRACE_LOADIMAGE")) {
+                    std::fprintf(stderr,
+                        "[MosaicLoadImage] add callback=%llx state=%d\n",
+                        static_cast<unsigned long long>(callback),
+                        systemState ? 1 : 0);
+                }
+                if (callback != 0) {
+                    objc::addWindowsLoadImageFunction(callback);
+                    if (systemState) {
+                        auto status = notifyWin32LibSystemExistingImages(
+                            systemState, callback);
+                        if (!status) return status;
+                    }
+                }
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
     }
     if (objc::isWindowsObjCRuntimeSymbol(symbol)) {
         // The Swift runtime imports the libobjc introspection surface directly.

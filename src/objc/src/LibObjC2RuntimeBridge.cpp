@@ -10,6 +10,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -38,8 +41,10 @@ struct BridgeState {
     std::unordered_map<uint64_t, runtime::Class> shadowByGuest;
     std::unordered_map<runtime::Class, uint64_t> guestByShadow;
     std::unordered_map<std::string, uint64_t> guestByName;
+    std::unordered_map<uint64_t, std::string> classImagePaths;
     std::unordered_map<uint64_t, uint64_t> pendingSuperclassByGuest;
     std::unordered_map<runtime::Method, GuestMethodPayload> guestMethods;
+    std::unordered_map<runtime::Class, size_t> guestInstanceSizes;
     std::unordered_set<runtime::Class> hostClasses;
     std::unordered_set<runtime::Object> hostObjects;
     std::unordered_map<uint64_t, std::unordered_map<runtime::Object, size_t>>
@@ -56,6 +61,100 @@ thread_local std::vector<uint64_t> hostAutoreleasePoolStack;
 
 runtime::Object guestMethodSentinel(runtime::Object, runtime::Selector, ...) {
     return nullptr;
+}
+
+runtime::Class runtimeClassFromToken(BridgeState& state, uint64_t token);
+uint64_t tokenFromRuntimeClass(BridgeState& state, runtime::Class cls);
+
+// Guest-visible AArch64 stubs used as the published IMP for host-backed
+// Foundation methods that are otherwise serviced by the Win32 runtime.
+// Layout: [0] mov x0, #0; [1] ret; [2] ret (return self/unchanged); [3] nop.
+alignas(16) uint32_t gWindowsGuestStubCode[4] = {
+    0xD2800000U, 0xD65F03C0U, 0xD65F03C0U, 0xD503201FU};
+
+// libobjc2 class objects live in host memory, but Swift's runtime reads the
+// Objective-C class header (notably the Swift-metadata flag at +0x20) directly
+// from the class pointer returned by objc_lookUpClass/OBJC_CLASS imports.
+// Publish a bounded read-only view of the class object so those guest loads
+// observe the real runtime state while guest writes stay rejected.
+void exposeHostClassObject(runtime::Class cls) {
+    if (cls == nullptr) return;
+    mosaic::exec::registerHostReadableRange(
+        reinterpret_cast<uint64_t>(cls), 0x100);
+}
+
+void exposeHostClassPair(runtime::Class cls) {
+    if (cls == nullptr) return;
+    exposeHostClassObject(cls);
+    if (auto meta = runtime::object_getClass(runtime::objectFromClass(cls));
+        meta != nullptr) {
+        exposeHostClassObject(meta);
+    }
+}
+
+void makeHostClassPermanent(runtime::Class cls) {
+    if (cls != nullptr) {
+        runtime::mosaic_objc_mark_class_permanent_instances(cls);
+    }
+}
+
+void exposeHostObjectMemory(runtime::Object object, size_t size) {
+    if (object == nullptr || size == 0) return;
+    const auto address = reinterpret_cast<uint64_t>(object);
+    mosaic::exec::registerHostReadableRange(address, size);
+    mosaic::exec::registerHostWritableRange(address, size);
+}
+
+runtime::Object createHostInstance(runtime::Class cls, size_t requestedExtraBytes) {
+    if (cls == nullptr) return nullptr;
+    size_t declaredSize = 0;
+    {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        if (const auto found = state.guestInstanceSizes.find(cls);
+            found != state.guestInstanceSizes.end()) {
+            declaredSize = found->second;
+        }
+    }
+    const size_t runtimeSize = runtime::class_getInstanceSize(cls);
+    const size_t baseSize = std::max(runtimeSize, declaredSize);
+    size_t extraBytes = requestedExtraBytes;
+    if (baseSize > runtimeSize) {
+        const size_t delta = baseSize - runtimeSize;
+        if (extraBytes > SIZE_MAX - delta) return nullptr;
+        extraBytes += delta;
+    }
+    // Guest Swift classes with Objective-C ancestry can have a class_ro_t
+    // instanceStart of zero that the Objective-C realization step later
+    // slides by the superclass instance size. Allocate a small conservative
+    // reserve so a first instance created before metadata realization does
+    // not run past the host shadow allocation.
+    if (declaredSize != 0) {
+        constexpr size_t kLayoutSlideReserve = 0x40;
+        if (extraBytes > SIZE_MAX - kLayoutSlideReserve) return nullptr;
+        extraBytes += kLayoutSlideReserve;
+    }
+    auto object = runtime::class_createInstance(cls, extraBytes);
+    if (object == nullptr) return nullptr;
+    if (std::getenv("MOSAIC_TRACE_SUPER") != nullptr) {
+        const char* name = runtime::class_getName(cls);
+        if (name != nullptr && std::strstr(name, "IDEUsageReporter") != nullptr) {
+            uint64_t isa = 0;
+            std::memcpy(&isa, object, sizeof(isa));
+            std::fprintf(stderr,
+                         "[MosaicAlloc] class=%s cls=%p object=%p isa=0x%llx runtimeSize=%zu declaredSize=%zu extra=%zu\n",
+                         name, static_cast<void*>(cls), object,
+                         static_cast<unsigned long long>(isa), runtimeSize,
+                         declaredSize, extraBytes);
+            std::fflush(stderr);
+        }
+    }
+    const size_t allocatedSize = runtimeSize + extraBytes;
+    exposeHostObjectMemory(object, allocatedSize == 0 ? sizeof(void*) : allocatedSize);
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    state.hostObjects.insert(object);
+    return object;
 }
 
 core::Status installMethods(BridgeState& state, runtime::Class cls,
@@ -102,17 +201,30 @@ core::Status installMethods(BridgeState& state, runtime::Class cls,
 core::Status tryInstallCategory(BridgeState& state,
                                 const detail::CategoryDescriptor& category,
                                 ObjectiveCImageInfo* info, bool& installed) {
-    const auto target = state.shadowByGuest.find(category.targetClass);
-    if (target == state.shadowByGuest.end()) {
+    runtime::Class targetClass = nullptr;
+    if (const auto target = state.shadowByGuest.find(category.targetClass);
+        target != state.shadowByGuest.end()) {
+        targetClass = target->second;
+    } else if (state.hostClasses.contains(
+                   reinterpret_cast<runtime::Class>(category.targetClass))) {
+        targetClass = reinterpret_cast<runtime::Class>(category.targetClass);
+    }
+    if (targetClass == nullptr) {
         installed = false;
         return core::Status::ok();
     }
-    auto status = installMethods(state, target->second, category.targetClass,
+    auto status = installMethods(state, targetClass, category.targetClass,
                                  category.instanceMethods, false, true);
     if (!status) return status;
-    status = installMethods(state, target->second, category.targetClass,
+    status = installMethods(state, targetClass, category.targetClass,
                             category.classMethods, true, true);
     if (!status) return status;
+    for (const uint64_t protocol : category.protocols) {
+        if (protocol != 0) {
+            (void)runtime::class_addProtocol(
+                targetClass, reinterpret_cast<runtime::Protocol*>(protocol));
+        }
+    }
 
     if (info != nullptr) {
         ++info->categoriesRegistered;
@@ -173,6 +285,17 @@ core::Status registerClass(BridgeState& state,
         const auto existingShadow = state.shadowByGuest.find(byName->second);
         if (existingShadow != state.shadowByGuest.end()) {
             state.shadowByGuest.emplace(descriptor.address, existingShadow->second);
+            if (descriptor.metaClassAddress != 0) {
+                state.shadowByGuest.emplace(descriptor.metaClassAddress,
+                                            existingShadow->second);
+            }
+            for (const uint64_t protocol : descriptor.protocols) {
+                if (protocol != 0) {
+                    (void)runtime::class_addProtocol(
+                        existingShadow->second,
+                        reinterpret_cast<runtime::Protocol*>(protocol));
+                }
+            }
             registered = true;
             return core::Status::ok();
         }
@@ -186,10 +309,13 @@ core::Status registerClass(BridgeState& state,
     bool superclassPending = false;
     if (descriptor.superclass != 0) {
         const auto super = state.shadowByGuest.find(descriptor.superclass);
-        if (super == state.shadowByGuest.end()) {
-            superclassPending = true;
-        } else {
+        if (super != state.shadowByGuest.end()) {
             superclass = super->second;
+        } else if (state.hostClasses.contains(
+                       reinterpret_cast<runtime::Class>(descriptor.superclass))) {
+            superclass = reinterpret_cast<runtime::Class>(descriptor.superclass);
+        } else {
+            superclassPending = true;
         }
     }
 
@@ -218,8 +344,27 @@ core::Status registerClass(BridgeState& state,
         return status;
     }
 
+    makeHostClassPermanent(cls);
     runtime::objc_registerClassPair(cls);
+    for (const uint64_t protocol : descriptor.protocols) {
+        if (protocol != 0) {
+            (void)runtime::class_addProtocol(
+                cls, reinterpret_cast<runtime::Protocol*>(protocol));
+        }
+    }
+    exposeHostClassPair(cls);
+    if (descriptor.instanceSize != 0) {
+        state.guestInstanceSizes.insert_or_assign(cls, descriptor.instanceSize);
+    }
     state.shadowByGuest.emplace(descriptor.address, cls);
+    if (descriptor.metaClassAddress != 0) {
+        // Guest ARM64 code passes the current metaclass to
+        // objc_msgSendSuper2 for class-method super sends. Mapping the guest
+        // metaclass to the shadow class lets superclass resolution land on the
+        // guest superclass token, which class_getClassMethod then searches via
+        // the shadow metaclass.
+        state.shadowByGuest.emplace(descriptor.metaClassAddress, cls);
+    }
     state.guestByShadow.emplace(cls, descriptor.address);
     state.guestByName.emplace(descriptor.name, descriptor.address);
     if (superclassPending) {
@@ -268,8 +413,11 @@ std::optional<uint64_t> superclassAddress(uint64_t classValue) {
     const runtime::Class superclass = runtime::class_getSuperclass(shadow->second);
     if (superclass == nullptr) return uint64_t{0};
     const auto guest = state.guestByShadow.find(superclass);
-    return guest == state.guestByShadow.end()
-        ? std::nullopt : std::optional<uint64_t>(guest->second);
+    if (guest != state.guestByShadow.end()) return guest->second;
+    if (state.hostClasses.contains(superclass)) {
+        return reinterpret_cast<uint64_t>(superclass);
+    }
+    return std::nullopt;
 }
 
 std::optional<ObjectiveCMethodResolution> resolveMethod(
@@ -280,13 +428,25 @@ std::optional<ObjectiveCMethodResolution> resolveMethod(
 
     auto& state = bridgeState();
     std::lock_guard lock(state.mutex);
-    const auto shadow = state.shadowByGuest.find(classValue);
-    if (shadow == state.shadowByGuest.end()) return std::nullopt;
+    runtime::Class resolvedClass = nullptr;
+    if (const auto shadow = state.shadowByGuest.find(classValue);
+        shadow != state.shadowByGuest.end()) {
+        resolvedClass = shadow->second;
+    } else if (const auto host = reinterpret_cast<runtime::Class>(classValue);
+               state.hostClasses.contains(host)) {
+        resolvedClass = host;
+    } else if (state.guestByShadow.contains(
+                   reinterpret_cast<runtime::Class>(classValue))) {
+        // Host-created instances of guest shadow classes store the shadow
+        // class pointer as their isa; accept that pointer as a class token too.
+        resolvedClass = reinterpret_cast<runtime::Class>(classValue);
+    }
+    if (resolvedClass == nullptr) return std::nullopt;
 
     const auto runtimeSelector = reinterpret_cast<runtime::Selector>(selector);
     const runtime::Method method = classMethod
-        ? runtime::class_getClassMethod(shadow->second, runtimeSelector)
-        : runtime::class_getInstanceMethod(shadow->second, runtimeSelector);
+        ? runtime::class_getClassMethod(resolvedClass, runtimeSelector)
+        : runtime::class_getInstanceMethod(resolvedClass, runtimeSelector);
     if (method == nullptr) return std::nullopt;
 
     const auto payload = state.guestMethods.find(method);
@@ -312,15 +472,28 @@ bool hasNativeClass(std::string_view className) {
 void* nativeClass(std::string_view className) {
     runtime::ensureRuntimeInitialized();
     const std::string terminated(className);
-    return static_cast<void*>(runtime::classFromObject(
-        runtime::objc_getClass(terminated.c_str())));
+    const auto cls = runtime::classFromObject(
+        runtime::objc_getClass(terminated.c_str()));
+    exposeHostClassPair(cls);
+    if (cls != nullptr) {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        state.hostClasses.insert(cls);
+        if (const auto meta = runtime::object_getClass(
+                runtime::objectFromClass(cls));
+            meta != nullptr) {
+            state.hostClasses.insert(meta);
+        }
+    }
+    return static_cast<void*>(cls);
 }
 
 void* nativeMetaClass(std::string_view className) {
     const auto cls = static_cast<runtime::Class>(nativeClass(className));
     if (cls == nullptr) return nullptr;
-    return static_cast<void*>(
-        runtime::object_getClass(runtime::objectFromClass(cls)));
+    const auto meta = runtime::object_getClass(runtime::objectFromClass(cls));
+    exposeHostClassObject(meta);
+    return static_cast<void*>(meta);
 }
 
 core::Status ensureWindowsHostClass(std::string_view className,
@@ -331,6 +504,8 @@ core::Status ensureWindowsHostClass(std::string_view className,
     const std::string superName(superclassName);
     if (auto existing = runtime::objc_getClass(name.c_str()); existing != nullptr) {
         const auto cls = runtime::classFromObject(existing);
+        makeHostClassPermanent(cls);
+        exposeHostClassPair(cls);
         {
             auto& state = bridgeState();
             std::lock_guard lock(state.mutex);
@@ -358,7 +533,9 @@ core::Status ensureWindowsHostClass(std::string_view className,
         return core::Status::error(core::StatusCode::InternalError,
                                    "libobjc2 could not allocate host compatibility class");
     }
+    makeHostClassPermanent(cls);
     runtime::objc_registerClassPair(cls);
+    exposeHostClassPair(cls);
     {
         auto& state = bridgeState();
         std::lock_guard lock(state.mutex);
@@ -379,25 +556,22 @@ void* createWindowsHostObject(void* hostClass) {
         std::lock_guard lock(state.mutex);
         if (!state.hostClasses.contains(static_cast<runtime::Class>(hostClass))) return nullptr;
     }
-    auto object = runtime::class_createInstance(
-        static_cast<runtime::Class>(hostClass), 0);
-    if (object != nullptr) {
-        std::lock_guard lock(state.mutex);
-        state.hostObjects.insert(object);
-    }
-    return static_cast<void*>(object);
+    return static_cast<void*>(createHostInstance(
+        static_cast<runtime::Class>(hostClass), 0));
 }
 
 void* createWindowsGuestObject(uint64_t guestClass) {
     if (guestClass == 0) return nullptr;
     runtime::ensureRuntimeInitialized();
-    auto& state = bridgeState();
-    std::lock_guard lock(state.mutex);
-    const auto shadow = state.shadowByGuest.find(guestClass);
-    if (shadow == state.shadowByGuest.end()) return nullptr;
-    auto object = runtime::class_createInstance(shadow->second, 0);
-    if (object != nullptr) state.hostObjects.insert(object);
-    return static_cast<void*>(object);
+    runtime::Class shadowClass = nullptr;
+    {
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        const auto shadow = state.shadowByGuest.find(guestClass);
+        if (shadow == state.shadowByGuest.end()) return nullptr;
+        shadowClass = shadow->second;
+    }
+    return static_cast<void*>(createHostInstance(shadowClass, 0));
 }
 
 core::Status allocateWindowsHostClass(void* superclass,
@@ -420,6 +594,8 @@ core::Status allocateWindowsHostClass(void* superclass,
         return core::Status::error(core::StatusCode::InternalError,
                                    "libobjc2 could not allocate host class");
     }
+    makeHostClassPermanent(cls);
+    exposeHostClassPair(cls);
     {
         std::lock_guard lock(state.mutex);
         state.hostClasses.insert(cls);
@@ -482,6 +658,58 @@ core::Status addWindowsGuestMethod(void* hostClass, uint64_t selector,
     return core::Status::ok();
 }
 
+uint64_t windowsGuestStubCodeAddress() {
+    return reinterpret_cast<uint64_t>(gWindowsGuestStubCode);
+}
+
+size_t windowsGuestStubCodeSize() {
+    return sizeof(gWindowsGuestStubCode);
+}
+
+uint64_t windowsGuestReturnZeroStubAddress() {
+    return reinterpret_cast<uint64_t>(&gWindowsGuestStubCode[0]);
+}
+
+uint64_t windowsGuestReturnSelfStubAddress() {
+    return reinterpret_cast<uint64_t>(&gWindowsGuestStubCode[2]);
+}
+
+core::Status addWindowsHostMethodStub(void* hostClass, bool classMethod,
+                                      uint64_t selector,
+                                      std::string_view typeEncoding,
+                                      bool returnSelf) {
+    if (hostClass == nullptr || selector == 0 || typeEncoding.empty()) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "invalid Windows host method stub arguments");
+    }
+    runtime::ensureRuntimeInitialized();
+    auto cls = static_cast<runtime::Class>(hostClass);
+    runtime::Class target = cls;
+    if (classMethod) {
+        target = runtime::object_getClass(runtime::objectFromClass(cls));
+        if (target == nullptr) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "libobjc2 could not resolve host metaclass");
+        }
+    }
+    bool added = false;
+    const uint64_t implementation = returnSelf
+        ? windowsGuestReturnSelfStubAddress()
+        : windowsGuestReturnZeroStubAddress();
+    const auto status = addWindowsGuestMethod(
+        target, selector, implementation, typeEncoding, added);
+    if (std::getenv("MOSAIC_TRACE_STUBS") != nullptr) {
+        const char* name = runtime::sel_getName(
+            reinterpret_cast<runtime::Selector>(selector));
+        std::fprintf(stderr,
+                     "[MosaicStub] cls=%p meta=%d sel=%s added=%d status=%d\n",
+                     hostClass, classMethod ? 1 : 0,
+                     name == nullptr ? "<null>" : name,
+                     added ? 1 : 0, status ? 1 : 0);
+    }
+    return status;
+}
+
 bool isWindowsHostClass(void* hostClass) {
     if (hostClass == nullptr) return false;
     runtime::ensureRuntimeInitialized();
@@ -531,6 +759,7 @@ core::Status ensureWindowsHostBlockClasses() {
                                        "libobjc2 did not register concrete Block classes");
         }
         const auto cls = runtime::classFromObject(object);
+        exposeHostClassPair(cls);
         state.hostClasses.insert(cls);
         if (const auto meta = runtime::object_getClass(runtime::objectFromClass(cls));
             meta != nullptr) {
@@ -581,24 +810,46 @@ std::optional<ObjectiveCMethodResolution> resolveWindowsHostMethod(
     return result;
 }
 
+size_t hostObjectStorageSizeLocked(const BridgeState& state,
+                                   runtime::Class cls) {
+    size_t size = runtime::class_getInstanceSize(cls);
+    if (const auto found = state.guestInstanceSizes.find(cls);
+        found != state.guestInstanceSizes.end()) {
+        size = std::max(size, found->second);
+    }
+    return size;
+}
+
+bool propertySlot(uint64_t object, ptrdiff_t offset, uint64_t*& slot) {
+    if (object == 0) return false;
+    if (offset < 0) return false;
+    runtime::ensureRuntimeInitialized();
+    const auto value = reinterpret_cast<runtime::Object>(object);
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    if (!state.hostObjects.contains(value)) return false;
+    const auto cls = runtime::object_getClass(value);
+    const size_t storageSize = hostObjectStorageSizeLocked(state, cls);
+    if (static_cast<size_t>(offset) > storageSize ||
+        sizeof(uint64_t) > storageSize - static_cast<size_t>(offset)) {
+        return false;
+    }
+    slot = reinterpret_cast<uint64_t*>(
+        reinterpret_cast<uint8_t*>(value) + offset);
+    return true;
+}
+
 bool getWindowsHostProperty(uint64_t object, uint64_t selector,
                             ptrdiff_t offset, bool atomic, uint64_t& result) {
     if (object == 0) { result = 0; return true; }
-    if (offset < 0) return false;
-    runtime::ensureRuntimeInitialized();
     if (!detail::isRegisteredSelector(reinterpret_cast<SEL>(selector))) return false;
-    const auto value = reinterpret_cast<runtime::Object>(object);
-    {
-        auto& state = bridgeState();
-        std::lock_guard lock(state.mutex);
-        if (!state.hostObjects.contains(value)) return false;
-        const auto cls = runtime::object_getClass(value);
-        const size_t instanceSize = runtime::class_getInstanceSize(cls);
-        if (static_cast<size_t>(offset) > instanceSize ||
-            sizeof(runtime::Object) > instanceSize - static_cast<size_t>(offset)) return false;
+    uint64_t* slot = nullptr;
+    if (!propertySlot(object, offset, slot)) return false;
+    if (atomic && (reinterpret_cast<uintptr_t>(slot) & (alignof(uint64_t) - 1U)) == 0) {
+        result = std::atomic_ref<uint64_t>(*slot).load(std::memory_order_acquire);
+    } else {
+        std::memcpy(&result, slot, sizeof(result));
     }
-    result = reinterpret_cast<uint64_t>(runtime::objc_getProperty(
-        value, reinterpret_cast<runtime::Selector>(selector), offset, atomic));
     return true;
 }
 
@@ -607,21 +858,14 @@ bool setWindowsHostPropertyAtomicCopy(uint64_t object, uint64_t selector,
     if (object == 0 || offset < 0) return object == 0;
     runtime::ensureRuntimeInitialized();
     if (!detail::isRegisteredSelector(reinterpret_cast<SEL>(selector))) return false;
-    const auto value = reinterpret_cast<runtime::Object>(object);
-    const auto property = reinterpret_cast<runtime::Object>(propertyValue);
-    {
-        auto& state = bridgeState();
-        std::lock_guard lock(state.mutex);
-        if (!state.hostObjects.contains(value)) return false;
-        if (property != nullptr && !state.hostObjects.contains(property) &&
-            !state.hostClasses.contains(reinterpret_cast<runtime::Class>(propertyValue))) return false;
-        const auto cls = runtime::object_getClass(value);
-        const size_t instanceSize = runtime::class_getInstanceSize(cls);
-        if (static_cast<size_t>(offset) > instanceSize ||
-            sizeof(runtime::Object) > instanceSize - static_cast<size_t>(offset)) return false;
+    uint64_t* slot = nullptr;
+    if (!propertySlot(object, offset, slot)) return false;
+    if ((reinterpret_cast<uintptr_t>(slot) & (alignof(uint64_t) - 1U)) == 0) {
+        std::atomic_ref<uint64_t>(*slot).store(propertyValue,
+                                              std::memory_order_release);
+    } else {
+        std::memcpy(slot, &propertyValue, sizeof(propertyValue));
     }
-    runtime::objc_setProperty_atomic_copy(
-        value, reinterpret_cast<runtime::Selector>(selector), property, offset);
     return true;
 }
 
@@ -710,16 +954,7 @@ void popWindowsAutoreleasePool(uint64_t pool) {
     auto& state = bridgeState();
     {
         std::lock_guard lock(state.mutex);
-        if (const auto found = state.autoreleasesByPool.find(pool);
-            found != state.autoreleasesByPool.end()) {
-            for (const auto& [object, releases] : found->second) {
-                if (state.hostObjects.contains(object) &&
-                    runtime::object_getRetainCount_np(object) <= releases) {
-                    state.hostObjects.erase(object);
-                }
-            }
-            state.autoreleasesByPool.erase(found);
-        }
+        state.autoreleasesByPool.erase(pool);
     }
     runtime::objc_autoreleasePoolPop(reinterpret_cast<void*>(pool));
     if (!hostAutoreleasePoolStack.empty() && hostAutoreleasePoolStack.back() == pool)
@@ -754,8 +989,65 @@ bool windowsHostObjectClass(uint64_t object, uint64_t& result) {
     std::lock_guard lock(state.mutex);
     if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(object)) ||
         state.hostObjects.contains(reinterpret_cast<runtime::Object>(object))) {
-        result = reinterpret_cast<uint64_t>(runtime::object_getClass(
-            reinterpret_cast<runtime::Object>(object)));
+        const auto cls = runtime::object_getClass(
+            reinterpret_cast<runtime::Object>(object));
+        exposeHostClassObject(cls);
+        result = reinterpret_cast<uint64_t>(cls);
+        return true;
+    }
+    return false;
+}
+
+bool windowsObjectClassToken(uint64_t object, uint64_t& result) {
+    if (object == 0) { result = 0; return true; }
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(object))) {
+        const auto meta = runtime::object_getClass(
+            reinterpret_cast<runtime::Object>(object));
+        exposeHostClassObject(meta);
+        result = reinterpret_cast<uint64_t>(meta);
+        return true;
+    }
+    if (state.hostObjects.contains(reinterpret_cast<runtime::Object>(object))) {
+        const auto cls = runtime::object_getClass(
+            reinterpret_cast<runtime::Object>(object));
+        exposeHostClassObject(cls);
+        if (const auto guest = state.guestByShadow.find(cls);
+            guest != state.guestByShadow.end()) {
+            result = guest->second;
+        } else {
+            result = reinterpret_cast<uint64_t>(cls);
+        }
+        return true;
+    }
+    return false;
+}
+
+bool windowsObjectOptClassToken(uint64_t object, uint64_t& result) {
+    if (object == 0) { result = 0; return true; }
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(object))) {
+        result = object;
+        return true;
+    }
+    if (state.shadowByGuest.contains(object)) {
+        result = object;
+        return true;
+    }
+    if (state.hostObjects.contains(reinterpret_cast<runtime::Object>(object))) {
+        const auto cls = runtime::object_getClass(
+            reinterpret_cast<runtime::Object>(object));
+        exposeHostClassObject(cls);
+        if (const auto guest = state.guestByShadow.find(cls);
+            guest != state.guestByShadow.end()) {
+            result = guest->second;
+        } else {
+            result = reinterpret_cast<uint64_t>(cls);
+        }
         return true;
     }
     return false;
@@ -806,17 +1098,21 @@ bool setWindowsHostPropertyNonatomicCopy(uint64_t object, uint64_t selector,
     if (object == 0 || offset < 0) return object == 0;
     runtime::ensureRuntimeInitialized();
     if (!detail::isRegisteredSelector(reinterpret_cast<SEL>(selector))) return false;
-    runtime::objc_setProperty_nonatomic_copy(
-        reinterpret_cast<runtime::Object>(object),
-        reinterpret_cast<runtime::Selector>(selector),
-        reinterpret_cast<runtime::Object>(value), offset);
+    uint64_t* slot = nullptr;
+    if (!propertySlot(object, offset, slot)) return false;
+    std::memcpy(slot, &value, sizeof(value));
     return true;
 }
 
 void* copyWindowsBlock(const void* block) {
     if (block == nullptr) return nullptr;
     runtime::ensureRuntimeInitialized();
-    return runtime::_Block_copy(block);
+    void* copied = runtime::_Block_copy(block);
+    if (std::getenv("MOSAIC_TRACE_BLOCK") != nullptr) {
+        std::fprintf(stderr, "[MosaicHostBlock] copy src=%p dst=%p\n", block, copied);
+        std::fflush(stderr);
+    }
+    return copied;
 }
 
 void releaseWindowsBlock(const void* block) {
@@ -867,7 +1163,9 @@ bool windowsHostClassSuperclass(uint64_t cls, uint64_t& result) {
     std::lock_guard lock(state.mutex);
     const auto value = reinterpret_cast<runtime::Class>(cls);
     if (!state.hostClasses.contains(value)) return false;
-    result = reinterpret_cast<uint64_t>(runtime::class_getSuperclass(value));
+    const auto superclass = runtime::class_getSuperclass(value);
+    exposeHostClassObject(superclass);
+    result = reinterpret_cast<uint64_t>(superclass);
     return true;
 }
 
@@ -883,11 +1181,35 @@ bool windowsRuntimeClassName(uint64_t cls, std::string& result) {
     } else if (const auto guest = state.shadowByGuest.find(cls);
                guest != state.shadowByGuest.end()) {
         runtimeClass = guest->second;
+    } else if (state.guestByShadow.contains(hostClass)) {
+        runtimeClass = hostClass;
     }
     if (runtimeClass == nullptr) return false;
     const char* name = runtime::class_getName(runtimeClass);
     if (name == nullptr) return false;
     result = name;
+    return true;
+}
+
+bool windowsClassImagePath(uint64_t cls, std::string& result) {
+    if (cls == 0) return false;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    uint64_t guestToken = cls;
+    if (!state.shadowByGuest.contains(cls)) {
+        if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(cls))) {
+            return false;
+        }
+        if (const auto guest = state.guestByShadow.find(
+                reinterpret_cast<runtime::Class>(cls));
+            guest != state.guestByShadow.end()) {
+            guestToken = guest->second;
+        }
+    }
+    const auto found = state.classImagePaths.find(guestToken);
+    if (found == state.classImagePaths.end()) return false;
+    result = found->second;
     return true;
 }
 
@@ -918,6 +1240,8 @@ bool windowsRuntimeClassConformsToProtocol(uint64_t cls, uint64_t protocol) {
     } else if (const auto guest = state.shadowByGuest.find(cls);
                guest != state.shadowByGuest.end()) {
         runtimeClass = guest->second;
+    } else if (state.guestByShadow.contains(hostClass)) {
+        runtimeClass = hostClass;
     }
     if (runtimeClass == nullptr) return false;
     return runtime::class_conformsToProtocol(
@@ -932,17 +1256,25 @@ std::optional<uint64_t> windowsSuperclassToken(uint64_t cls) {
     const auto hostClass = reinterpret_cast<runtime::Class>(cls);
     if (state.hostClasses.contains(hostClass)) {
         const auto superclass = runtime::class_getSuperclass(hostClass);
+        exposeHostClassObject(superclass);
         return superclass == nullptr ? uint64_t{0}
                                      : reinterpret_cast<uint64_t>(superclass);
     }
-    const auto shadow = state.shadowByGuest.find(cls);
-    if (shadow == state.shadowByGuest.end()) return std::nullopt;
-    const auto superclass = runtime::class_getSuperclass(shadow->second);
+    runtime::Class shadowClass = nullptr;
+    if (const auto shadow = state.shadowByGuest.find(cls);
+        shadow != state.shadowByGuest.end()) {
+        shadowClass = shadow->second;
+    } else if (state.guestByShadow.contains(hostClass)) {
+        shadowClass = hostClass;
+    }
+    if (shadowClass == nullptr) return std::nullopt;
+    const auto superclass = runtime::class_getSuperclass(shadowClass);
     if (superclass == nullptr) return uint64_t{0};
     if (const auto guest = state.guestByShadow.find(superclass);
         guest != state.guestByShadow.end()) {
         return guest->second;
     }
+    exposeHostClassObject(superclass);
     return reinterpret_cast<uint64_t>(superclass);
 }
 
@@ -950,15 +1282,10 @@ bool releaseWindowsHostObject(uint64_t object) {
     if (object == 0) return true;
     runtime::ensureRuntimeInitialized();
     const auto value = reinterpret_cast<runtime::Object>(object);
-    {
-        auto& state = bridgeState();
-        std::lock_guard lock(state.mutex);
-        if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(object))) return true;
-        if (!state.hostObjects.contains(value)) return false;
-        if (runtime::object_getRetainCount_np(value) <= 1) state.hostObjects.erase(value);
-    }
-    runtime::objc_release(value);
-    return true;
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    if (state.hostClasses.contains(reinterpret_cast<runtime::Class>(object))) return true;
+    return state.hostObjects.contains(value);
 }
 
 bool handleWindowsEnumerationMutation(uint64_t object) {
@@ -973,6 +1300,221 @@ bool handleWindowsEnumerationMutation(uint64_t object) {
     runtime::objc_enumerationMutation(value);
     return true;
 }
+
+namespace {
+
+void addProtocolMethods(runtime::Protocol* protocol,
+                        const std::vector<detail::MethodDescriptor>& methods,
+                        int required, int instance, ObjectiveCImageInfo& info) {
+    for (const auto& method : methods) {
+        runtime::protocol_addMethodDescription(
+            protocol, reinterpret_cast<runtime::Selector>(method.selector),
+            method.types.c_str(), required, instance);
+        ++info.protocolMethodsRegistered;
+    }
+}
+
+core::Status rewriteProtocolPointerList(
+    loader::MappedImage& image, uint64_t listAddress,
+    const std::unordered_map<uint64_t, runtime::Protocol*>& replacements) {
+    if (listAddress == 0) return core::Status::ok();
+    std::vector<uint64_t> pointers;
+    auto status = detail::parsePointerList(
+        image, listAddress, pointers, "Objective-C protocol reference list");
+    if (!status) return status;
+    size_t listOffset = 0;
+    status = detail::runtimeOffset(
+        image, listAddress,
+        sizeof(uint64_t) + pointers.size() * sizeof(uint64_t), listOffset,
+        "Objective-C protocol reference list");
+    if (!status) return status;
+    for (size_t index = 0; index < pointers.size(); ++index) {
+        if (const auto replacement = replacements.find(pointers[index]);
+            replacement != replacements.end()) {
+            detail::writeLittle64(
+                image.mutableBytesForRelocation(),
+                listOffset + sizeof(uint64_t) + index * sizeof(uint64_t),
+                reinterpret_cast<uint64_t>(replacement->second));
+        }
+    }
+    return core::Status::ok();
+}
+
+core::Status classProtocolListAddress(const loader::MappedImage& image,
+                                      uint64_t classAddress, uint64_t& out) {
+    size_t classOffset = 0;
+    auto status = detail::runtimeOffset(image, classAddress,
+                                        detail::kClassObjectSize, classOffset,
+                                        "Objective-C class object");
+    if (!status) return status;
+    const uint64_t dataAddress =
+        detail::readLittle64(image.bytes(), classOffset + detail::kClassDataOffset) &
+        detail::kClassDataPointerMask;
+    size_t roOffset = 0;
+    status = detail::runtimeOffset(image, dataAddress, detail::kClassROSize,
+                                   roOffset, "Objective-C class metadata");
+    if (!status) return status;
+    out = detail::readLittle64(image.bytes(), roOffset + 40);
+    return core::Status::ok();
+}
+
+core::Status rewriteProtocolReferences(
+    loader::MappedImage& image,
+    const std::vector<detail::ClassDescriptor>& classes,
+    const std::vector<detail::CategoryDescriptor>& categories,
+    const std::vector<detail::ProtocolDescriptor>& protocols,
+    const std::unordered_map<uint64_t, runtime::Protocol*>& replacements) {
+    for (const auto& segment : image.info().segments) {
+        for (const auto& section : segment.sections) {
+            if (section.name != "__objc_protolist" &&
+                section.name != "__objc_protorefs") {
+                continue;
+            }
+            const auto sectionOffset =
+                image.offsetForVMAddress(section.virtualAddress, section.size);
+            if (!sectionOffset.has_value() ||
+                section.size % sizeof(uint64_t) != 0) {
+                return core::Status::error(
+                    core::StatusCode::InvalidFormat,
+                    "Objective-C protocol section is invalid");
+            }
+            for (uint64_t index = 0; index < section.size / sizeof(uint64_t);
+                 ++index) {
+                const size_t pointerOffset =
+                    *sectionOffset + index * sizeof(uint64_t);
+                const uint64_t original =
+                    detail::readLittle64(image.bytes(), pointerOffset);
+                if (const auto replacement = replacements.find(original);
+                    replacement != replacements.end()) {
+                    detail::writeLittle64(
+                        image.mutableBytesForRelocation(), pointerOffset,
+                        reinterpret_cast<uint64_t>(replacement->second));
+                }
+            }
+        }
+    }
+    for (const auto& descriptor : protocols) {
+        auto status = rewriteProtocolPointerList(
+            image, descriptor.adoptedProtocolList, replacements);
+        if (!status) return status;
+    }
+    for (const auto& descriptor : classes) {
+        uint64_t protocolList = 0;
+        auto status =
+            classProtocolListAddress(image, descriptor.address, protocolList);
+        if (!status) return status;
+        status = rewriteProtocolPointerList(image, protocolList, replacements);
+        if (!status) return status;
+        size_t classOffset = 0;
+        status = detail::runtimeOffset(image, descriptor.address,
+                                       detail::kClassObjectSize, classOffset,
+                                       "Objective-C class object");
+        if (!status) return status;
+        const uint64_t metaClass =
+            detail::readLittle64(image.bytes(), classOffset);
+        status =
+            classProtocolListAddress(image, metaClass, protocolList);
+        if (!status) return status;
+        status = rewriteProtocolPointerList(image, protocolList, replacements);
+        if (!status) return status;
+    }
+    for (const auto& descriptor : categories) {
+        auto status = rewriteProtocolPointerList(
+            image, descriptor.protocolList, replacements);
+        if (!status) return status;
+    }
+    return core::Status::ok();
+}
+
+core::Status registerProtocols(
+    loader::MappedImage& image,
+    const std::vector<detail::ClassDescriptor>& classes,
+    const std::vector<detail::CategoryDescriptor>& categories,
+    const std::vector<detail::ProtocolDescriptor>& protocols,
+    ObjectiveCImageInfo& info) {
+    struct Registration {
+        runtime::Protocol* protocol = nullptr;
+        bool registered = false;
+        bool newlyAllocated = false;
+    };
+    std::unordered_map<uint64_t, Registration> registrations;
+    std::unordered_map<uint64_t, runtime::Protocol*> replacements;
+    for (const auto& descriptor : protocols) {
+        runtime::Protocol* protocol = runtime::objc_getProtocol(descriptor.name.c_str());
+        const bool existing = protocol != nullptr;
+        if (!existing) {
+            protocol = runtime::objc_allocateProtocol(descriptor.name.c_str());
+        }
+        if (protocol == nullptr) {
+            return core::Status::error(
+                core::StatusCode::InternalError,
+                "Objective-C runtime could not allocate a guest protocol");
+        }
+        registrations.emplace(descriptor.address,
+                              Registration{protocol, existing, !existing});
+        replacements.emplace(descriptor.address, protocol);
+    }
+    size_t remaining = static_cast<size_t>(std::count_if(
+        registrations.begin(), registrations.end(), [](const auto& entry) {
+            return entry.second.newlyAllocated;
+        }));
+    while (remaining > 0) {
+        bool madeProgress = false;
+        for (const auto& descriptor : protocols) {
+            auto& registration = registrations.at(descriptor.address);
+            if (registration.registered) continue;
+            bool dependenciesReady = true;
+            for (const uint64_t adopted : descriptor.adoptedProtocols) {
+                if (const auto dependency = registrations.find(adopted);
+                    dependency != registrations.end() &&
+                    !dependency->second.registered) {
+                    dependenciesReady = false;
+                    break;
+                }
+            }
+            if (!dependenciesReady) continue;
+            for (const uint64_t adopted : descriptor.adoptedProtocols) {
+                runtime::Protocol* adoptedProtocol = nullptr;
+                if (const auto dependency = registrations.find(adopted);
+                    dependency != registrations.end()) {
+                    adoptedProtocol = dependency->second.protocol;
+                } else {
+                    adoptedProtocol =
+                        reinterpret_cast<runtime::Protocol*>(adopted);
+                }
+                if (adoptedProtocol == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "Objective-C adopted protocol is unavailable");
+                }
+                runtime::protocol_addProtocol(registration.protocol,
+                                              adoptedProtocol);
+            }
+            addProtocolMethods(registration.protocol,
+                               descriptor.requiredInstanceMethods, 1, 1, info);
+            addProtocolMethods(registration.protocol,
+                               descriptor.requiredClassMethods, 1, 0, info);
+            addProtocolMethods(registration.protocol,
+                               descriptor.optionalInstanceMethods, 0, 1, info);
+            addProtocolMethods(registration.protocol,
+                               descriptor.optionalClassMethods, 0, 0, info);
+            runtime::objc_registerProtocol(registration.protocol);
+            registration.registered = true;
+            ++info.protocolsRegistered;
+            --remaining;
+            madeProgress = true;
+        }
+        if (!madeProgress) {
+            return core::Status::error(
+                core::StatusCode::Unsupported,
+                "Objective-C protocol dependency graph cannot be resolved");
+        }
+    }
+    return rewriteProtocolReferences(image, classes, categories, protocols,
+                                     replacements);
+}
+
+}  // namespace
 
 core::Status prepareImage(loader::MappedImage& image, ObjectiveCImageInfo& out) {
     runtime::ensureRuntimeInitialized();
@@ -1004,6 +1546,17 @@ core::Status prepareImage(loader::MappedImage& image, ObjectiveCImageInfo& out) 
             }
         }
     }
+    std::vector<detail::ClassDescriptor> classes;
+    auto status = detail::collectClasses(image, classes);
+    if (!status) return status;
+    std::vector<detail::CategoryDescriptor> categories;
+    status = detail::collectCategories(image, categories);
+    if (!status) return status;
+    std::vector<detail::ProtocolDescriptor> protocols;
+    status = detail::collectProtocols(image, protocols);
+    if (!status) return status;
+    status = registerProtocols(image, classes, categories, protocols, prepared);
+    if (!status) return status;
     out = prepared;
     return core::Status::ok();
 }
@@ -1021,6 +1574,16 @@ core::Status registerImage(const loader::MappedImage& image, ObjectiveCImageInfo
 
     auto& state = bridgeState();
     std::lock_guard lock(state.mutex);
+    for (const auto& descriptor : classes) {
+        if (descriptor.address != 0) {
+            state.classImagePaths.insert_or_assign(descriptor.address,
+                                                   image.info().path);
+        }
+        if (descriptor.metaClassAddress != 0) {
+            state.classImagePaths.insert_or_assign(
+                descriptor.metaClassAddress, image.info().path);
+        }
+    }
     std::vector<bool> completed(classes.size(), false);
     size_t remaining = classes.size();
     while (remaining > 0) {
@@ -1087,6 +1650,154 @@ core::Status writeHookOutValue(exec::AArch64GuestServiceCallFrame& frame,
             "Objective-C runtime hook out-parameter is outside writable guest memory");
     }
     std::memcpy(bytes, &value, sizeof(value));
+    return core::Status::ok();
+}
+
+bool readableRuntimeGuestBytes(
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t address, void* out,
+    size_t length) noexcept {
+    if (out == nullptr || length == 0) return false;
+    for (const auto& region : frame.memory) {
+        if (region.hostBase == nullptr ||
+            !exec::hasAccess(region.access, exec::GuestMemoryAccess::Read) ||
+            address < region.guestBase) continue;
+        const uint64_t offset = address - region.guestBase;
+        if (offset > region.size || length > region.size - static_cast<size_t>(offset)) {
+            continue;
+        }
+        std::memcpy(out, region.hostBase + static_cast<size_t>(offset), length);
+        return true;
+    }
+    return false;
+}
+
+bool readRuntimeGuestU32(exec::AArch64GuestServiceCallFrame& frame,
+                         uint64_t address, uint32_t& value) noexcept {
+    return readableRuntimeGuestBytes(frame, address, &value, sizeof(value));
+}
+
+bool readRuntimeGuestU64(exec::AArch64GuestServiceCallFrame& frame,
+                         uint64_t address, uint64_t& value) noexcept {
+    return readableRuntimeGuestBytes(frame, address, &value, sizeof(value));
+}
+
+bool writeRuntimeGuestU32(exec::AArch64GuestServiceCallFrame& frame,
+                          uint64_t address, uint32_t value) noexcept {
+    auto* bytes = writableRuntimeGuestBytes(frame, address, sizeof(value));
+    if (bytes == nullptr) return false;
+    std::memcpy(bytes, &value, sizeof(value));
+    return true;
+}
+
+bool writeRuntimeGuestU64(exec::AArch64GuestServiceCallFrame& frame,
+                          uint64_t address, uint64_t value) noexcept {
+    auto* bytes = writableRuntimeGuestBytes(frame, address, sizeof(value));
+    if (bytes == nullptr) return false;
+    std::memcpy(bytes, &value, sizeof(value));
+    return true;
+}
+
+core::Status realizeGuestSwiftClass(exec::AArch64GuestServiceCallFrame& frame,
+                                    uint64_t cls) {
+    if (cls == 0) return core::Status::ok();
+    // Replicates the Objective-C runtime's reconcileInstanceVariables /
+    // moveIvars behavior for statically emitted Swift class metadata whose
+    // layout starts at zero because an ObjC ancestor or resilient field made
+    // the static start unknown. Guest field-offset globals must be slid by
+    // the superclass instance size before guest code accesses the fields.
+    uint64_t supercls = 0;
+    uint64_t data = 0;
+    if (!readRuntimeGuestU64(frame, cls + 0x8, supercls) ||
+        !readRuntimeGuestU64(frame, cls + 0x20, data)) {
+        return core::Status::ok();
+    }
+    const uint64_t ro = data & ~uint64_t{7};
+    if (ro == 0) return core::Status::ok();
+    uint32_t instanceStart = 0;
+    uint32_t instanceSize = 0;
+    if (!readRuntimeGuestU32(frame, ro + 4, instanceStart) ||
+        !readRuntimeGuestU32(frame, ro + 8, instanceSize)) {
+        return core::Status::ok();
+    }
+
+    uint32_t superSize = 0;
+    if (supercls != 0) {
+        bool hostSuper = false;
+        {
+            auto& state = bridgeState();
+            std::lock_guard lock(state.mutex);
+            const auto hostClass = reinterpret_cast<runtime::Class>(supercls);
+            if (state.hostClasses.contains(hostClass)) {
+                superSize = static_cast<uint32_t>(
+                    runtime::class_getInstanceSize(hostClass));
+                hostSuper = true;
+            }
+        }
+        if (!hostSuper) {
+            uint64_t superData = 0;
+            if (readRuntimeGuestU64(frame, supercls + 0x20, superData)) {
+                const uint64_t superRO = superData & ~uint64_t{7};
+                (void)readRuntimeGuestU32(frame, superRO + 8, superSize);
+            }
+        }
+    }
+
+    uint32_t newInstanceSize = instanceSize;
+    if (superSize > instanceStart) {
+        uint32_t diff = superSize - instanceStart;
+        uint64_t ivars = 0;
+        (void)readRuntimeGuestU64(frame, ro + 0x30, ivars);
+        uint32_t entrySize = 0;
+        uint32_t count = 0;
+        if (ivars != 0 &&
+            readRuntimeGuestU32(frame, ivars, entrySize) &&
+            readRuntimeGuestU32(frame, ivars + 4, count) &&
+            entrySize >= 32 && count < 0x10000) {
+            uint32_t maxAlignment = 1;
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint64_t entry = ivars + 8 + static_cast<uint64_t>(i) * entrySize;
+                uint64_t offsetPtr = 0;
+                if (!readRuntimeGuestU64(frame, entry, offsetPtr) || offsetPtr == 0) {
+                    continue;
+                }
+                uint32_t alignRaw = 0;
+                if (!readRuntimeGuestU32(frame, entry + 24, alignRaw)) continue;
+                uint32_t alignment = alignRaw >= 31 ? 8U : (1U << alignRaw);
+                if (alignment > maxAlignment) maxAlignment = alignment;
+            }
+            const uint32_t alignMask = maxAlignment - 1;
+            diff = (diff + alignMask) & ~alignMask;
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint64_t entry = ivars + 8 + static_cast<uint64_t>(i) * entrySize;
+                uint64_t offsetPtr = 0;
+                if (!readRuntimeGuestU64(frame, entry, offsetPtr) || offsetPtr == 0) {
+                    continue;
+                }
+                uint64_t offset = 0;
+                if (readRuntimeGuestU64(frame, offsetPtr, offset)) {
+                    (void)writeRuntimeGuestU64(frame, offsetPtr, offset + diff);
+                }
+            }
+        }
+        (void)writeRuntimeGuestU32(frame, ro + 4, instanceStart + diff);
+        (void)writeRuntimeGuestU32(frame, ro + 8, instanceSize + diff);
+        newInstanceSize = instanceSize + diff;
+        if (std::getenv("MOSAIC_TRACE_SUPER") != nullptr) {
+            std::fprintf(stderr,
+                         "[MosaicRealize] cls=0x%llx super=0x%llx superSize=%u start=%u size=%u diff=%u newSize=%u\n",
+                         static_cast<unsigned long long>(cls),
+                         static_cast<unsigned long long>(supercls), superSize,
+                         instanceStart, instanceSize, diff, newInstanceSize);
+            std::fflush(stderr);
+        }
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        if (const auto shadow = state.shadowByGuest.find(cls);
+            shadow != state.shadowByGuest.end()) {
+            state.guestInstanceSizes.insert_or_assign(
+                shadow->second, static_cast<size_t>(newInstanceSize));
+        }
+    }
     return core::Status::ok();
 }
 
@@ -1157,6 +1868,20 @@ bool objectiveCRuntimeSymbolTakesCString(std::string_view symbol) {
 
 }  // namespace
 
+void addWindowsLoadImageFunction(uint64_t callback) {
+    if (callback == 0) return;
+    std::lock_guard lock(gObjectiveCRuntimeHookMutex);
+    if (std::find(gLoadImageFunctions.begin(), gLoadImageFunctions.end(),
+                  callback) == gLoadImageFunctions.end()) {
+        gLoadImageFunctions.push_back(callback);
+    }
+}
+
+std::vector<uint64_t> windowsLoadImageFunctions() {
+    std::lock_guard lock(gObjectiveCRuntimeHookMutex);
+    return gLoadImageFunctions;
+}
+
 bool isWindowsObjCRuntimeSymbol(std::string_view symbolName) {
     return isObjectiveCRuntimeSymbol(symbolName);
 }
@@ -1207,12 +1932,17 @@ core::Status dispatchWindowsObjCRuntimeSymbol(
     }
 
     if (symbolName == "objc_getClass" || symbolName == "objc_lookUpClass") {
-        const auto* cls = symbolName == "objc_getClass"
+        const runtime::Class cls = symbolName == "objc_getClass"
             ? reinterpret_cast<runtime::Class>(
                   runtime::objc_getClass(stringArgument.c_str()))
             : reinterpret_cast<runtime::Class>(
                   runtime::objc_lookUpClass(stringArgument.c_str()));
-        x[0] = reinterpret_cast<uint64_t>(cls);
+        exposeHostClassPair(cls);
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        const auto guest = state.guestByShadow.find(cls);
+        x[0] = guest == state.guestByShadow.end()
+            ? reinterpret_cast<uint64_t>(cls) : guest->second;
         return core::Status::ok();
     }
     if (symbolName == "objc_getProtocol") {
@@ -1252,35 +1982,90 @@ core::Status dispatchWindowsObjCRuntimeSymbol(
         return core::Status::ok();
     }
     if (symbolName == "class_createInstance") {
-        x[0] = x[0] == 0
-            ? 0
-            : reinterpret_cast<uint64_t>(runtime::class_createInstance(
-                  reinterpret_cast<runtime::Class>(x[0]),
-                  static_cast<size_t>(x[1])));
+        if (x[0] == 0) {
+            x[0] = 0;
+            return core::Status::ok();
+        }
+        runtime::Class cls = nullptr;
+        {
+            auto& state = bridgeState();
+            std::lock_guard lock(state.mutex);
+            const auto host = reinterpret_cast<runtime::Class>(x[0]);
+            if (state.hostClasses.contains(host)) {
+                cls = host;
+            } else if (const auto guest = state.shadowByGuest.find(x[0]);
+                       guest != state.shadowByGuest.end()) {
+                cls = guest->second;
+            }
+        }
+        if (cls == nullptr) {
+            x[0] = 0;
+            return core::Status::error(
+                core::StatusCode::InvalidArgument,
+                "class_createInstance class is not tracked");
+        }
+        runtime::Object object =
+            createHostInstance(cls, static_cast<size_t>(x[1]));
+        x[0] = reinterpret_cast<uint64_t>(object);
         return core::Status::ok();
     }
     if (symbolName == "class_getClassMethod") {
-        x[0] = (x[0] != 0 && x[1] != 0)
+        runtime::Class cls = nullptr;
+        if (x[0] != 0) {
+            auto& state = bridgeState();
+            std::lock_guard lock(state.mutex);
+            cls = runtimeClassFromToken(state, x[0]);
+        }
+        x[0] = (cls != nullptr && x[1] != 0)
             ? reinterpret_cast<uint64_t>(runtime::class_getClassMethod(
-                  reinterpret_cast<runtime::Class>(x[0]),
-                  reinterpret_cast<runtime::Selector>(x[1])))
+                  cls, reinterpret_cast<runtime::Selector>(x[1])))
             : 0;
         return core::Status::ok();
     }
     if (symbolName == "class_getInstanceSize") {
-        x[0] = x[0] == 0
-            ? 0
-            : static_cast<uint64_t>(runtime::class_getInstanceSize(
-                  reinterpret_cast<runtime::Class>(x[0])));
+        if (x[0] == 0) {
+            x[0] = 0;
+            return core::Status::ok();
+        }
+        auto& state = bridgeState();
+        size_t size = 0;
+        {
+            std::lock_guard lock(state.mutex);
+            if (const auto cls = runtimeClassFromToken(state, x[0]); cls != nullptr) {
+                size = runtime::class_getInstanceSize(cls);
+                if (const auto declared = state.guestInstanceSizes.find(cls);
+                    declared != state.guestInstanceSizes.end()) {
+                    size = std::max(size, declared->second);
+                }
+            }
+        }
+        x[0] = static_cast<uint64_t>(size);
         return core::Status::ok();
     }
     if (symbolName == "class_getMethodImplementation") {
-        x[0] = (x[0] != 0 && x[1] != 0)
-            ? reinterpret_cast<uint64_t>(runtime::method_getImplementation(
-                  runtime::class_getInstanceMethod(
-                      reinterpret_cast<runtime::Class>(x[0]),
-                      reinterpret_cast<runtime::Selector>(x[1]))))
-            : 0;
+        uint64_t result = 0;
+        if (x[0] != 0 && x[1] != 0) {
+            auto& state = bridgeState();
+            runtime::Class cls = nullptr;
+            {
+                std::lock_guard lock(state.mutex);
+                cls = runtimeClassFromToken(state, x[0]);
+            }
+            const auto method = cls == nullptr ? nullptr
+                : runtime::class_getInstanceMethod(
+                      cls, reinterpret_cast<runtime::Selector>(x[1]));
+            if (method != nullptr) {
+                std::lock_guard lock(state.mutex);
+                if (const auto payload = state.guestMethods.find(method);
+                    payload != state.guestMethods.end()) {
+                    result = payload->second.implementation;
+                } else {
+                    result = reinterpret_cast<uint64_t>(
+                        runtime::method_getImplementation(method));
+                }
+            }
+        }
+        x[0] = result;
         return core::Status::ok();
     }
     if (symbolName == "class_isMetaClass") {
@@ -1322,17 +2107,31 @@ core::Status dispatchWindowsObjCRuntimeSymbol(
         return core::Status::ok();
     }
     if (symbolName == "method_getImplementation") {
-        x[0] = x[0] == 0
-            ? 0
-            : reinterpret_cast<uint64_t>(runtime::method_getImplementation(
-                  reinterpret_cast<runtime::Method>(x[0])));
+        if (x[0] == 0) {
+            x[0] = 0;
+            return core::Status::ok();
+        }
+        const auto method = reinterpret_cast<runtime::Method>(x[0]);
+        auto& state = bridgeState();
+        std::lock_guard lock(state.mutex);
+        if (const auto payload = state.guestMethods.find(method);
+            payload != state.guestMethods.end()) {
+            x[0] = payload->second.implementation;
+        } else {
+            x[0] = reinterpret_cast<uint64_t>(runtime::method_getImplementation(method));
+        }
         return core::Status::ok();
     }
     if (symbolName == "class_getInstanceMethod") {
-        x[0] = (x[0] != 0 && x[1] != 0)
+        runtime::Class cls = nullptr;
+        if (x[0] != 0) {
+            auto& state = bridgeState();
+            std::lock_guard lock(state.mutex);
+            cls = runtimeClassFromToken(state, x[0]);
+        }
+        x[0] = (cls != nullptr && x[1] != 0)
             ? reinterpret_cast<uint64_t>(runtime::class_getInstanceMethod(
-                  reinterpret_cast<runtime::Class>(x[0]),
-                  reinterpret_cast<runtime::Selector>(x[1])))
+                  cls, reinterpret_cast<runtime::Selector>(x[1])))
             : 0;
         return core::Status::ok();
     }
@@ -1456,6 +2255,8 @@ core::Status dispatchWindowsObjCRuntimeSymbol(
     if (symbolName == "_objc_realizeClassFromSwift") {
         // Case #1/#2: realization in place or new class. Mosaic never
         // relocates guest class metadata, so the class keeps its address.
+        auto status = realizeGuestSwiftClass(frame, x[0]);
+        if (!status) return status;
         return core::Status::ok();
     }
     if (symbolName == "_objc_rootAutorelease") {
@@ -1502,8 +2303,7 @@ core::Status dispatchWindowsObjCRuntimeSymbol(
         return installGuestRuntimeHook(frame, gLazyClassNamerHook);
     }
     if (symbolName == "objc_addLoadImageFunc") {
-        std::lock_guard lock(gObjectiveCRuntimeHookMutex);
-        if (x[0] != 0) gLoadImageFunctions.push_back(x[0]);
+        if (x[0] != 0) addWindowsLoadImageFunction(x[0]);
         x[0] = 0;
         return core::Status::ok();
     }
@@ -1518,8 +2318,12 @@ namespace {
 runtime::Class runtimeClassFromToken(BridgeState& state, uint64_t token) {
     const auto host = reinterpret_cast<runtime::Class>(token);
     if (state.hostClasses.contains(host)) return host;
-    const auto shadow = state.shadowByGuest.find(token);
-    return shadow == state.shadowByGuest.end() ? nullptr : shadow->second;
+    if (const auto shadow = state.shadowByGuest.find(token);
+        shadow != state.shadowByGuest.end()) {
+        return shadow->second;
+    }
+    if (state.guestByShadow.contains(host)) return host;
+    return nullptr;
 }
 
 uint64_t tokenFromRuntimeClass(BridgeState& state, runtime::Class cls) {
@@ -1551,6 +2355,20 @@ bool windowsObjectRespondsToSelector(uint64_t object, uint64_t selector) {
     const auto sel = reinterpret_cast<runtime::Selector>(selector);
     return runtime::class_respondsToSelector(cls, sel) != 0 ||
            runtime::class_getInstanceMethod(cls, sel) != nullptr;
+}
+
+bool windowsClassInstancesRespondToSelector(uint64_t clsToken, uint64_t selector) {
+    if (clsToken == 0 || selector == 0) return false;
+    runtime::ensureRuntimeInitialized();
+    auto& state = bridgeState();
+    runtime::Class cls = nullptr;
+    {
+        std::lock_guard lock(state.mutex);
+        cls = runtimeClassFromToken(state, clsToken);
+    }
+    if (cls == nullptr) return false;
+    return runtime::class_getInstanceMethod(
+               cls, reinterpret_cast<runtime::Selector>(selector)) != nullptr;
 }
 
 uint64_t windowsClassGetInstanceVariable(uint64_t clsToken,
@@ -1629,10 +2447,22 @@ std::string windowsMethodCopyArgumentType(uint64_t method, uint32_t index) {
 }
 
 uint64_t windowsMethodSetImplementation(uint64_t method, uint64_t imp) {
+    if (method == 0) return 0;
     runtime::ensureRuntimeInitialized();
-    return reinterpret_cast<uint64_t>(runtime::method_setImplementation(
-        reinterpret_cast<runtime::Method>(method),
-        reinterpret_cast<runtime::Imp>(imp)));
+    auto& state = bridgeState();
+    std::lock_guard lock(state.mutex);
+    const auto runtimeMethod = reinterpret_cast<runtime::Method>(method);
+    if (const auto payload = state.guestMethods.find(runtimeMethod);
+        payload != state.guestMethods.end()) {
+        const uint64_t old = payload->second.implementation;
+        payload->second.implementation = imp;
+        return old;
+    }
+    const auto old = runtime::method_setImplementation(
+        runtimeMethod, &guestMethodSentinel);
+    state.guestMethods.insert_or_assign(
+        runtimeMethod, GuestMethodPayload{imp, 0, {}, false});
+    return reinterpret_cast<uint64_t>(old);
 }
 
 uint64_t windowsClassReplaceMethod(uint64_t clsToken, uint64_t selector,
@@ -1644,11 +2474,55 @@ uint64_t windowsClassReplaceMethod(uint64_t clsToken, uint64_t selector,
         std::lock_guard lock(state.mutex);
         cls = runtimeClassFromToken(state, clsToken);
     }
-    if (cls == nullptr) return 0;
+    if (cls == nullptr || selector == 0) return 0;
+    const auto sel = reinterpret_cast<runtime::Selector>(selector);
+    const char* selectorText = runtime::sel_getName(sel);
+    if (selectorText == nullptr) return 0;
     const std::string typeEncoding(types);
-    return reinterpret_cast<uint64_t>(runtime::class_replaceMethod(
-        cls, reinterpret_cast<runtime::Selector>(selector),
-        reinterpret_cast<runtime::Imp>(imp), typeEncoding.c_str()));
+    const auto findOwnMethod = [&]() -> runtime::Method {
+        unsigned int count = 0;
+        runtime::Method* methods = runtime::class_copyMethodList(cls, &count);
+        runtime::Method found = nullptr;
+        for (unsigned int index = 0; index < count; ++index) {
+            const auto method = methods[index];
+            if (method == nullptr) continue;
+            const char* name = runtime::sel_getName(runtime::method_getName(method));
+            if (name != nullptr && std::strcmp(name, selectorText) == 0) {
+                found = method;
+                break;
+            }
+        }
+        if (methods != nullptr) std::free(methods);
+        return found;
+    };
+    runtime::Method method = findOwnMethod();
+    uint64_t oldGuestImplementation = 0;
+    if (method != nullptr) {
+        std::lock_guard lock(state.mutex);
+        if (const auto payload = state.guestMethods.find(method);
+            payload != state.guestMethods.end()) {
+            oldGuestImplementation = payload->second.implementation;
+        } else {
+            oldGuestImplementation = reinterpret_cast<uint64_t>(
+                runtime::method_getImplementation(method));
+        }
+    }
+    if (method == nullptr) {
+        if (!runtime::class_addMethod(cls, sel, &guestMethodSentinel,
+                                      typeEncoding.c_str())) {
+            return 0;
+        }
+        method = findOwnMethod();
+    } else {
+        runtime::method_setImplementation(method, &guestMethodSentinel);
+    }
+    if (method == nullptr) return 0;
+    {
+        std::lock_guard lock(state.mutex);
+        state.guestMethods.insert_or_assign(
+            method, GuestMethodPayload{imp, clsToken, typeEncoding, false});
+    }
+    return oldGuestImplementation;
 }
 
 std::vector<uint64_t> windowsClassCopyPropertyList(uint64_t clsToken) {
@@ -1786,8 +2660,10 @@ std::vector<uint64_t> windowsObjcCopyClassList() {
 uint64_t windowsObjcGetMetaClass(std::string_view name) {
     runtime::ensureRuntimeInitialized();
     const std::string terminated(name);
-    return reinterpret_cast<uint64_t>(
+    const auto meta = reinterpret_cast<runtime::Class>(
         runtime::objc_getMetaClass(terminated.c_str()));
+    exposeHostClassObject(meta);
+    return reinterpret_cast<uint64_t>(meta);
 }
 
 uint64_t windowsSelGetUid(std::string_view name) {

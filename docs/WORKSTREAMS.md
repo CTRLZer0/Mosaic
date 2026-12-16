@@ -19,7 +19,7 @@ The whitepaper defines parallel workstreams without reducing the overall project
 
 WS-8 reserves the long-term direction of making Mosaic's guest runtime independent of the host operating system, with iOS/iPadOS, Linux and Windows implemented below explicit host contracts.
 
-It is **not an active priority**. Linux and Windows implementation should resume only after the mobile runtime is mature enough to run representative macOS applications reliably without application-specific compatibility hacks. Until then, WS-8 remains scaffold/documentation-only and must not introduce desktop dependencies or destabilize mobile development.
+It is **not an active priority**. Linux and Windows implementation should resume only after the mobile runtime is mature enough to run representative macOS applications reliably without application-specific compatibility hacks. Until then, WS-8 remains scaffold/documentation-only and must not introduce desktop dependencies or destabilize mobile development. The current Linux scaffold manifest (`src/platform/linux/include/mosaic/platform/linux/HostScaffold.h`), its opt-in CMake guard, deterministic contract tests, and the static `docs/LINUX_HOST_BOUNDARY_AUDIT.md` are explicitly dormant and add no host support claims.
 
 See `docs/MULTIPLATFORM_HOST_ROADMAP.md` for the architecture, activation gate, reusable-component map, Darwin ABI requirements, graphics strategy, host order and restart checklist.
 

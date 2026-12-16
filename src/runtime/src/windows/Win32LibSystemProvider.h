@@ -111,12 +111,15 @@ struct Win32GuestDynamicLoader {
     // dyld image introspection (index 0 is the main executable).
     std::function<size_t()> imageCount;
     std::function<uint64_t(size_t index)> imageHeader;
+    std::function<uint64_t(size_t index)> imageSlide;
     std::function<bool(size_t index, std::string& path)> imagePath;
     std::function<uint64_t(uint64_t handle)> imageHeaderForHandle;
 };
 
 std::shared_ptr<Win32LibSystemProviderState>
 makeWin32LibSystemProviderState();
+std::shared_ptr<Win32LibSystemProviderState>
+win32LibSystemActiveProviderState();
 
 Win32LibSystemProviderData win32LibSystemProviderData(
     const std::shared_ptr<Win32LibSystemProviderState>& state) noexcept;
@@ -144,6 +147,16 @@ uint64_t win32LibSystemAllocateGuestMemory(
 bool win32LibSystemReleaseGuestMemory(
     const std::shared_ptr<Win32LibSystemProviderState>& state, uint64_t address);
 
+// Blocks copied by guest code must live in guest-visible memory so the
+// translated block boundary and invoke pointer remain readable to the guest.
+core::Status win32LibSystemCopyGuestBlock(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t block,
+    uint64_t& result);
+core::Status win32LibSystemReleaseGuestBlock(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t block);
+
 // Re-enters translated guest code through the runtime's DBT executor. Used by
 // providers that must call a guest callback (dispatch blocks, qsort/bsearch
 // comparators, std::call_once). Arguments are passed in x0.. in order.
@@ -167,6 +180,14 @@ core::Status bindWin32LibSystemProviderSymbol(
     const std::shared_ptr<Win32LibSystemProviderState>& state,
     uint64_t& guestAddress,
     bool& handled);
+
+core::Status notifyWin32LibSystemImageAdded(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t header, uint64_t slide);
+
+core::Status notifyWin32LibSystemExistingImages(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t loadImageCallback);
 
 }  // namespace mosaic::runtime::detail
 

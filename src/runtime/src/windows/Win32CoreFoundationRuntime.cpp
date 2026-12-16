@@ -95,7 +95,12 @@ struct State {
     }
 
     uint64_t createBoolean(bool value) {
-        const uint64_t address = allocate(16, 8);
+        // CFBoolean is toll-free bridged to NSNumber. Use a Foundation
+        // NSNumber host object so Objective-C message sends such as
+        // -boolValue work, while keeping the CoreFoundation object table
+        // entry for CFBooleanGetValue/CFGetTypeID/CFRetain/CFRelease.
+        const uint64_t address =
+            win32FoundationCreateNumberObject(value ? "1" : "0");
         if (address == 0) return 0;
         Object object;
         object.kind = ObjectKind::Boolean;
@@ -106,7 +111,8 @@ struct State {
     }
 
     uint64_t createNumber(int64_t value) {
-        const uint64_t address = allocate(16, 8);
+        const uint64_t address =
+            win32FoundationCreateNumberObject(std::to_string(value));
         if (address == 0) return 0;
         Object object;
         object.kind = ObjectKind::Number;
@@ -259,10 +265,15 @@ uint64_t resolveDataSymbolLocked(State& value, std::string_view symbol) {
     } else if (symbol == "kCFAllocatorDefault" || symbol == "kCFAllocatorNull") {
         const uint64_t object = value.createOpaque();
         address = object == 0 ? 0 : pointerSlotLocked(value, object);
-    } else if (symbol == "kCFBooleanFalse" || symbol == "kCFBooleanTrue" ||
-               symbol == "__kCFBooleanFalse" || symbol == "__kCFBooleanTrue") {
-        const bool flag = symbol == "kCFBooleanTrue" ||
-                          symbol == "__kCFBooleanTrue";
+    } else if (symbol == "__kCFBooleanFalse" || symbol == "__kCFBooleanTrue") {
+        // The double-underscore symbol resolves directly to the CFBoolean
+        // object; Mach-O references bind the GOT slot to that object address.
+        const bool flag = symbol == "__kCFBooleanTrue";
+        address = value.createBoolean(flag);
+    } else if (symbol == "kCFBooleanFalse" || symbol == "kCFBooleanTrue") {
+        // The public single-underscore symbol is a pointer variable holding
+        // the CFBoolean object address.
+        const bool flag = symbol == "kCFBooleanTrue";
         const uint64_t object = value.createBoolean(flag);
         address = object == 0 ? 0 : pointerSlotLocked(value, object);
     } else if (symbol == "NSCurrentLocaleDidChangeNotification" || symbol.starts_with("kCF")) {
@@ -306,6 +317,7 @@ bool stringValue(const exec::AArch64GuestServiceCallFrame& frame,
             return true;
         }
     }
+    if (win32FoundationStringValue(frame, address, out)) return true;
     return readConstantString(frame, address, out);
 }
 
@@ -323,7 +335,15 @@ uint64_t typeIdFor(const exec::AArch64GuestServiceCallFrame& frame,
             return 0;
         }
     }
+    switch (win32FoundationObjectCategory(address)) {
+        case Win32FoundationObjectCategory::String: return kStringTypeId;
+        case Win32FoundationObjectCategory::Array: return kArrayTypeId;
+        case Win32FoundationObjectCategory::Dictionary:
+            return kDictionaryTypeId;
+        default: break;
+    }
     std::string ignored;
+    if (win32FoundationStringValue(frame, address, ignored)) return kStringTypeId;
     return readConstantString(frame, address, ignored) ? kStringTypeId : 0;
 }
 
@@ -644,20 +664,41 @@ core::Status bindCall(std::string_view symbolName,
                                           "CoreFoundation guest arena is exhausted");
             }
             if (symbol == "CFArrayGetCount") {
-                std::lock_guard lock(state().mutex);
-                const auto found = state().objects.find(frame.generalPurpose[0]);
-                frame.generalPurpose[0] = found != state().objects.end() &&
-                    found->second.kind == ObjectKind::Array
-                    ? found->second.values.size() : 0;
+                {
+                    std::lock_guard lock(state().mutex);
+                    const auto found = state().objects.find(frame.generalPurpose[0]);
+                    if (found != state().objects.end() &&
+                        found->second.kind == ObjectKind::Array) {
+                        frame.generalPurpose[0] = found->second.values.size();
+                        return core::Status::ok();
+                    }
+                }
+                if (win32FoundationObjectCategory(frame.generalPurpose[0]) ==
+                    Win32FoundationObjectCategory::Array) {
+                    frame.generalPurpose[0] =
+                        win32FoundationArrayCount(frame.generalPurpose[0]);
+                    return core::Status::ok();
+                }
+                frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
             if (symbol == "CFArrayGetValueAtIndex") {
-                std::lock_guard lock(state().mutex);
-                const auto found = state().objects.find(frame.generalPurpose[0]);
                 const size_t index = static_cast<size_t>(frame.generalPurpose[1]);
-                frame.generalPurpose[0] = found != state().objects.end() &&
-                    found->second.kind == ObjectKind::Array && index < found->second.values.size()
-                    ? found->second.values[index] : 0;
+                {
+                    std::lock_guard lock(state().mutex);
+                    const auto found = state().objects.find(frame.generalPurpose[0]);
+                    if (found != state().objects.end() &&
+                        found->second.kind == ObjectKind::Array) {
+                        frame.generalPurpose[0] =
+                            index < found->second.values.size()
+                            ? found->second.values[index] : 0;
+                        return core::Status::ok();
+                    }
+                }
+                uint64_t value = 0;
+                frame.generalPurpose[0] =
+                    win32FoundationArrayValue(frame.generalPurpose[0], index, value)
+                    ? value : 0;
                 return core::Status::ok();
             }
             if (symbol == "CFDictionaryGetTypeID") {
@@ -696,19 +737,32 @@ core::Status bindCall(std::string_view symbolName,
             if (symbol == "CFDictionaryGetValue") {
                 const uint64_t dictionary = frame.generalPurpose[0];
                 const uint64_t key = frame.generalPurpose[1];
-                std::lock_guard lock(state().mutex);
-                const auto found = state().objects.find(dictionary);
-                if (found == state().objects.end() ||
-                    found->second.kind != ObjectKind::Dictionary) {
-                    frame.generalPurpose[0] = 0;
-                    return core::Status::ok();
+                {
+                    std::lock_guard lock(state().mutex);
+                    const auto found = state().objects.find(dictionary);
+                    if (found != state().objects.end() &&
+                        found->second.kind == ObjectKind::Dictionary) {
+                        const auto existing = std::find_if(found->second.entries.begin(),
+                            found->second.entries.end(), [&](const auto& entry) {
+                                return dictionaryKeysEqualLocked(state(), entry.first, key);
+                            });
+                        frame.generalPurpose[0] = existing == found->second.entries.end()
+                            ? 0 : existing->second;
+                        return core::Status::ok();
+                    }
                 }
-                const auto existing = std::find_if(found->second.entries.begin(),
-                    found->second.entries.end(), [&](const auto& entry) {
-                        return dictionaryKeysEqualLocked(state(), entry.first, key);
-                    });
-                frame.generalPurpose[0] = existing == found->second.entries.end()
-                    ? 0 : existing->second;
+                if (win32FoundationObjectCategory(dictionary) ==
+                    Win32FoundationObjectCategory::Dictionary) {
+                    std::string keyText;
+                    if (stringValue(frame, key, keyText)) {
+                        uint64_t value = 0;
+                        if (win32FoundationDictionaryTextValue(dictionary, keyText, value)) {
+                            frame.generalPurpose[0] = value;
+                            return core::Status::ok();
+                        }
+                    }
+                }
+                frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
             if (symbol == "CFNumberGetValue") {
@@ -764,6 +818,41 @@ core::Status bindCall(std::string_view symbolName,
                 }
                 const int64_t comparison = lhs < rhs ? -1 : (lhs > rhs ? 1 : 0);
                 frame.generalPurpose[0] = static_cast<uint64_t>(comparison);
+                return core::Status::ok();
+            }
+            if (symbol == "CFStringGetMaximumSizeOfFileSystemRepresentation") {
+                std::string value;
+                if (!stringValue(frame, frame.generalPurpose[0], value)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                uint64_t units = 0;
+                for (const unsigned char ch : value) {
+                    units += (ch & 0xC0) == 0x80 ? 0 : 1;
+                }
+                frame.generalPurpose[0] = units * 3U + 1U;
+                return core::Status::ok();
+            }
+            if (symbol == "CFStringGetFileSystemRepresentation") {
+                std::string value;
+                if (!stringValue(frame, frame.generalPurpose[0], value)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                const size_t capacity = static_cast<size_t>(frame.generalPurpose[2]);
+                if (frame.generalPurpose[1] == 0 || capacity == 0 ||
+                    value.size() + 1U > capacity) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                auto* destination = writableGuestBytes(
+                    frame, frame.generalPurpose[1], capacity);
+                if (destination == nullptr) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "CFStringGetFileSystemRepresentation destination is unmapped");
+                }
+                std::memcpy(destination, value.c_str(), value.size() + 1U);
+                frame.generalPurpose[0] = 1;
                 return core::Status::ok();
             }
             if (symbol == "CFStringGetCString") {
@@ -927,7 +1016,9 @@ core::Status bindWin32CoreFoundationSymbol(
         symbol == "__CFRecordAllocationEvent";
     const bool supportedTail = symbol == "CFPreferencesCopyAppValue" ||
         symbol == "CFRelease" || symbol == "CFRetain" ||
-        symbol == "CFStringGetCString" || symbol == "CFStringGetTypeID";
+        symbol == "CFStringGetCString" || symbol == "CFStringGetTypeID" ||
+        symbol == "CFStringGetMaximumSizeOfFileSystemRepresentation" ||
+        symbol == "CFStringGetFileSystemRepresentation";
     if (!supported && !supportedTail) {
         // Strong CoreFoundation imports must be linkable before their first use.
         // Bind a fail-closed trampoline so unsupported APIs stop only when

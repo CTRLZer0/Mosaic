@@ -10,6 +10,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <atomic>
 #include <cstdint>
@@ -22,6 +23,8 @@
 #include <vector>
 
 #include <mosaic/exec/AArch64HostCallBridge.h>
+#include <mosaic/objc/RuntimeBridge.h>
+#include <mosaic/objc/WindowsHostRuntime.h>
 
 #include "Win32DarwinMath.h"
 #include "Win32CoreFoundationRuntime.h"
@@ -67,6 +70,44 @@ struct State {
 State& state() {
     static State value;
     return value;
+}
+
+constexpr std::array<std::string_view, 6> kLaunchServicesClasses{{
+    "LSApplicationRecord", "LSApplicationWorkspace",
+    "LSApplicationExtensionRecord", "LSBundleProxy", "LSBundleRecord",
+    "LSApplicationProxy"}};
+
+struct LaunchServicesState {
+    std::mutex mutex;
+    bool classesReady = false;
+    std::array<void*, kLaunchServicesClasses.size()> classes{};
+};
+
+LaunchServicesState& launchServicesState() {
+    static LaunchServicesState value;
+    return value;
+}
+
+core::Status ensureLaunchServicesClasses() {
+    auto& value = launchServicesState();
+    std::lock_guard lock(value.mutex);
+    if (value.classesReady) return core::Status::ok();
+    void* objectClass = nullptr;
+    auto status = objc::ensureWindowsHostClass("NSObject", {}, objectClass);
+    if (!status) return status;
+    for (size_t index = 0; index < kLaunchServicesClasses.size(); ++index) {
+        void* cls = nullptr;
+        status = objc::ensureWindowsHostClass(
+            std::string(kLaunchServicesClasses[index]), "NSObject", cls);
+        if (!status) return status;
+        if (cls == nullptr) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "libobjc2 did not create LaunchServices class");
+        }
+        value.classes[index] = cls;
+    }
+    value.classesReady = true;
+    return core::Status::ok();
 }
 std::string_view bareSymbol(std::string_view symbol) {
     if (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);
@@ -325,6 +366,157 @@ core::Status bindCopyDefaultApplicationURL(
         }, guestAddress);
 }
 
+core::Status resolveLaunchServicesClassSymbol(
+    std::string_view symbol, uint64_t& guestAddress, bool& handled) {
+    handled = false;
+    constexpr std::string_view kClassPrefix = "OBJC_CLASS_$_";
+    constexpr std::string_view kMetaClassPrefix = "OBJC_METACLASS_$_";
+    bool metaclass = false;
+    std::string_view className;
+    if (symbol.starts_with(kClassPrefix)) {
+        className = symbol.substr(kClassPrefix.size());
+    } else if (symbol.starts_with(kMetaClassPrefix)) {
+        className = symbol.substr(kMetaClassPrefix.size());
+        metaclass = true;
+    } else {
+        return core::Status::ok();
+    }
+    for (size_t index = 0; index < kLaunchServicesClasses.size(); ++index) {
+        if (className != kLaunchServicesClasses[index]) continue;
+        auto status = ensureLaunchServicesClasses();
+        if (!status) return status;
+        guestAddress = metaclass
+            ? reinterpret_cast<uint64_t>(objc::nativeMetaClass(className))
+            : reinterpret_cast<uint64_t>(launchServicesState().classes[index]);
+        if (guestAddress == 0) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "libobjc2 did not expose LaunchServices class");
+        }
+        handled = true;
+        return core::Status::ok();
+    }
+    return core::Status::ok();
+}
+
+core::Status bindLaunchServicesCalls(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress) {
+    const std::string symbol(bareSymbol(identity));
+    return bindWin32ProviderCall("CoreServices", identity, bridge,
+        [symbol](auto& frame) {
+            const auto nullResult = [&]() {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            };
+            const auto statusResult = [&](int32_t value) {
+                frame.generalPurpose[0] = static_cast<uint64_t>(
+                    static_cast<int64_t>(value));
+                return core::Status::ok();
+            };
+            if (symbol == "_LSCopyApplicationInformation" ||
+                symbol == "_LSCopyMatchingApplicationsWithItems" ||
+                symbol == "_LSCopyApplicationInformationItem" ||
+                symbol == "_LSCopyMetaApplicationInformationItem" ||
+                symbol == "_LSCopyFrontApplication" ||
+                symbol == "_LSGetCurrentApplicationASN") {
+                // Windows has no LaunchServices application database. The
+                // private SPI returns NULL, which callers already handle by
+                // falling back to their platform-independent path.
+                return nullResult();
+            }
+            if (symbol == "_LSCopyRunningApplicationArray") {
+                const std::array<uint64_t, 0> none{};
+                frame.generalPurpose[0] = win32CoreFoundationCreateArray(none);
+                return core::Status::ok();
+            }
+            if (symbol == "AESendMessage") {
+                return statusResult(-1743);  // errAEEventNotPermitted
+            }
+            if (symbol == "AECreateDesc" || symbol == "AEGetDescData" ||
+                symbol == "CreateObjSpecifier") {
+                return statusResult(-50);  // paramErr
+            }
+            if (symbol == "AEDisposeDesc") {
+                return statusResult(0);
+            }
+            if (symbol == "LSSetDefaultHandlerForURLScheme") {
+                return statusResult(-10810);  // kLSUnknownErr
+            }
+            if (symbol == "_UTTypeGetStatus") {
+                return nullResult();
+            }
+            if (symbol == "LSCopyApplicationURLsForBundleIdentifier" ||
+                symbol == "LSCopyApplicationURLsForURL") {
+                const std::array<uint64_t, 0> none{};
+                frame.generalPurpose[0] = win32CoreFoundationCreateArray(none);
+                return core::Status::ok();
+            }
+            if (symbol == "LSCopyDefaultApplicationURLForContentType" ||
+                symbol == "UTTypeCreatePreferredIdentifierForTag" ||
+                symbol == "UTTypeCopyPreferredTagWithClass" ||
+                symbol == "UTTypeCopyDescription" ||
+                symbol == "UTCreateStringForOSType") {
+                // No registered application or preferred tag database exists
+                // on Win32; NULL is the documented failure result.
+                if (symbol == "UTTypeCopyDescription" &&
+                    frame.generalPurpose[0] != 0) {
+                    std::string identifier;
+                    if (win32CoreFoundationStringValue(
+                            frame, frame.generalPurpose[0], identifier)) {
+                        frame.generalPurpose[0] =
+                            win32CoreFoundationCreateString(identifier, false);
+                        return core::Status::ok();
+                    }
+                }
+                return nullResult();
+            }
+            if (symbol == "UTTypeConformsTo") {
+                std::string uti;
+                std::string conformsTo;
+                const bool both = win32CoreFoundationStringValue(
+                    frame, frame.generalPurpose[0], uti) &&
+                    win32CoreFoundationStringValue(
+                        frame, frame.generalPurpose[1], conformsTo);
+                frame.generalPurpose[0] = both && uti == conformsTo ? 1U : 0U;
+                return core::Status::ok();
+            }
+            if (symbol == "UTTypeIsDeclared" ||
+                symbol == "UTTypeIsDynamic" ||
+                symbol == "CSBackupIsItemExcluded") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "UTTypeCopyParentIdentifiers" ||
+                symbol == "UTTypeCopyDeclaration") {
+                if (symbol == "UTTypeCopyDeclaration") return nullResult();
+                const std::array<uint64_t, 0> none{};
+                frame.generalPurpose[0] = win32CoreFoundationCreateArray(none);
+                return core::Status::ok();
+            }
+            if (symbol == "LSOpenCFURLRef" ||
+                symbol == "LSOpenFromURLSpec" ||
+                symbol == "LSOpenURLsWithRole" ||
+                symbol == "_LSOpenURLsWithCompletionHandler" ||
+                symbol == "_LSRegisterURLWithOptions" ||
+                symbol == "LSRegisterURL") {
+                // kLSApplicationNotFoundErr / kLSUnknownErr: capacity failure.
+                return statusResult(symbol.starts_with("LSRegister") ||
+                                            symbol.starts_with("_LSRegister")
+                                        ? -10810 : -10814);
+            }
+            if (symbol == "CSBackupSetItemExcluded" ||
+                symbol == "_LSSetApplicationInformationItem" ||
+                symbol == "_LSRegisterURL") {
+                return statusResult(-10810);
+            }
+            if (symbol == "_LSVersionNumberCompare") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            return nullResult();
+        }, guestAddress);
+}
+
 core::Status bindFSEventStream(
     std::string_view identity, exec::AArch64HostCallBridge& bridge,
     uint64_t& guestAddress) {
@@ -348,6 +540,16 @@ core::Status bindFSEventStream(
             if (symbol == "FSEventsGetCurrentEventId") {
                 std::lock_guard lock(state().mutex);
                 frame.generalPurpose[0] = state().currentEventId;
+                return core::Status::ok();
+            }
+            if (symbol == "FSEventStreamCopyPathsBeingWatched") {
+                const std::array<uint64_t, 0> none{};
+                frame.generalPurpose[0] = win32CoreFoundationCreateArray(none);
+                return core::Status::ok();
+            }
+            if (symbol == "FSEventStreamScheduleWithRunLoop" ||
+                symbol == "FSEventStreamUnscheduleFromRunLoop") {
+                frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
             const uint64_t token = frame.generalPurpose[0];
@@ -429,6 +631,62 @@ uint64_t allocateSpotlightSlot(std::string_view symbol, uint64_t value) {
     return address;
 }
 
+constexpr std::array<
+    std::pair<std::string_view, std::string_view>, 43>
+    kLaunchServicesStringConstants{{
+        {"_kLSPIDKey", "pid"},
+        {"_kLSOriginalPIDKey", "originalPid"},
+        {"_kLSDisplayNameKey", "LSDisplayName"},
+        {"_kLSASNKey", "LSASN"},
+        {"_kLSApplicationTypeKey", "ApplicationType"},
+        {"_kLSBundleIdentifierLowerCaseKey", "BundleIdentifierLowerCase"},
+        {"_kLSBundlePathKey", "LSBundlePath"},
+        {"_kLSPermittedFrontASNsArrayKey", "LSPermittedFrontASNs"},
+        {"_kLSSessionAttributesKey", "LSSessionAttributes"},
+        {"_kLSOpenOptionArgumentsKey", "_kLSOpenOptionArgumentsKey"},
+        {"_kLSOpenOptionEnvironmentVariablesKey",
+         "_kLSOpenOptionEnvironmentVariablesKey"},
+        {"_kLSOpenOptionLaunchStdErrPathKey",
+         "_kLSOpenOptionLaunchStdErrPathKey"},
+        {"_kLSOpenOptionLaunchStdOutPathKey",
+         "_kLSOpenOptionLaunchStdOutPathKey"},
+        {"_kLSOpenOptionLaunchStdInPathKey",
+         "_kLSOpenOptionLaunchStdInPathKey"},
+        {"_kLSOpenOptionPreferRunningInstanceKey",
+         "_kLSOpenOptionPreferRunningInstanceKey"},
+        {"_kLSOpenOptionStopProcessKey", "_kLSOpenOptionStopProcessKey"},
+        {"_kLSOpenOptionWaitForApplicationToCheckInKey",
+         "_kLSOpenOptionWaitForApplicationToCheckInKey"},
+        {"_kLSOpenOptionActivateKey", "_kLSOpenOptionActivateKey"},
+        {"_kLSOpenOptionArchitectureKey", "_kLSOpenOptionArchitectureKey"},
+        {"_kLSOpenOptionArchitectureSubtypeKey",
+         "_kLSOpenOptionArchitectureSubtypeKey"},
+        {"_kLSOpenOptionIncludeCurrentEnvironmentValuesKey",
+         "_kLSOpenOptionIncludeCurrentEnvironmentValuesKey"},
+        {"kUTTagClassFilenameExtension", "public.filename-extension"},
+        {"kUTTagClassMIMEType", "public.mime-type"},
+        {"kUTTypeAppleICNS", "com.apple.icns"},
+        {"kUTTypeAudio", "public.audio"},
+        {"kUTTypeData", "public.data"},
+        {"kUTTypeGIF", "com.compuserve.gif"},
+        {"kUTTypeHTML", "public.html"},
+        {"kUTTypeImage", "public.image"},
+        {"kUTTypeJPEG", "public.jpeg"},
+        {"kUTTypeMovie", "public.movie"},
+        {"kUTTypePNG", "public.png"},
+        {"kUTTypePlainText", "public.plain-text"},
+        {"kUTTypeTIFF", "public.tiff"},
+        {"kUTTypeTagSpecificationKey", "UTTypeTagSpecification"},
+        {"kUTTypeXMLPropertyList", "com.apple.xml-property-list"},
+        {"kUTTypeZipArchive", "public.zip-archive"},
+        {"kLSQuarantineAgentNameKey", "LSQuarantineAgentName"},
+        {"kLSQuarantineOriginURLKey", "LSQuarantineOriginURL"},
+        {"kLSQuarantineTimeStampKey", "LSQuarantineTimeStamp"},
+        {"kLSQuarantineDataURLKey", "LSQuarantineDataURL"},
+        {"kLSQuarantineTypeKey", "LSQuarantineType"},
+        {"kLSQuarantineTypeOtherDownload", "LSQuarantineTypeOtherDownload"},
+    }};
+
 bool spotlightDataSymbol(std::string_view symbol, uint64_t& address) {
     if (symbol == "kMDItemPath") {
         // The Spotlight query language and `mdls` print attribute names
@@ -436,6 +694,24 @@ bool spotlightDataSymbol(std::string_view symbol, uint64_t& address) {
         // NSMetadataItemPathKey as this attribute; the exported CFString holds
         // that attribute name.
         const uint64_t string = win32CoreFoundationCreateString("kMDItemPath");
+        if (string == 0) return false;
+        address = allocateSpotlightSlot(symbol, string);
+        return address != 0;
+    }
+    if (symbol == "kMDItemLastUsedDate") {
+        const uint64_t string = win32CoreFoundationCreateString("kMDItemLastUsedDate");
+        if (string == 0) return false;
+        address = allocateSpotlightSlot(symbol, string);
+        return address != 0;
+    }
+    if (symbol == "UCKeyboardLayoutStringMax") {
+        address = allocateSpotlightSlot(symbol, 0);
+        return address != 0;
+    }
+    for (const auto& constant : kLaunchServicesStringConstants) {
+        if (symbol != constant.first) continue;
+        const uint64_t string =
+            win32CoreFoundationCreateString(constant.second);
         if (string == 0) return false;
         address = allocateSpotlightSlot(symbol, string);
         return address != 0;
@@ -465,6 +741,7 @@ core::Status bindSpotlightMetadata(
             if (symbol == "MDItemCopyAttribute" ||
                 symbol == "MDItemCopyAttributes" ||
                 symbol == "MDItemCopyAttributesBulk" ||
+                symbol == "MDItemCreateWithURL" ||
                 symbol == "MDQueryGetResultAtIndex" ||
                 symbol == "MDQueryGetAttributeValueOfResultAtIndex") {
                 // No item or result exists in an empty store.
@@ -515,6 +792,13 @@ core::Status bindWin32CoreServicesProviderSymbol(
         return core::Status::ok();
     }
     {
+        bool classHandled = false;
+        auto classStatus = resolveLaunchServicesClassSymbol(
+            symbol, guestAddress, classHandled);
+        if (!classStatus) return classStatus;
+        if (classHandled) { handled = true; return core::Status::ok(); }
+    }
+    {
         bool mathHandled = false;
         auto mathStatus = bindWin32DarwinMathSymbol(
             "CoreServices", symbolName, bridge, guestAddress, mathHandled);
@@ -534,14 +818,51 @@ core::Status bindWin32CoreServicesProviderSymbol(
         return bindUCKeyTranslate(symbolName, bridge, guestAddress);
     if (symbol == "LSCopyDefaultApplicationURLForURL")
         return bindCopyDefaultApplicationURL(symbolName, bridge, guestAddress);
+    if (symbol == "_LSCopyApplicationInformation" ||
+        symbol == "_LSCopyApplicationInformationItem" ||
+        symbol == "_LSCopyMatchingApplicationsWithItems" ||
+        symbol == "_LSCopyMetaApplicationInformationItem" ||
+        symbol == "_LSCopyFrontApplication" ||
+        symbol == "_LSCopyRunningApplicationArray" ||
+        symbol == "_LSGetCurrentApplicationASN" ||
+        symbol == "_LSOpenURLsWithCompletionHandler" ||
+        symbol == "_LSRegisterURLWithOptions" ||
+        symbol == "_LSRegisterURL" ||
+        symbol == "_LSSetApplicationInformationItem" ||
+        symbol == "_LSVersionNumberCompare" ||
+        symbol == "LSCopyApplicationURLsForBundleIdentifier" ||
+        symbol == "LSCopyApplicationURLsForURL" ||
+        symbol == "LSCopyDefaultApplicationURLForContentType" ||
+        symbol == "LSOpenCFURLRef" || symbol == "LSOpenFromURLSpec" ||
+        symbol == "LSOpenURLsWithRole" || symbol == "LSRegisterURL" ||
+        symbol == "UTTypeCreatePreferredIdentifierForTag" ||
+        symbol == "UTTypeConformsTo" ||
+        symbol == "UTTypeCopyDescription" ||
+        symbol == "UTTypeCopyParentIdentifiers" ||
+        symbol == "UTTypeCopyPreferredTagWithClass" ||
+        symbol == "UTTypeIsDeclared" || symbol == "UTTypeIsDynamic" ||
+        symbol == "UTTypeCopyDeclaration" ||
+        symbol == "UTCreateStringForOSType" ||
+        symbol == "CSBackupIsItemExcluded" ||
+        symbol == "CSBackupSetItemExcluded" ||
+        symbol == "AESendMessage" || symbol == "AECreateDesc" ||
+        symbol == "AEDisposeDesc" || symbol == "AEGetDescData" ||
+        symbol == "CreateObjSpecifier" ||
+        symbol == "LSSetDefaultHandlerForURLScheme" ||
+        symbol == "_UTTypeGetStatus")
+        return bindLaunchServicesCalls(symbolName, bridge, guestAddress);
     if (symbol == "FSEventStreamCreate" || symbol == "FSEventStreamStart" ||
         symbol == "FSEventStreamStop" || symbol == "FSEventStreamInvalidate" ||
         symbol == "FSEventStreamRelease" || symbol == "FSEventStreamSetDispatchQueue" ||
         symbol == "FSEventStreamFlushSync" || symbol == "FSEventStreamGetLatestEventId" ||
+        symbol == "FSEventStreamCopyPathsBeingWatched" ||
+        symbol == "FSEventStreamScheduleWithRunLoop" ||
+        symbol == "FSEventStreamUnscheduleFromRunLoop" ||
         symbol == "FSEventsGetCurrentEventId")
         return bindFSEventStream(symbolName, bridge, guestAddress);
     if (symbol == "MDItemCopyAttribute" || symbol == "MDItemCopyAttributes" ||
         symbol == "MDItemCopyAttributesBulk" ||
+        symbol == "MDItemCreateWithURL" ||
         symbol == "MDQueryCreate" || symbol == "MDQueryExecute" ||
         symbol == "MDQueryStop" || symbol == "MDQueryEnableUpdates" ||
         symbol == "MDQueryDisableUpdates" || symbol == "MDQueryGetResultCount" ||
@@ -558,8 +879,12 @@ core::Status resolveWin32CoreServicesDataSymbol(
     std::string_view symbolName,
     uint64_t& guestAddress,
     bool& handled) {
-    handled = spotlightDataSymbol(bareSymbol(symbolName), guestAddress);
-    return core::Status::ok();
+    const auto symbol = bareSymbol(symbolName);
+    if (spotlightDataSymbol(symbol, guestAddress)) {
+        handled = true;
+        return core::Status::ok();
+    }
+    return resolveLaunchServicesClassSymbol(symbol, guestAddress, handled);
 }
 
 }  // namespace mosaic::runtime::detail

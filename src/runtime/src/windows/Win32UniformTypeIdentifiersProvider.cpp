@@ -11,10 +11,12 @@
 #include <unordered_map>
 
 #include <mosaic/exec/AArch64GuestExecutor.h>
+#include <mosaic/exec/AArch64HostCallBridge.h>
 #include <mosaic/objc/RuntimeBridge.h>
 #include <mosaic/objc/WindowsHostRuntime.h>
 
 #include "Win32FoundationRuntime.h"
+#include "Win32ProviderBridge.h"
 
 namespace mosaic::runtime::detail {
 namespace {
@@ -281,6 +283,28 @@ core::Status resolveWin32UniformTypeIdentifiersSymbol(
         return core::Status::ok();
     }
     handled = false;
+    return core::Status::ok();
+}
+
+core::Status bindWin32UniformTypeIdentifiersSymbol(
+    std::string_view symbolName,
+    exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress,
+    bool& handled) {
+    auto status = resolveWin32UniformTypeIdentifiersSymbol(
+        symbolName, guestAddress, handled);
+    if (!status || handled) return status;
+    const auto symbol = bareSymbol(symbolName);
+    if (symbol.starts_with("_UT")) {
+        handled = true;
+        return bindWin32ProviderCall(
+            "UniformTypeIdentifiers", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            },
+            guestAddress);
+    }
     return core::Status::ok();
 }
 

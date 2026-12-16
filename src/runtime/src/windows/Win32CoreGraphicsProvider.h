@@ -19,6 +19,8 @@ struct Win32CoreGraphicsRuntimeData {
 };
 
 bool isWin32CoreGraphicsInstallName(std::string_view installName);
+bool isWin32SwiftCoreGraphicsOverlayInstallName(
+    std::string_view installName) noexcept;
 Win32CoreGraphicsRuntimeData win32CoreGraphicsRuntimeData() noexcept;
 core::Status resolveWin32CoreGraphicsProviderSymbol(
     std::string_view symbolName,

@@ -34,6 +34,8 @@ core::Status ensureFoundationClass(std::string_view className, void*& outClass) 
                                    "Foundation class name is empty");
     }
     if (void* existing = objc::nativeClass(className); existing != nullptr) {
+        auto status = win32FoundationPrepareHostClass(className, existing);
+        if (!status) return status;
         outClass = existing;
         return core::Status::ok();
     }
@@ -52,7 +54,9 @@ core::Status ensureFoundationClass(std::string_view className, void*& outClass) 
         status = ensureFoundationClass(superclassName, superclass);
         if (!status) return status;
     }
-    return objc::ensureWindowsHostClass(className, superclassName, outClass);
+    status = objc::ensureWindowsHostClass(className, superclassName, outClass);
+    if (!status) return status;
+    return win32FoundationPrepareHostClass(className, outClass);
 }
 
 }  // namespace

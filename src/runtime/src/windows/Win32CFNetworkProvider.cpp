@@ -26,7 +26,13 @@
 namespace mosaic::runtime::detail {
 namespace {
 
-constexpr std::array<std::pair<std::string_view, std::string_view>, 26> kConstants{{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 32> kConstants{{
+    {"_kCFHTTPServerRequestHeaderValuesKey", "kCFHTTPServerRequestHeaderValues"},
+    {"_kCFHTTPServerRequestHeaders", "kCFHTTPServerRequestHeaders"},
+    {"_kCFHTTPServerRequestMethod", "kCFHTTPServerRequestMethod"},
+    {"_kCFHTTPServerRequestURL", "kCFHTTPServerRequestURL"},
+    {"_kCFHTTPServerSSLSettings", "kCFHTTPServerSSLSettings"},
+    {"_kCFHTTPServerServerTrustChain", "kCFHTTPServerServerTrustChain"},
     {"kCFNetworkProxiesExceptionsList", "ExceptionsList"},
     {"kCFNetworkProxiesExcludeSimpleHostnames", "ExcludeSimpleHostnames"},
     {"kCFNetworkProxiesFTPEnable", "FTPEnable"},
@@ -217,28 +223,48 @@ core::Status bindFunction(std::string_view symbolName,
                           exec::AArch64HostCallBridge& bridge,
                           uint64_t& guestAddress, bool& handled) {
     const std::string symbol(bareSymbol(symbolName));
-    if (symbol != "CFNetworkCopySystemProxySettings" &&
-        symbol != "CFNetworkExecuteProxyAutoConfigurationURL") {
-        handled = false;
-        guestAddress = 0;
-        return core::Status::ok();
+    if (symbol == "CFNetworkCopySystemProxySettings" ||
+        symbol == "CFNetworkExecuteProxyAutoConfigurationURL" ||
+        symbol == "CFNetworkCopyProxiesForURL" ||
+        symbol == "CFHTTPMessageSetHeaderFieldValue" ||
+        symbol.starts_with("_CFHTTPServer")) {
+        handled = true;
+        return bindWin32ProviderCall("CFNetwork", symbolName, bridge,
+            [symbol](auto& frame) -> core::Status {
+                if (symbol == "CFNetworkCopySystemProxySettings") {
+                    frame.generalPurpose[0] = copySystemProxySettings();
+                    return frame.generalPurpose[0] != 0
+                        ? core::Status::ok()
+                        : core::Status::error(core::StatusCode::ResourceExhausted,
+                                              "CFNetwork proxy dictionary allocation failed");
+                }
+                if (symbol == "CFNetworkCopyProxiesForURL") {
+                    const std::array<uint64_t, 0> none{};
+                    frame.generalPurpose[0] = win32CoreFoundationCreateArray(none);
+                    return frame.generalPurpose[0] != 0
+                        ? core::Status::ok()
+                        : core::Status::error(core::StatusCode::ResourceExhausted,
+                                              "CFNetwork proxy array allocation failed");
+                }
+                if (symbol == "CFHTTPMessageSetHeaderFieldValue") {
+                    // No CFHTTPMessage object model exists on this backend, and
+                    // the function has no failure result; a no-op preserves the
+                    // void contract for callers that only set headers on an
+                    // already-created message.
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                // CFHTTPServer is a private CFNetwork SPI with no Win32
+                // listener backend. Creation/copy calls return NULL and
+                // mutation calls are no-ops, matching the unavailable-service
+                // contract without fabricating server state.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
     }
-    handled = true;
-    return bindWin32ProviderCall("CFNetwork", symbolName, bridge,
-        [symbol](auto& frame) -> core::Status {
-            if (symbol == "CFNetworkCopySystemProxySettings") {
-                frame.generalPurpose[0] = copySystemProxySettings();
-                return frame.generalPurpose[0] != 0
-                    ? core::Status::ok()
-                    : core::Status::error(core::StatusCode::ResourceExhausted,
-                                          "CFNetwork proxy dictionary allocation failed");
-            }
-            // PAC execution requires an asynchronous CFRunLoop source. Returning
-            // NULL accurately reports that this capability is unavailable on the
-            // current Win32 compatibility backend without fabricating a result.
-            frame.generalPurpose[0] = 0;
-            return core::Status::ok();
-        }, guestAddress);
+    handled = false;
+    guestAddress = 0;
+    return core::Status::ok();
 }
 
 }  // namespace

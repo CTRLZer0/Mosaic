@@ -4,13 +4,20 @@
 
 #if defined(_WIN32)
 #include <array>
+#include <cstring>
+#include <mutex>
+#include <string>
 #include <string_view>
+#include <unordered_map>
+#include <utility>
 
 #include <mosaic/exec/AArch64HostCallBridge.h>
 #include <mosaic/objc/RuntimeBridge.h>
 #include <mosaic/objc/WindowsHostRuntime.h>
 
+#include "Win32FoundationRuntime.h"
 #include "Win32ProviderBridge.h"
+#include "Win32ProviderMemory.h"
 
 namespace mosaic::runtime::detail {
 namespace {
@@ -20,12 +27,14 @@ std::string_view bareSymbol(std::string_view symbol) {
     return symbol;
 }
 
-constexpr std::array<std::string_view, 12> kMetalClasses{
+constexpr std::array<std::string_view, 15> kMetalClasses{
     "MTLCaptureDescriptor", "MTLCaptureManager", "MTLCompileOptions",
     "MTLComputePipelineDescriptor", "MTLDepthStencilDescriptor",
+    "MTLLogContainer", "MTLRasterizationRateSampleArray",
     "MTLRenderPassDescriptor", "MTLRenderPipelineDescriptor",
-    "MTLSamplerDescriptor", "MTLStageInputOutputDescriptor",
-    "MTLStencilDescriptor", "MTLTextureDescriptor", "MTLVertexDescriptor"};
+    "MTLSamplerDescriptor", "MTLSharedEventListener",
+    "MTLStageInputOutputDescriptor", "MTLStencilDescriptor",
+    "MTLTextureDescriptor", "MTLVertexDescriptor"};
 core::Status ensureMetalClasses() {
     void* objectClass = nullptr;
     auto status = objc::ensureWindowsHostClass("NSObject", {}, objectClass);
@@ -56,6 +65,42 @@ bool knownMetalClass(std::string_view className) {
     return false;
 }
 
+struct MetalDataState {
+    std::mutex mutex;
+    std::unordered_map<std::string, uint64_t> slots;
+};
+
+MetalDataState& metalDataState() {
+    static MetalDataState value;
+    return value;
+}
+
+bool metalDataSymbol(std::string_view symbol, uint64_t& address) {
+    constexpr std::array<std::pair<std::string_view, std::string_view>, 3>
+        kNotificationConstants{{
+            {"MTLDeviceWasAddedNotification", "MTLDeviceWasAdded"},
+            {"MTLDeviceWasRemovedNotification", "MTLDeviceWasRemoved"},
+            {"MTLDeviceRemovalRequestedNotification",
+             "MTLDeviceRemovalRequested"},
+        }};
+    for (const auto& constant : kNotificationConstants) {
+        if (symbol != constant.first) continue;
+        auto& value = metalDataState();
+        std::lock_guard lock(value.mutex);
+        const std::string key(symbol);
+        if (const auto found = value.slots.find(key); found != value.slots.end()) {
+            address = reinterpret_cast<uint64_t>(&found->second);
+            return true;
+        }
+        const uint64_t string = win32FoundationStringConstant(constant.second);
+        if (string == 0) return false;
+        auto [inserted, first] = value.slots.emplace(key, string);
+        address = reinterpret_cast<uint64_t>(&inserted->second);
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 bool isWin32MetalInstallName(std::string_view installName) noexcept {
     const auto slash = installName.find_last_of("/\\");
@@ -68,10 +113,13 @@ core::Status resolveWin32MetalProviderSymbol(
     std::string_view symbolName, uint64_t& guestAddress, bool& handled) {
     guestAddress = 0;
     handled = true;
+    const auto symbol = bareSymbol(symbolName);
+    if (metalDataSymbol(symbol, guestAddress)) {
+        return core::Status::ok();
+    }
     auto status = ensureMetalClasses();
     if (!status) return status;
 
-    const auto symbol = bareSymbol(symbolName);
     bool metaclass = false;
     const auto className = classFromSymbol(symbol, metaclass);
     if (className.empty() || !knownMetalClass(className)) {
@@ -95,19 +143,66 @@ core::Status bindWin32MetalProviderSymbol(
     if (!status || handled) return status;
 
     const auto symbol = bareSymbol(symbolName);
-    if (symbol != "MTLCreateSystemDefaultDevice") {
-        handled = false;
-        guestAddress = 0;
-        return core::Status::ok();
+    if (symbol == "MTLCreateSystemDefaultDevice") {
+        handled = true;
+        return bindWin32ProviderCall("MW", symbolName, bridge,
+            [](auto& frame) -> core::Status {
+                // Windows has no native Metal device. Returning nil is the correct
+                // capability signal and lets Qt select another graphics backend.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
     }
-    handled = true;
-    return bindWin32ProviderCall("MW", symbolName, bridge,
-        [](auto& frame) -> core::Status {
-            // Windows has no native Metal device. Returning nil is the correct
-            // capability signal and lets Qt select another graphics backend.
-            frame.generalPurpose[0] = 0;
-            return core::Status::ok();
-        }, guestAddress);
+    if (symbol == "MTLCopyAllDevices") {
+        handled = true;
+        return bindWin32ProviderCall("MW", symbolName, bridge,
+            [](auto& frame) -> core::Status {
+                const uint64_t array = win32FoundationEmptyArray();
+                if (array == 0) {
+                    return core::Status::error(
+                        core::StatusCode::ResourceExhausted,
+                        "Metal device array allocation failed");
+                }
+                frame.generalPurpose[0] = array;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "MTLCopyAllDevicesWithObserver") {
+        handled = true;
+        return bindWin32ProviderCall("MW", symbolName, bridge,
+            [](auto& frame) -> core::Status {
+                if (frame.generalPurpose[0] != 0) {
+                    auto* observerOut = writableGuestBytes(
+                        frame, frame.generalPurpose[0], sizeof(uint64_t));
+                    if (observerOut == nullptr) {
+                        return core::Status::error(
+                            core::StatusCode::InvalidFormat,
+                            "Metal observer output is not writable");
+                    }
+                    const uint64_t nilObserver = 0;
+                    std::memcpy(observerOut, &nilObserver, sizeof(nilObserver));
+                }
+                const uint64_t array = win32FoundationEmptyArray();
+                if (array == 0) {
+                    return core::Status::error(
+                        core::StatusCode::ResourceExhausted,
+                        "Metal device array allocation failed");
+                }
+                frame.generalPurpose[0] = array;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "MTLRemoveDeviceObserver") {
+        handled = true;
+        return bindWin32ProviderCall("MW", symbolName, bridge,
+            [](auto& frame) -> core::Status {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    handled = false;
+    guestAddress = 0;
+    return core::Status::ok();
 }
 
 }  // namespace mosaic::runtime::detail

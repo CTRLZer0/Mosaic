@@ -360,6 +360,25 @@ add_test(NAME platform_dynamic_loader_contracts COMMAND mosaic_platform_dynamic_
 set_tests_properties(platform_dynamic_loader_contracts PROPERTIES
     LABELS "security;platform;loader;unit;host")
 
+add_executable(mosaic_platform_host_contracts_test platform_host_contracts_test.cpp)
+target_link_libraries(mosaic_platform_host_contracts_test PRIVATE mosaic::platform)
+mosaic_enable_warnings(mosaic_platform_host_contracts_test)
+add_test(NAME platform_host_contracts COMMAND mosaic_platform_host_contracts_test)
+set_tests_properties(platform_host_contracts PROPERTIES
+    LABELS "platform;host-boundary;unit;host")
+
+# The Linux host scaffold stays dormant, but its manifest contract is pure C++
+# and can be verified on every host without enabling any Linux build target.
+add_executable(mosaic_platform_linux_scaffold_test
+    platform_linux_scaffold_test.cpp
+    "${PROJECT_SOURCE_DIR}/src/platform/linux/src/HostScaffold.cpp")
+target_include_directories(mosaic_platform_linux_scaffold_test PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/platform/linux/include")
+mosaic_enable_warnings(mosaic_platform_linux_scaffold_test)
+add_test(NAME platform_linux_scaffold_contracts COMMAND mosaic_platform_linux_scaffold_test)
+set_tests_properties(platform_linux_scaffold_contracts PROPERTIES
+    LABELS "platform;linux;scaffold;unit;host")
+
 add_executable(mosaic_process_transport_test process_transport_test.cpp)
 target_link_libraries(mosaic_process_transport_test PRIVATE mosaic::process)
 add_test(NAME process_transport_contracts COMMAND mosaic_process_transport_test)

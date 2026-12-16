@@ -32,6 +32,7 @@ struct DynamicGuestExecutionState {
     size_t bridgeMappedBytes = 0;
 
     std::function<core::Status(const loader::MappedImage&)> registerUnwind;
+    std::function<core::Status(const loader::MappedImage&)> notifyImageAdded;
     std::function<core::Status(const loader::MappedImage&, std::string_view)> runInitializers;
     std::function<core::Status(const loader::MappedImage&)> registerTerminators;
 

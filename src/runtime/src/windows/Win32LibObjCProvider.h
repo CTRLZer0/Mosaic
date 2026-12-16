@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string_view>
 
 #include <mosaic/core/Status.h>
@@ -14,6 +15,8 @@ namespace mosaic::appkit { class AppKitCompat; }
 namespace mosaic::exec { class AArch64HostCallBridge; }
 
 namespace mosaic::runtime::detail {
+
+struct Win32LibSystemProviderState;
 
 struct Win32LibObjCProviderData {
     uint64_t address = 0;
@@ -27,7 +30,8 @@ core::Status bindWin32LibObjCProviderCall(
     exec::AArch64HostCallBridge& bridge,
     const appkit::AppKitCompat& appKit,
     uint64_t& guestAddress,
-    bool& handled);
+    bool& handled,
+    const std::shared_ptr<Win32LibSystemProviderState>& systemState = nullptr);
 
 }  // namespace mosaic::runtime::detail
 

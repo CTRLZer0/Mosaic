@@ -55,6 +55,8 @@
 #include "windows/Win32PackageKitProvider.h"
 #include "windows/Win32DVTSystemPrerequisitesProvider.h"
 #include "windows/Win32LibCxxProvider.h"
+#include "windows/Win32AppKitCompatProvider.h"
+#include "windows/Win32SwiftUICompatProvider.h"
 #endif
 
 namespace mosaic::runtime {
@@ -487,9 +489,42 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                             return std::nullopt;
                         }
                         const auto symbol = image->second.find(imported.name);
-                        return symbol == image->second.end()
-                                   ? std::nullopt
-                                   : std::optional<uint64_t>(symbol->second);
+                        if (symbol != image->second.end()) {
+                            return std::optional<uint64_t>(symbol->second);
+                        }
+#if defined(_WIN32)
+                        if (context.translatedBridge != nullptr &&
+                            detail::isWin32SwiftCoreGraphicsOverlayInstallName(
+                                dependency.targetInstallName)) {
+                            uint64_t providerAddress = 0;
+                            bool handled = false;
+                            const auto providerStatus =
+                                detail::bindWin32CoreGraphicsProviderSymbol(
+                                    imported.name, *context.translatedBridge,
+                                    providerAddress, handled);
+                            if (!providerStatus) {
+                                context.bridgeFailure = providerStatus;
+                                return std::nullopt;
+                            }
+                            if (handled) return providerAddress;
+                        }
+                        if (context.translatedBridge != nullptr &&
+                            detail::isWin32SwiftOverlayGuestImage(
+                                dependency.targetInstallName)) {
+                            uint64_t providerAddress = 0;
+                            bool handled = false;
+                            const auto providerStatus =
+                                detail::bindWin32SwiftOverlayFallbackSymbol(
+                                    imported.name, *context.translatedBridge,
+                                    providerAddress, handled);
+                            if (!providerStatus) {
+                                context.bridgeFailure = providerStatus;
+                                return std::nullopt;
+                            }
+                            if (handled) return providerAddress;
+                        }
+#endif
+                        return std::nullopt;
                     }
                     if (dependency.disposition == DependencyDisposition::CompatibilityLayer) {
                         bool appKitProvider = dependency.targetInstallName == "@mosaic/AppKit";
@@ -505,6 +540,21 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                                 appKitSymbol.has_value()) {
                                 return appKitSymbol;
                             }
+#if defined(_WIN32)
+                            uint64_t providerAddress = 0;
+                            bool handled = false;
+                            const auto providerStatus = context.translatedBridge != nullptr
+                                ? detail::bindWin32AppKitCompatProviderSymbol(
+                                      imported.name, *context.translatedBridge,
+                                      providerAddress, handled)
+                                : detail::resolveWin32AppKitCompatProviderSymbol(
+                                      imported.name, providerAddress, handled);
+                            if (!providerStatus) {
+                                context.bridgeFailure = providerStatus;
+                                return std::nullopt;
+                            }
+                            if (handled) return providerAddress;
+#endif
                         }
                     }
 #if defined(_WIN32)
@@ -673,6 +723,23 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                     if (context.translatedBridge != nullptr &&
                         (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
                          dependency.disposition == DependencyDisposition::HostForward) &&
+                        detail::isWin32SwiftUICompatInstallName(
+                            dependency.targetInstallName)) {
+                        uint64_t providerAddress = 0;
+                        bool handled = false;
+                        const auto providerStatus =
+                            detail::bindWin32SwiftUICompatProviderSymbol(
+                                imported.name, *context.translatedBridge,
+                                providerAddress, handled);
+                        if (!providerStatus) {
+                            context.bridgeFailure = providerStatus;
+                            return std::nullopt;
+                        }
+                        if (handled) return providerAddress;
+                    }
+                    if (context.translatedBridge != nullptr &&
+                        (dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward) &&
                         detail::isWin32AppleFrameworkSupportInstallName(
                             dependency.targetInstallName)) {
                         uint64_t providerAddress = 0;
@@ -727,9 +794,12 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                             dependency.targetInstallName)) {
                         uint64_t providerAddress = 0;
                         bool handled = false;
-                        const auto providerStatus =
-                            detail::resolveWin32UniformTypeIdentifiersSymbol(
-                                imported.name, providerAddress, handled);
+                        const auto providerStatus = context.translatedBridge != nullptr
+                            ? detail::bindWin32UniformTypeIdentifiersSymbol(
+                                  imported.name, *context.translatedBridge,
+                                  providerAddress, handled)
+                            : detail::resolveWin32UniformTypeIdentifiersSymbol(
+                                  imported.name, providerAddress, handled);
                         if (!providerStatus) {
                             context.bridgeFailure = providerStatus;
                             return std::nullopt;
@@ -777,8 +847,16 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
                         detail::isWin32LibObjCInstallName(dependency.targetInstallName)) {
                         uint64_t providerAddress = 0;
                         bool handled = false;
+                        std::shared_ptr<detail::Win32LibSystemProviderState>
+                            libSystemState;
+                        if (context.platformSystemProviderState != nullptr) {
+                            libSystemState = std::static_pointer_cast<
+                                detail::Win32LibSystemProviderState>(
+                                    context.platformSystemProviderState);
+                        }
                         const auto providerStatus = detail::bindWin32LibObjCProviderCall(
-                            imported.name, *context.translatedBridge, appKit_, providerAddress, handled);
+                            imported.name, *context.translatedBridge, appKit_,
+                            providerAddress, handled, libSystemState);
                         if (!providerStatus) {
                             context.bridgeFailure = providerStatus;
                             return std::nullopt;

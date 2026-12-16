@@ -29,6 +29,14 @@ void registerWindowsHostClass(void* hostClass);
 core::Status addWindowsGuestMethod(void* hostClass, uint64_t selector,
                                    uint64_t guestImplementation,
                                    std::string_view typeEncoding, bool& added);
+uint64_t windowsGuestStubCodeAddress();
+size_t windowsGuestStubCodeSize();
+uint64_t windowsGuestReturnZeroStubAddress();
+uint64_t windowsGuestReturnSelfStubAddress();
+core::Status addWindowsHostMethodStub(void* hostClass, bool classMethod,
+                                      uint64_t selector,
+                                      std::string_view typeEncoding,
+                                      bool returnSelf);
 bool isWindowsHostClass(void* hostClass);
 bool isWindowsHostSubclassOf(void* hostClass, void* superclass);
 uint64_t retainAutoreleaseReturnWindowsObject(uint64_t object);
@@ -72,9 +80,12 @@ uint64_t pushWindowsAutoreleasePool();
 void popWindowsAutoreleasePool(uint64_t pool);
 bool setWindowsAssociatedObject(uint64_t object, uint64_t key, uint64_t value, uint64_t policy);
 bool windowsHostObjectClass(uint64_t object, uint64_t& result);
+bool windowsObjectClassToken(uint64_t object, uint64_t& result);
+bool windowsObjectOptClassToken(uint64_t object, uint64_t& result);
 bool windowsHostObjectIsKindOfClass(uint64_t object, uint64_t cls);
 bool windowsHostClassSuperclass(uint64_t cls, uint64_t& result);
 bool windowsRuntimeClassName(uint64_t cls, std::string& result);
+bool windowsClassImagePath(uint64_t cls, std::string& result);
 // Guest-visible class tokens known to the bridge: host-created classes plus
 // guest classes backed by a libobjc2 shadow class.
 std::vector<uint64_t> windowsRuntimeClasses();
@@ -83,7 +94,14 @@ std::optional<uint64_t> windowsSuperclassToken(uint64_t cls);
 bool releaseWindowsHostObject(uint64_t object);
 bool handleWindowsEnumerationMutation(uint64_t object);
 
+// objc_addLoadImageFunc callbacks. The runtime must invoke each callback with
+// the mach_header of every image that is already loaded and every image loaded
+// later, matching dyld/objc4 image-load notification semantics.
+void addWindowsLoadImageFunction(uint64_t callback);
+std::vector<uint64_t> windowsLoadImageFunctions();
+
 bool windowsObjectRespondsToSelector(uint64_t object, uint64_t selector);
+bool windowsClassInstancesRespondToSelector(uint64_t clsToken, uint64_t selector);
 uint64_t windowsClassGetInstanceVariable(uint64_t cls, std::string_view name);
 std::string windowsIvarGetName(uint64_t ivar);
 std::string windowsIvarGetTypeEncoding(uint64_t ivar);

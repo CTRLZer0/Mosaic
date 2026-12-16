@@ -9,6 +9,8 @@
 #include <mosaic/exec/AArch64HostCallBridge.h>
 #include <mosaic/exec/TranslatedBridgeABI.h>
 
+#include "Win32ProviderBridge.h"
+
 namespace mosaic::runtime::detail {
 namespace {
 
@@ -43,6 +45,18 @@ core::Status bindWin32PrintCoreProviderSymbol(
     uint64_t& guestAddress,
     bool& handled) {
     const auto symbol = bareSymbol(symbolName);
+    if (symbol == "UAZoomEnabled" || symbol == "UAZoomChangeFocus" ||
+        symbol == "_AXGetClientForCurrentRequestUntrusted" ||
+        symbol == "CoreDragChangeBehaviors" ||
+        symbol == "CoreDragGetCurrentDrag") {
+        handled = true;
+        const std::string owned(symbol);
+        return bindWin32ProviderCall("PrintCore", symbolName, bridge,
+            [owned](auto& frame) -> core::Status {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
     handled = symbol.starts_with("PM");
     if (!handled) return core::Status::ok();
 

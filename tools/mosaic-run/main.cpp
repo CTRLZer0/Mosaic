@@ -13,6 +13,94 @@
 #include <string_view>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+
+namespace {
+
+void writeCrashText(const char* text, int length) {
+    if (length <= 0) return;
+    DWORD written = 0;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, static_cast<DWORD>(length),
+              &written, nullptr);
+}
+
+LONG CALLBACK traceVectoredException(EXCEPTION_POINTERS* info) {
+    const auto* record = info != nullptr ? info->ExceptionRecord : nullptr;
+    if (record == nullptr ||
+        (record->ExceptionCode != 0xC0000005UL &&
+         record->ExceptionCode != 0xC00000FDUL &&
+         record->ExceptionCode != 0xC0000409UL)) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    char line[512]{};
+    int length = std::snprintf(
+        line, sizeof(line),
+        "\n[MosaicCrash] code=0x%08lx address=%p fault=%p rip=%p rsp=%p\n",
+        record->ExceptionCode, record->ExceptionAddress,
+        record->NumberParameters >= 2
+            ? reinterpret_cast<void*>(record->ExceptionInformation[1])
+            : nullptr,
+        info->ContextRecord != nullptr
+            ? reinterpret_cast<void*>(info->ContextRecord->Rip)
+            : nullptr,
+        info->ContextRecord != nullptr
+            ? reinterpret_cast<void*>(info->ContextRecord->Rsp)
+            : nullptr);
+    writeCrashText(line, length);
+    if (info->ContextRecord != nullptr) {
+        const auto& context = *info->ContextRecord;
+        length = std::snprintf(
+            line, sizeof(line),
+            "[MosaicCrash] rax=%p rbx=%p rcx=%p rdx=%p rsi=%p rdi=%p\n"
+            "[MosaicCrash] r8=%p r9=%p r10=%p r11=%p r12=%p r13=%p r14=%p r15=%p\n",
+            reinterpret_cast<void*>(context.Rax),
+            reinterpret_cast<void*>(context.Rbx),
+            reinterpret_cast<void*>(context.Rcx),
+            reinterpret_cast<void*>(context.Rdx),
+            reinterpret_cast<void*>(context.Rsi),
+            reinterpret_cast<void*>(context.Rdi),
+            reinterpret_cast<void*>(context.R8),
+            reinterpret_cast<void*>(context.R9),
+            reinterpret_cast<void*>(context.R10),
+            reinterpret_cast<void*>(context.R11),
+            reinterpret_cast<void*>(context.R12),
+            reinterpret_cast<void*>(context.R13),
+            reinterpret_cast<void*>(context.R14),
+            reinterpret_cast<void*>(context.R15));
+        writeCrashText(line, length);
+    }
+    void* frames[96]{};
+    const USHORT count = CaptureStackBackTrace(0, 96, frames, nullptr);
+    for (USHORT index = 0; index < count; ++index) {
+        HMODULE module = nullptr;
+        char path[MAX_PATH]{};
+        const auto address = reinterpret_cast<uint64_t>(frames[index]);
+        if (GetModuleHandleExA(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCSTR>(frames[index]), &module) != 0 &&
+            GetModuleFileNameA(module, path, MAX_PATH) != 0) {
+            length = std::snprintf(
+                line, sizeof(line), "[MosaicCrash] #%02u %s+0x%llx\n", index,
+                path, static_cast<unsigned long long>(
+                          address - reinterpret_cast<uint64_t>(module)));
+        } else {
+            length = std::snprintf(line, sizeof(line),
+                                   "[MosaicCrash] #%02u 0x%llx\n", index,
+                                   static_cast<unsigned long long>(address));
+        }
+        writeCrashText(line, length);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+}  // namespace
+#endif
+
 #include <mosaic/aot/AOTExecutionProvider.h>
 #include <mosaic/runtime/ApplicationRuntime.h>
 
@@ -472,6 +560,11 @@ void printUsage(std::ostream& stream) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    if (std::getenv("MOSAIC_CRASH_TRACE") != nullptr) {
+        AddVectoredExceptionHandler(1, &traceVectoredException);
+    }
+#endif
     bool prepare = false;
     bool execute = false;
     bool initializationProbe = false;

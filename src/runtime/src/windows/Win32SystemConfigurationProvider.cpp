@@ -109,11 +109,26 @@ core::Status bindFunction(std::string_view symbolName,
         symbol == "SCNetworkReachabilityCreateWithAddressPair" ||
         symbol == "SCNetworkReachabilityGetFlags" ||
         symbol == "SCNetworkReachabilitySetCallback" ||
-        symbol == "SCNetworkReachabilitySetDispatchQueue";
+        symbol == "SCNetworkReachabilitySetDispatchQueue" ||
+        symbol == "SCNetworkInterfaceCopyAll" ||
+        symbol == "SCNetworkInterfaceGetBSDName" ||
+        symbol == "SCNetworkInterfaceGetLocalizedDisplayName";
     if (!known) { handled = false; guestAddress = 0; return core::Status::ok(); }
     handled = true;
     return bindWin32ProviderCall("SystemConfiguration", symbolName, bridge,
         [symbol](auto& frame) -> core::Status {
+            if (symbol == "SCNetworkInterfaceCopyAll") {
+                const std::array<uint64_t, 0> none{};
+                frame.generalPurpose[0] = win32CoreFoundationCreateArray(none);
+                return core::Status::ok();
+            }
+            if (symbol == "SCNetworkInterfaceGetBSDName" ||
+                symbol == "SCNetworkInterfaceGetLocalizedDisplayName") {
+                // No interface objects are produced by CopyAll above, so a
+                // null interface handle has no name to report.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
             if (symbol == "SCNetworkReachabilityCreateWithAddress") {
                 frame.generalPurpose[0] = createTarget(frame, 0, frame.generalPurpose[1]);
                 return core::Status::ok();

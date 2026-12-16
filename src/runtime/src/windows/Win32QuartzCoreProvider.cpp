@@ -210,6 +210,49 @@ core::Status bindWin32QuartzCoreProviderSymbol(
                 return core::Status::ok();
             }, guestAddress);
     }
+    if (symbol == "CACornerRadiiEqualToRadii") {
+        handled = true;
+        return bindWin32ProviderCall("QuartzCore", symbolName, bridge,
+            [](auto& frame) -> core::Status {
+                const auto* left = readableGuestBytes(
+                    frame, frame.generalPurpose[0], 64);
+                const auto* right = readableGuestBytes(
+                    frame, frame.generalPurpose[1], 64);
+                if (left == nullptr || right == nullptr) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "CACornerRadii arguments are unmapped");
+                }
+                bool equal = true;
+                for (size_t index = 0; index < 8; ++index) {
+                    double a = 0.0;
+                    double b = 0.0;
+                    std::memcpy(&a, left + index * sizeof(double), sizeof(a));
+                    std::memcpy(&b, right + index * sizeof(double), sizeof(b));
+                    if (!(a == b)) {
+                        equal = false;
+                        break;
+                    }
+                }
+                frame.generalPurpose[0] = equal ? 1U : 0U;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "CAFrameRateRangeIsEqualToRange") {
+        handled = true;
+        return bindWin32ProviderCall("QuartzCore", symbolName, bridge,
+            [](auto& frame) -> core::Status {
+                float values[6]{};
+                for (size_t index = 0; index < 6; ++index) {
+                    std::memcpy(&values[index], &frame.vectors[index][0],
+                                sizeof(float));
+                }
+                const bool equal = values[0] == values[3] &&
+                                   values[1] == values[4] &&
+                                   values[2] == values[5];
+                frame.generalPurpose[0] = equal ? 1U : 0U;
+                return core::Status::ok();
+            }, guestAddress);
+    }
     if (symbol == "CATransform3DScale") {
         handled = true;
         return bindWin32ProviderCall("QuartzCore", symbolName, bridge,

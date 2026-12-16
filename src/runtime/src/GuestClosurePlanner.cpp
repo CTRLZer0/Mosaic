@@ -152,10 +152,34 @@ std::optional<std::string> GuestClosurePlanner::resolvePath(
     const auto canonicalBundle = std::filesystem::weakly_canonical(bundle, error);
     if (error) return std::nullopt;
 
-    for (const auto& candidate : candidates) {
+    for (auto candidate : candidates) {
+        error.clear();
         if (!std::filesystem::is_regular_file(candidate, error) || error) {
             error.clear();
-            continue;
+            // Some extracted bundle symlinks use POSIX separators in their
+            // reparse target, which Win32 path APIs reject until the target is
+            // resolved explicitly.
+            const auto linkStatus =
+                std::filesystem::symlink_status(candidate, error);
+            if (error || linkStatus.type() != std::filesystem::file_type::symlink) {
+                error.clear();
+                continue;
+            }
+            const auto target = std::filesystem::read_symlink(candidate, error);
+            if (error || target.empty()) {
+                error.clear();
+                continue;
+            }
+            auto resolved = target.is_absolute()
+                                ? target
+                                : candidate.parent_path() / target;
+            resolved = resolved.lexically_normal();
+            error.clear();
+            if (!std::filesystem::is_regular_file(resolved, error) || error) {
+                error.clear();
+                continue;
+            }
+            candidate = std::move(resolved);
         }
         const auto canonical = std::filesystem::weakly_canonical(candidate, error);
         if (!error && pathIsWithin(canonicalBundle, canonical)) {

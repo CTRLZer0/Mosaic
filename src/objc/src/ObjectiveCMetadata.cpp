@@ -319,6 +319,7 @@ core::Status parseClass(const loader::MappedImage& image, uint64_t classAddress,
     ClassDescriptor descriptor;
     descriptor.address = classAddress;
     const uint64_t metaClassAddress = readLittle64(image.bytes(), classOffset);
+    descriptor.metaClassAddress = metaClassAddress;
     descriptor.superclass = readLittle64(image.bytes(), classOffset + kClassSuperclassOffset);
     status = parseClassRO(image, classAddress, &descriptor.name, descriptor.methodCount,
                           &descriptor.ivarCount);
@@ -333,6 +334,13 @@ core::Status parseClass(const loader::MappedImage& image, uint64_t classAddress,
     if (!status) {
         return status;
     }
+    status = parsePointerList(image, readLittle64(image.bytes(), classROOffset + 40),
+                              descriptor.protocols,
+                              "Objective-C class protocol list");
+    if (!status) {
+        return status;
+    }
+    descriptor.instanceSize = readLittle32(image.bytes(), classROOffset + 8);
     status = parseMethodList(
         image, readLittle64(image.bytes(), classROOffset + kClassROMethodsOffset),
         descriptor.instanceMethods);
@@ -569,9 +577,24 @@ core::Status parseCategory(const loader::MappedImage& image, uint64_t categoryAd
         return status;
     }
     descriptor.protocolList = readLittle64(image.bytes(), categoryOffset + 32);
-    if (descriptor.name.empty() || descriptor.targetClass == 0) {
+    if (descriptor.protocolList != 0) {
+        status = parsePointerList(image, descriptor.protocolList,
+                                  descriptor.protocols,
+                                  "Objective-C category protocol list");
+        if (!status) {
+            return status;
+        }
+    }
+    if (descriptor.name.empty()) {
         return core::Status::error(core::StatusCode::InvalidFormat,
-                                   "Objective-C category has no name or target class");
+                                   "Objective-C category has no name");
+    }
+    // A weak-linked category target may remain NULL when the defining
+    // framework is absent; dyld ignores such categories. Keep the descriptor
+    // parseable so unavailable weak classes do not fail image registration.
+    if (descriptor.targetClass == 0) {
+        out = std::move(descriptor);
+        return core::Status::ok();
     }
     out = std::move(descriptor);
     return core::Status::ok();
@@ -607,6 +630,9 @@ core::Status collectCategories(const loader::MappedImage& image,
                 auto status = parseCategory(image, categoryAddress, descriptor);
                 if (!status) {
                     return status;
+                }
+                if (descriptor.targetClass == 0) {
+                    continue;
                 }
                 out.push_back(std::move(descriptor));
             }
