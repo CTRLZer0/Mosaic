@@ -13,6 +13,7 @@
  *   2026-08-27: Initial unpacker API.
  *   2026-08-27: Ignore HFS+ private metadata directories during extraction.
  *   2026-08-28: Support bzip2-compressed UDBZ DMGs.
+ *   2026-12-16: Report and skip HFS+ symlinks escaping the output root.
  */
 #pragma once
 
@@ -85,6 +86,8 @@ public:
     // Recursively extracts regular files, directories and supported symlinks.
     // Source images are never modified. Paths containing traversal components,
     // embedded NULs or platform separators are rejected before filesystem I/O.
+    // Symlinks that cannot be materialized inside the output root are skipped
+    // and reported through UnpackReport::warnings.
     [[nodiscard]] static Status unpack(const std::filesystem::path& image,
                                        const std::filesystem::path& destination,
                                        const UnpackOptions& options = {},

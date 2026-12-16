@@ -6,6 +6,8 @@
  *
  * Included only by AppleDiskUnpacker.cpp; kept separate to make the parser
  * audit surface small and format-specific.
+ *
+ * Changelog: 2026-12-16 skip symlinks that escape the extraction root.
  */
 
 struct HfsFork {
@@ -265,6 +267,11 @@ struct HfsEntry {
             std::string target(reinterpret_cast<char*>(b.data()), b.size());
             if (target.find('\0') != std::string::npos)
                 return fail(ErrorCode::UnsafePath, "HFS+ symlink contains NUL");
+            if (!output.isSafeSymlinkTarget(p, target)) {
+                rep.warnings.push_back("HFS+ symlink target escapes output root; skipped: " +
+                                       p.filename().string());
+                continue;
+            }
             st = output.createSymlink(p, target, opt.overwrite);
             if (!st)
                 return st;

@@ -6,6 +6,7 @@
  * Changelog:
  *   2026-08-27: Initial parser safety and HFS+ extraction smoke suite.
  *   2026-08-27: Verify byte-progress callbacks during extraction.
+ *   2026-12-16: Verify escaping HFS+ symlinks are skipped without aborting extraction.
  */
 #include <mosaic/vfs/applefs/AppleDiskUnpacker.h>
 
@@ -18,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <string_view>
 #include <vector>
 
 using namespace mosaic::vfs::applefs;
@@ -115,6 +117,33 @@ static std::vector<std::byte> hfsFixture() {
     be16(b, n + bs - 2, 14);
     be16(b, n + bs - 4, static_cast<std::uint16_t>(d + 248 - n));
     std::memcpy(b.data() + bs * 4, "hello", 5);
+    return b;
+}
+
+static std::vector<std::byte> hfsSymlinkFixture(std::string_view name,
+                                                std::string_view target) {
+    constexpr std::uint32_t bs = 4096;
+    auto b = hfsFixture();
+    const std::size_t n = bs * 2;
+    be16(b, n + 10, 2);
+    const std::size_t r = n + 400;
+    be16(b, r, static_cast<std::uint16_t>(6 + 2 * name.size()));
+    be32(b, r + 2, 2);
+    be16(b, r + 6, static_cast<std::uint16_t>(name.size()));
+    for (std::size_t i = 0; i < name.size(); ++i)
+        be16(b, r + 8 + i * 2, static_cast<unsigned char>(name[i]));
+    std::size_t d = r + 2 + 6 + 2 * name.size();
+    if (d & 1)
+        ++d;
+    be16(b, d, 2);
+    be32(b, d + 8, 17);
+    be16(b, d + 42, 0120777);
+    be64(b, d + 88, target.size());
+    be32(b, d + 88 + 12, 1);
+    be32(b, d + 88 + 16, 3);
+    be32(b, d + 88 + 20, 1);
+    be16(b, n + bs - 4, static_cast<std::uint16_t>(r - n));
+    std::memcpy(b.data() + bs * 3, target.data(), target.size());
     return b;
 }
 
@@ -371,6 +400,27 @@ int main() {
     std::string bs(5, '\0');
     bf.read(bs.data(), 5);
     assert(bs == "hello");
+    // DMG installers commonly include an Applications -> /Applications link at
+    // the volume root. Escaping symlinks are skipped with a warning, not fatal.
+    const auto escapingSymlink = root / "hfs-escaping-symlink.img";
+    write(escapingSymlink, hfsSymlinkFixture("Applications", "/Applications"));
+    UnpackReport symlinkReport;
+    st = AppleDiskUnpacker::unpack(escapingSymlink, root / "symlinkout", {}, &symlinkReport);
+    assert(st && symlinkReport.files == 1 && symlinkReport.symlinks == 0);
+    assert(!symlinkReport.warnings.empty());
+    assert(!std::filesystem::exists(root / "symlinkout" / "Applications"));
+    std::ifstream sf(root / "symlinkout" / "hello.txt", std::ios::binary);
+    std::string ss(5, '\0');
+    sf.read(ss.data(), 5);
+    assert(ss == "hello");
+    const auto relativeSymlink = root / "hfs-relative-symlink.img";
+    write(relativeSymlink, hfsSymlinkFixture("hello-link", "hello.txt"));
+    UnpackReport relativeReport;
+    st = AppleDiskUnpacker::unpack(relativeSymlink, root / "relout", {}, &relativeReport);
+    assert(st && relativeReport.files == 1 && relativeReport.symlinks == 1 &&
+           relativeReport.warnings.empty());
+    assert(std::filesystem::is_symlink(
+        std::filesystem::symlink_status(root / "relout" / "hello-link")));
     // Extraction must never follow a caller-controlled destination symlink.
     const auto escapeRoot = root / "escape-root";
     std::filesystem::create_directories(escapeRoot);

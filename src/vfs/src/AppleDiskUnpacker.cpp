@@ -14,6 +14,7 @@
  *               HFS+ catalog extraction and unencrypted APFS fs-tree extraction.
  *   2026-08-27: Skip HFS+ private metadata directories exposed by raw catalogs.
  *   2026-08-28: Add bzip2-compressed UDBZ support used by current macOS DMGs.
+ *   2026-12-16: Skip HFS+ symlinks whose targets escape the output root.
  */
 
 #include <mosaic/core/Deflate.h>
@@ -392,6 +393,11 @@ class OutputRoot final {
         return Status::ok();
     }
 #endif
+
+    [[nodiscard]] bool isSafeSymlinkTarget(const std::filesystem::path& path,
+                                           std::string_view target) const {
+        return safeSymlinkTarget(path, target);
+    }
 
     [[nodiscard]] Status createSymlink(const std::filesystem::path& path, std::string_view target,
                                        bool overwrite) const {
