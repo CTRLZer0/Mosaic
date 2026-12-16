@@ -1424,7 +1424,9 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     double current = MIN(1.0, MAX(0.0, currentItemFraction));
     double fraction = MIN(1.0, MAX(0.0, ((double)completedItems + current) / (double)totalItems));
     self.importProgressView.progress = (float)fraction;
-    self.importProgressLabel.text = [NSString stringWithFormat:@"%d%%", (int)(fraction * 100.0 + 0.5)];
+    int percentage = (int)(fraction * 100.0 + 0.5);
+    if (completedItems < totalItems) percentage = MIN(percentage, 99);
+    self.importProgressLabel.text = [NSString stringWithFormat:@"%d%%", percentage];
     if (completedItems < totalItems) {
         self.importProgressStatusLabel.text = totalItems == 1 ? MOSAICL(@"ui.grid_controller.analyzing_and_extracting")
             : MOSAICLF(@"ui.grid_controller.item_progress_format",

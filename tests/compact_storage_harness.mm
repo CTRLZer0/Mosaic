@@ -309,6 +309,24 @@ int main(void) {
         if (error != nil || ![fm fileExistsAtPath:migratedIndex.path] || [fm fileExistsAtPath:legacyIndex.path])
             return Fail(@"legacy compact index did not migrate cleanly");
 
+        NSURL* interruptedTemp = [migrationBundle URLByAppendingPathComponent:
+            [NSString stringWithFormat:@".payload.bin.mosaic-clone-%@", NSUUID.UUID.UUIDString]];
+        NSURL* keptHidden = [migrationBundle URLByAppendingPathComponent:@".note.mosaic-clone-keep"];
+        if (!WritePattern(interruptedTemp, 4096, 5) || !WritePattern(keptHidden, 4096, 6))
+            return Fail(@"unable to create interrupted temp fixture");
+        NSError* cancelError = nil;
+        __block NSUInteger visited = 0;
+        [storage compactBundleAtURL:migrationBundle
+                   applicationsRoot:migrationApps
+                     shouldContinue:^BOOL {
+            visited += 1;
+            return NO;
+        }
+                              error:&cancelError];
+        if (cancelError == nil || visited != 1 || [fm fileExistsAtPath:interruptedTemp.path] ||
+            ![fm fileExistsAtPath:keptHidden.path])
+            return Fail(@"compact storage did not sweep interrupted temp file cleanly");
+
         [fm removeItemAtURL:root error:nil];
         puts("mosaic compact storage harness passed");
         return 0;

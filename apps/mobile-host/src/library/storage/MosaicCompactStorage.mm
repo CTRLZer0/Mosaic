@@ -39,6 +39,7 @@ enum MOSAICCompactStorageErrorCode : NSInteger {
     MOSAICCompactStorageErrorInvalidRoot = 1,
     MOSAICCompactStorageErrorBundleOutsideRoot = 2,
     MOSAICCompactStorageErrorIndexWrite = 3,
+    MOSAICCompactStorageErrorCancelled = 4,
 };
 
 NSError* StorageError(MOSAICCompactStorageErrorCode code, NSString* description) {
@@ -925,6 +926,59 @@ BOOL ReplaceFileWithClone(NSURL* candidate, NSURL* original,
     return YES;
 }
 
+BOOL IsUUIDString(NSString* value) {
+    if (value.length != 36) return NO;
+    for (NSUInteger i = 0; i < 36; ++i) {
+        const unichar ch = [value characterAtIndex:i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (ch != '-') return NO;
+            continue;
+        }
+        const BOOL isHex = (ch >= '0' && ch <= '9') ||
+                           (ch >= 'a' && ch <= 'f') ||
+                           (ch >= 'A' && ch <= 'F');
+        if (!isHex) return NO;
+    }
+    return YES;
+}
+
+BOOL IsCompactTemporaryFilename(NSString* name) {
+    if (![name isKindOfClass:NSString.class] || ![name hasPrefix:@"."]) return NO;
+    for (NSString* marker in @[ @".mosaic-clone-", @".mosaic-delta-" ]) {
+        const NSRange range = [name rangeOfString:marker options:NSBackwardsSearch];
+        if (range.location == NSNotFound || range.location <= 1) continue;
+        NSString* suffix = [name substringFromIndex:NSMaxRange(range)];
+        if (IsUUIDString(suffix)) return YES;
+    }
+    return NO;
+}
+
+void SweepInterruptedCompactTemporaries(NSURL* bundleURL) {
+    NSArray* keys = @[NSURLIsRegularFileKey, NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey];
+    NSDirectoryEnumerator<NSURL*>* enumerator = [NSFileManager.defaultManager
+        enumeratorAtURL:bundleURL includingPropertiesForKeys:keys options:0
+        errorHandler:^BOOL(NSURL* url, NSError* error) {
+            (void)url;
+            (void)error;
+            return YES;
+        }];
+    for (NSURL* url in enumerator) {
+        @autoreleasepool {
+            NSDictionary* values = [url resourceValuesForKeys:keys error:nil];
+            if ([values[NSURLIsSymbolicLinkKey] boolValue]) {
+                if ([values[NSURLIsDirectoryKey] boolValue]) [enumerator skipDescendants];
+                continue;
+            }
+            if (![values[NSURLIsRegularFileKey] boolValue] ||
+                !IsCompactTemporaryFilename(url.lastPathComponent)) continue;
+            struct stat st{};
+            if (lstat(url.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode)) {
+                unlink(url.fileSystemRepresentation);
+            }
+        }
+    }
+}
+
 NSArray<NSURL*>* RegularFilesInBundle(NSURL* bundleURL) {
     NSArray* keys = @[NSURLIsRegularFileKey, NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey,
                       NSURLFileSizeKey];
@@ -942,7 +996,8 @@ NSArray<NSURL*>* RegularFilesInBundle(NSURL* bundleURL) {
             if ([values[NSURLIsDirectoryKey] boolValue]) [enumerator skipDescendants];
             continue;
         }
-        if ([values[NSURLIsRegularFileKey] boolValue]) [files addObject:url];
+        if ([values[NSURLIsRegularFileKey] boolValue] &&
+            !IsCompactTemporaryFilename(url.lastPathComponent)) [files addObject:url];
     }
     return files;
 }
@@ -1041,12 +1096,20 @@ void CompactBundleWithCatalog(
     NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* samples,
     NSMutableSet<NSNumber*>* materializedSizes,
     NSMutableDictionary<NSString*, NSString*>* verified,
-    MOSAICCompactStorageResult* result) {
+    MOSAICCompactStorageResult* result,
+    BOOL (^ _Nullable shouldContinue)(void),
+    BOOL* _Nullable cancelledOut) {
+    if (cancelledOut != nullptr) *cancelledOut = NO;
     if (bundleURL == nil || result == nil) return;
+    SweepInterruptedCompactTemporaries(bundleURL);
     const NSUInteger beforeShared = result.clonedFiles + result.reusedCompactedFiles;
     result.bundlesScanned += 1;
 
     for (NSURL* file in RegularFilesInBundle(bundleURL)) {
+        if (shouldContinue != nil && !shouldContinue()) {
+            if (cancelledOut != nullptr) *cancelledOut = YES;
+            break;
+        }
         @autoreleasepool {
             result.filesScanned += 1;
             NSString* relative = RelativePathForURL(file, root);
@@ -1323,6 +1386,16 @@ BOOL RecordIsCurrentAtRelativePath(NSString* relative,
 - (MOSAICCompactStorageResult*)compactBundleAtURL:(NSURL*)bundleURL
                                 applicationsRoot:(NSURL*)applicationsRoot
                                            error:(NSError**)error {
+    return [self compactBundleAtURL:bundleURL
+                   applicationsRoot:applicationsRoot
+                     shouldContinue:nil
+                              error:error];
+}
+
+- (MOSAICCompactStorageResult*)compactBundleAtURL:(NSURL*)bundleURL
+                                applicationsRoot:(NSURL*)applicationsRoot
+                                  shouldContinue:(BOOL (^ _Nullable)(void))shouldContinue
+                                           error:(NSError**)error {
     MOSAICCompactStorageResult* result = [[MOSAICCompactStorageResult alloc] init];
     if (bundleURL == nil || applicationsRoot == nil || ResolvedPath(applicationsRoot).length == 0) {
         if (error != nullptr) *error = StorageError(MOSAICCompactStorageErrorInvalidRoot,
@@ -1351,14 +1424,19 @@ BOOL RecordIsCurrentAtRelativePath(NSString* relative,
         NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* samples = BuildSampleIndex(records);
         NSMutableSet<NSNumber*>* materializedSizes = [NSMutableSet set];
         NSMutableDictionary<NSString*, NSString*>* verified = [NSMutableDictionary dictionary];
+        BOOL cancelled = NO;
         CompactBundleWithCatalog(bundleURL, applicationsRoot, anchors, families, records, sizes,
-                                 samples, materializedSizes, verified, result);
+                                 samples, materializedSizes, verified, result,
+                                 shouldContinue, &cancelled);
 
         NSError* indexError = nil;
         if (!SaveAnchors(anchors, families, records, lastMaintenance, applicationsRoot, &indexError)) {
             operationError = StorageError(MOSAICCompactStorageErrorIndexWrite,
                 [NSString stringWithFormat:@"The compact-storage index could not be saved: %@",
                                            indexError.localizedDescription ?: @"unknown error"]);
+        } else if (cancelled) {
+            operationError = StorageError(MOSAICCompactStorageErrorCancelled,
+                @"Compact-storage optimization was interrupted before completion.");
         }
     });
     if (error != nullptr) *error = operationError;
@@ -1491,7 +1569,7 @@ BOOL RecordIsCurrentAtRelativePath(NSString* relative,
         NSMutableDictionary<NSString*, NSString*>* verified = [NSMutableDictionary dictionary];
         for (NSURL* bundle in InstalledApplicationBundles(applicationsRoot)) {
             CompactBundleWithCatalog(bundle, applicationsRoot, anchors, families, records, sizes,
-                                     samples, materializedSizes, verified, result);
+                                     samples, materializedSizes, verified, result, nil, nullptr);
         }
 
         ReconcileCatalogRelationships(applicationsRoot, anchors, families, records);
