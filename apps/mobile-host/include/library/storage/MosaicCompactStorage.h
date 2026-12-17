@@ -60,6 +60,13 @@ FOUNDATION_EXPORT NSErrorDomain const MOSAICCompactStorageErrorDomain;
                                 applicationsRoot:(NSURL*)applicationsRoot
                                            error:(NSError* _Nullable * _Nullable)error;
 
+/// Same as `compactBundleAtURL:applicationsRoot:error:`, but stops between
+/// files when `shouldContinue` returns `NO` and reports cancellation via `error`.
+- (MOSAICCompactStorageResult*)compactBundleAtURL:(NSURL*)bundleURL
+                                applicationsRoot:(NSURL*)applicationsRoot
+                                  shouldContinue:(BOOL (^ _Nullable)(void))shouldContinue
+                                           error:(NSError* _Nullable * _Nullable)error;
+
 /// Adds a bundle to the content index without changing any of its files. This
 /// is used to make a transactional backup available as a clone source while a
 /// replacement bundle is installed.

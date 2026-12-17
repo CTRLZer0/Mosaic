@@ -12,6 +12,7 @@
  */
 #import "MosaicLibrary.h"
 #import "MosaicCompactStorage.h"
+#import "MosaicLibraryInstall.h"
 
 #import "MosaicDiskImage.h"
 #import "MosaicPackage.h"
@@ -248,7 +249,6 @@ static MOSAICMobileDeviceFamily MOSAICDeviceFamiliesFromInfo(NSDictionary* info,
 /// Library manager -------------------------------------------------------------
 
 @interface MOSAICLibraryManager ()
-@property(nonatomic, strong) NSMutableArray<MOSAICLibraryEntry*>* apps;
 @property(nonatomic, strong) NSCache<NSString*, UIImage*>* iconCache;
 - (MOSAICLibraryEntry*)importDiskImageAtURL:(NSURL*)url error:(NSError**)error;
 - (MOSAICLibraryEntry*)importDiskImageAtURL:(NSURL*)url
@@ -261,9 +261,17 @@ static MOSAICMobileDeviceFamily MOSAICDeviceFamiliesFromInfo(NSDictionary* info,
                               progress:(MOSAICXIPProgressHandler _Nullable)progress
                                  error:(NSError**)error;
 - (MOSAICLibraryEntry*)importAndroidPackageAtURL:(NSURL*)url error:(NSError**)error;
+- (BOOL)installStagedBundle:(NSURL*)stagedBundle
+                destination:(NSURL*)destination
+                      entry:(MOSAICLibraryEntry*)entry
+           applicationsRoot:(NSURL*)applicationsRoot
+              compactBundle:(void (^ _Nullable)(NSURL* installedBundle))compactBundle
+                      error:(NSError**)error;
 @end
 
-@implementation MOSAICLibraryManager
+@implementation MOSAICLibraryManager {
+    NSMutableArray<MOSAICLibraryEntry*>* _apps;
+}
 
 + (instancetype)sharedManager {
     static MOSAICLibraryManager* manager;
@@ -288,6 +296,12 @@ static MOSAICMobileDeviceFamily MOSAICDeviceFamiliesFromInfo(NSDictionary* info,
         _iconCache.countLimit = 64;
     }
     return self;
+}
+
+- (NSArray<MOSAICLibraryEntry*>*)apps {
+    @synchronized (self) {
+        return [_apps copy];
+    }
 }
 
 #pragma mark - Directories
@@ -456,78 +470,95 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
 }
 
 - (void)reload {
-    NSData* data = [NSData dataWithContentsOfFile:self.indexURL.path];
-    if (!data) return;
-    NSError* parseError = nil;
-    NSArray* json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError];
-    if (![json isKindOfClass:[NSArray class]]) return;
+    @synchronized (self) {
+        NSURL* applications = self.applicationsDirectory;
+        BOOL removedDuplicates = NO;
+        NSArray<NSDictionary<NSString*, id>*>* records =
+            MOSAICLoadLibraryIndexRecords(applications, &removedDuplicates, nil);
+        if (records == nil) return;
 
-    NSDateFormatter* formatter = [self isoFormatter];
-    [_apps removeAllObjects];
-    NSMutableSet<NSString*>* seenRelativePaths = [NSMutableSet set];
-    BOOL removedDuplicates = NO;
-    for (NSDictionary* item in json) {
-        if (![item isKindOfClass:[NSDictionary class]]) continue;
-        MOSAICLibraryEntry* entry = [[MOSAICLibraryEntry alloc] init];
-        entry.entryID = item[@"id"];
-        entry.name = item[@"name"];
-        entry.bundleIdentifier = item[@"bundleIdentifier"];
-        entry.version = item[@"version"];
-        entry.executablePath = item[@"executablePath"];
-        entry.relativePath = item[@"relativePath"];
-        entry.importedAt = [formatter dateFromString:item[@"importedAt"]];
-        entry.lastLaunchAt = [formatter dateFromString:item[@"lastLaunchAt"]];
-        entry.guestKind = item[@"guestKind"] != nil
-            ? (MOSAICGuestKind)[item[@"guestKind"] integerValue]
-            : MOSAICGuestKindMacOS;
-        entry.mobileDeviceFamilies = item[@"mobileDeviceFamilies"] != nil
-            ? (MOSAICMobileDeviceFamily)[item[@"mobileDeviceFamilies"] unsignedIntegerValue]
-            : MOSAICMobileDeviceFamilyNone;
-        entry.launchCount = [item[@"launchCount"] integerValue];
-        entry.totalExecutionTime = [item[@"totalExecutionTime"] doubleValue];
-        entry.orderIndex = [item[@"orderIndex"] integerValue];
-        if (entry.entryID && entry.name && entry.relativePath &&
-            ![seenRelativePaths containsObject:entry.relativePath]) {
-            [seenRelativePaths addObject:entry.relativePath];
-            [_apps addObject:entry];
-        } else if (entry.relativePath != nil &&
-                   [seenRelativePaths containsObject:entry.relativePath]) {
-            removedDuplicates = YES;
+        NSMutableSet<NSString*>* committedEntryIDs = [NSMutableSet set];
+        NSMutableSet<NSString*>* committedRelativePaths = [NSMutableSet set];
+        for (NSDictionary<NSString*, id>* item in records) {
+            NSString* entryID = item[@"id"];
+            NSString* relativePath = item[@"relativePath"];
+            if (entryID.length > 0) [committedEntryIDs addObject:entryID];
+            if (relativePath.length > 0) [committedRelativePaths addObject:relativePath];
         }
+        MOSAICRecoverLibraryTransactions(applications, committedEntryIDs, committedRelativePaths);
+
+        NSDateFormatter* formatter = [self isoFormatter];
+        [_apps removeAllObjects];
+        for (NSDictionary<NSString*, id>* item in records) {
+            MOSAICLibraryEntry* entry = [[MOSAICLibraryEntry alloc] init];
+            entry.entryID = item[@"id"];
+            entry.name = item[@"name"];
+            entry.bundleIdentifier = [item[@"bundleIdentifier"] isKindOfClass:NSString.class]
+                ? item[@"bundleIdentifier"] : nil;
+            entry.version = [item[@"version"] isKindOfClass:NSString.class]
+                ? item[@"version"] : nil;
+            entry.executablePath = [item[@"executablePath"] isKindOfClass:NSString.class]
+                ? item[@"executablePath"] : @"";
+            entry.relativePath = item[@"relativePath"];
+            NSString* importedAt = [item[@"importedAt"] isKindOfClass:NSString.class]
+                ? item[@"importedAt"] : nil;
+            NSString* lastLaunchAt = [item[@"lastLaunchAt"] isKindOfClass:NSString.class]
+                ? item[@"lastLaunchAt"] : nil;
+            entry.importedAt = importedAt != nil ? [formatter dateFromString:importedAt] : nil;
+            entry.lastLaunchAt = lastLaunchAt != nil ? [formatter dateFromString:lastLaunchAt] : nil;
+            entry.guestKind = item[@"guestKind"] != nil
+                ? (MOSAICGuestKind)[item[@"guestKind"] integerValue]
+                : MOSAICGuestKindMacOS;
+            entry.mobileDeviceFamilies = item[@"mobileDeviceFamilies"] != nil
+                ? (MOSAICMobileDeviceFamily)[item[@"mobileDeviceFamilies"] unsignedIntegerValue]
+                : MOSAICMobileDeviceFamilyNone;
+            entry.launchCount = [item[@"launchCount"] integerValue];
+            entry.totalExecutionTime = [item[@"totalExecutionTime"] doubleValue];
+            entry.orderIndex = [item[@"orderIndex"] integerValue];
+            [_apps addObject:entry];
+        }
+        if (removedDuplicates) [self save];
     }
-    if (removedDuplicates) [self save];
 }
 
-- (void)save {
+- (BOOL)writeEntries:(NSArray<MOSAICLibraryEntry*>*)entries
+     applicationsRoot:(NSURL*)applicationsRoot
+                error:(NSError**)error {
     NSDateFormatter* formatter = [self isoFormatter];
-    NSMutableArray* json = [NSMutableArray array];
-    for (MOSAICLibraryEntry* entry in _apps) {
-        NSMutableDictionary* item = [NSMutableDictionary dictionary];
+    NSMutableArray<NSDictionary<NSString*, id>*>* json = [NSMutableArray array];
+    for (MOSAICLibraryEntry* entry in entries) {
+        NSMutableDictionary<NSString*, id>* item = [NSMutableDictionary dictionary];
         item[@"id"] = entry.entryID;
         item[@"name"] = entry.name;
         if (entry.bundleIdentifier) item[@"bundleIdentifier"] = entry.bundleIdentifier;
         if (entry.version) item[@"version"] = entry.version;
-        item[@"executablePath"] = entry.executablePath;
+        item[@"executablePath"] = entry.executablePath != nil ? entry.executablePath : @"";
         item[@"relativePath"] = entry.relativePath;
         item[@"guestKind"] = @(entry.guestKind);
         item[@"mobileDeviceFamilies"] = @(entry.mobileDeviceFamilies);
-        item[@"importedAt"] = [formatter stringFromDate:entry.importedAt];
-        if (entry.lastLaunchAt) item[@"lastLaunchAt"] = [formatter stringFromDate:entry.lastLaunchAt];
+        NSDate* importedAt = entry.importedAt != nil ? entry.importedAt : [NSDate date];
+        NSString* importedAtText = [formatter stringFromDate:importedAt];
+        if (importedAtText != nil) item[@"importedAt"] = importedAtText;
+        if (entry.lastLaunchAt) {
+            NSString* lastLaunchAtText = [formatter stringFromDate:entry.lastLaunchAt];
+            if (lastLaunchAtText != nil) item[@"lastLaunchAt"] = lastLaunchAtText;
+        }
         item[@"launchCount"] = @(entry.launchCount);
         item[@"totalExecutionTime"] = @(entry.totalExecutionTime);
         item[@"orderIndex"] = @(entry.orderIndex);
         [json addObject:item];
     }
-    NSError* writeError = nil;
-    NSData* data = [NSJSONSerialization dataWithJSONObject:json
-                                                   options:NSJSONWritingPrettyPrinted
-                                                     error:&writeError];
-    if (!data || writeError) return;
-    [NSFileManager.defaultManager createDirectoryAtURL:self.applicationsDirectory
-                           withIntermediateDirectories:YES
-                                            attributes:nil
-                                                 error:nil];
-    [data writeToFile:self.indexURL.path options:NSDataWritingAtomic error:nil];
+    return MOSAICWriteLibraryIndexRecords(json, applicationsRoot, error);
+}
+
+- (void)save {
+    @synchronized (self) {
+        NSURL* applications = self.applicationsDirectory;
+        NSError* error = nil;
+        if (![self writeEntries:_apps applicationsRoot:applications error:&error]) {
+            NSLog(@"[MosaicLibrary] Could not save library index: %@", error.localizedDescription);
+        }
+    }
 }
 
 #pragma mark - Import
@@ -545,6 +576,13 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     NSUInteger itemIndex = 0;
     for (NSURL* url in urls) {
         if (progress) progress(itemIndex, urls.count, 0.0);
+        MOSAICDiskImageProgressHandler extractionProgress = nil;
+        if (progress) {
+            extractionProgress = ^(double fraction) {
+                // Archive extraction can finish while the library is still installing the app.
+                progress(itemIndex, urls.count, MIN(fraction, 0.99));
+            };
+        }
         NSError* error = nil;
         NSString* extension = url.pathExtension.lowercaseString;
         BOOL isAndroidPackage = [extension isEqualToString:@"apk"];
@@ -558,27 +596,14 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         } else if (isArchive) {
             entry = [self importArchiveAtURL:url error:&error];
         } else if (isDiskImage) {
-            entry = [self importDiskImageAtURL:url
-                                      progress:^(double fraction) {
-                if (progress) progress(itemIndex, urls.count, fraction);
-            }
-                                         error:&error];
+            entry = [self importDiskImageAtURL:url progress:extractionProgress error:&error];
         } else if (isPackage) {
-            entry = [self importPackageAtURL:url
-                                    progress:^(double fraction) {
-                if (progress) progress(itemIndex, urls.count, fraction);
-            }
-                                       error:&error];
+            entry = [self importPackageAtURL:url progress:extractionProgress error:&error];
         } else if (isXIP) {
-            entry = [self importXIPAtURL:url
-                                progress:^(double fraction) {
-                if (progress) progress(itemIndex, urls.count, fraction);
-            }
-                                   error:&error];
+            entry = [self importXIPAtURL:url progress:extractionProgress error:&error];
         } else {
             entry = [self importAppBundleAtURL:url error:&error];
         }
-        if (progress) progress(itemIndex + 1, urls.count, 1.0);
         if (entry) {
             [imported addObject:entry];
         } else {
@@ -590,7 +615,9 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         }
         itemIndex += 1;
     }
-    if (imported.count > 0) [self save];
+    if (progress && urls.count > 0 && failures.count == 0) {
+        progress(urls.count, urls.count, 0.0);
+    }
     if (errors != nullptr) *errors = [failures copy];
     return [imported copy];
 }
@@ -644,51 +671,54 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             return nil;
         }
 
-        MOSAICLibraryEntry* existing = nil;
-        for (MOSAICLibraryEntry* candidate in _apps) {
-            if (candidate.androidApplication &&
-                [candidate.bundleIdentifier isEqualToString:packageName]) {
-                existing = candidate;
-                break;
+        @synchronized (self) {
+            MOSAICLibraryEntry* existing = nil;
+            for (MOSAICLibraryEntry* candidate in _apps) {
+                if (candidate.androidApplication &&
+                    [candidate.bundleIdentifier isEqualToString:packageName]) {
+                    existing = candidate;
+                    break;
+                }
             }
-        }
 
-        NSURL* backup = nil;
-        if ([NSFileManager.defaultManager fileExistsAtPath:destination.path]) {
-            backup = [applications URLByAppendingPathComponent:
-                [NSString stringWithFormat:@".%@.%@.backup", packageName, NSUUID.UUID.UUIDString]
-                                                   isDirectory:YES];
-            if (![NSFileManager.defaultManager moveItemAtURL:destination toURL:backup error:error]) {
+            NSURL* backup = nil;
+            if ([NSFileManager.defaultManager fileExistsAtPath:destination.path]) {
+                backup = [applications URLByAppendingPathComponent:
+                    [NSString stringWithFormat:@".%@.%@.backup", packageName, NSUUID.UUID.UUIDString]
+                                                       isDirectory:YES];
+                if (![NSFileManager.defaultManager moveItemAtURL:destination toURL:backup error:error]) {
+                    [NSFileManager.defaultManager removeItemAtURL:incoming error:nil];
+                    return nil;
+                }
+            }
+            if (![NSFileManager.defaultManager moveItemAtURL:incoming toURL:destination error:error]) {
+                if (backup != nil) [NSFileManager.defaultManager moveItemAtURL:backup toURL:destination error:nil];
                 [NSFileManager.defaultManager removeItemAtURL:incoming error:nil];
                 return nil;
             }
-        }
-        if (![NSFileManager.defaultManager moveItemAtURL:incoming toURL:destination error:error]) {
-            if (backup != nil) [NSFileManager.defaultManager moveItemAtURL:backup toURL:destination error:nil];
-            [NSFileManager.defaultManager removeItemAtURL:incoming error:nil];
-            return nil;
-        }
-        if (backup != nil) [NSFileManager.defaultManager removeItemAtURL:backup error:nil];
+            if (backup != nil) [NSFileManager.defaultManager removeItemAtURL:backup error:nil];
 
-        MOSAICLibraryEntry* entry = existing ?: [[MOSAICLibraryEntry alloc] init];
-        if (existing == nil) {
-            entry.entryID = NSUUID.UUID.UUIDString;
-            entry.importedAt = [NSDate date];
-            entry.orderIndex = (NSInteger)_apps.count;
-            [_apps addObject:entry];
+            MOSAICLibraryEntry* entry = existing ?: [[MOSAICLibraryEntry alloc] init];
+            if (existing == nil) {
+                entry.entryID = NSUUID.UUID.UUIDString;
+                entry.importedAt = [NSDate date];
+                entry.orderIndex = (NSInteger)_apps.count;
+                [_apps addObject:entry];
+            }
+            entry.name = packageName;
+            entry.bundleIdentifier = packageName;
+            entry.version = descriptor.versionName.empty()
+                ? (descriptor.versionCode > 0
+                    ? [NSString stringWithFormat:@"%llu", (unsigned long long)descriptor.versionCode] : nil)
+                : MOSAICStringFromStd(descriptor.versionName);
+            entry.executablePath = @"base.apk";
+            entry.relativePath = packageName;
+            entry.bundleURL = destination;
+            entry.guestKind = MOSAICGuestKindAndroid;
+            entry.mobileDeviceFamilies = MOSAICMobileDeviceFamilyNone;
+            [self save];
+            return entry;
         }
-        entry.name = packageName;
-        entry.bundleIdentifier = packageName;
-        entry.version = descriptor.versionName.empty()
-            ? (descriptor.versionCode > 0
-                ? [NSString stringWithFormat:@"%llu", (unsigned long long)descriptor.versionCode] : nil)
-            : MOSAICStringFromStd(descriptor.versionName);
-        entry.executablePath = @"base.apk";
-        entry.relativePath = packageName;
-        entry.bundleURL = destination;
-        entry.guestKind = MOSAICGuestKindAndroid;
-        entry.mobileDeviceFamilies = MOSAICMobileDeviceFamilyNone;
-        return entry;
     } @finally {
         if (scoped) [url stopAccessingSecurityScopedResource];
         [NSFileManager.defaultManager removeItemAtURL:temporaryRoot error:nil];
@@ -759,86 +789,77 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         }
 
         NSURL* destination = [applicationsDirectory URLByAppendingPathComponent:bundleName isDirectory:YES];
-        NSURL* backup = nil;
-        if ([NSFileManager.defaultManager fileExistsAtPath:destination.path]) {
-            backup = [applicationsDirectory URLByAppendingPathComponent:
-                [NSString stringWithFormat:@".%@.%@.backup", bundleName, NSUUID.UUID.UUIDString]
-                                                               isDirectory:YES];
-            NSError* backupError = nil;
-            if (![NSFileManager.defaultManager moveItemAtURL:destination toURL:backup error:&backupError]) {
-                if (error != nullptr) *error = backupError;
-                return nil;
-            }
-        }
-
-        MOSAICCompactStorage* compactStorage = MOSAICCompactStorage.sharedStorage;
-        if (backup != nil) {
-            NSError* indexError = nil;
-            if (![compactStorage indexBundleAtURL:backup
-                                  applicationsRoot:applicationsDirectory
-                                             error:&indexError]) {
-                NSLog(@"[MosaicCompactStorage] replacement seed unavailable for %@: %@",
-                      bundleName, indexError.localizedDescription ?: @"unknown error");
-            }
-        }
-
-        NSError* moveError = nil;
-        if (![NSFileManager.defaultManager moveItemAtURL:stagedBundle toURL:destination error:&moveError]) {
-            if (backup != nil) {
-                [compactStorage forgetBundleAtURL:backup applicationsRoot:applicationsDirectory];
-                [NSFileManager.defaultManager moveItemAtURL:backup
-                                                     toURL:destination
-                                                     error:nil];
-            }
-            if (error != nullptr) {
-                *error = moveError;
-            }
-            if (error != nullptr) *error = moveError;
-            return nil;
-        }
-
-        NSError* compactError = nil;
-        MOSAICCompactStorageResult* compactResult =
-            [compactStorage compactBundleAtURL:destination
-                              applicationsRoot:applicationsDirectory
-                                         error:&compactError];
-        if (compactError != nil) {
-            // Compact storage is strictly an optimization. A healthy, ordinary
-            // .app must remain installed even when cloning/indexing is unavailable.
-            NSLog(@"[MosaicCompactStorage] %@ imported without full compaction: %@",
-                  bundleName, compactError.localizedDescription);
-        } else if (compactResult.clonedFiles > 0) {
-            NSLog(@"[MosaicCompactStorage] %@: cloned %lu files (%lu exact, %lu delta), ~%llu payload bytes shared",
-                  bundleName, (unsigned long)compactResult.clonedFiles,
-                  (unsigned long)compactResult.exactClonedFiles,
-                  (unsigned long)compactResult.deltaClonedFiles,
-                  (unsigned long long)compactResult.estimatedSavedBytes);
-        }
-        if (backup != nil) {
-            [compactStorage forgetBundleAtURL:backup applicationsRoot:applicationsDirectory];
-            [NSFileManager.defaultManager removeItemAtURL:backup error:nil];
-        }
-
         MOSAICLibraryEntry* entry = [self makeEntryFromBundle:destination
                                                          info:info
                                                    bundleName:bundleName
                                               executablePath:executableRelative];
         entry.guestKind = guestKind;
         entry.mobileDeviceFamilies = MOSAICDeviceFamiliesFromInfo(info, guestKind);
-        NSIndexSet* replacedEntries = [_apps indexesOfObjectsPassingTest:^BOOL(
-            MOSAICLibraryEntry* candidate, NSUInteger index, BOOL* stop) {
-            (void)index;
-            (void)stop;
-            return [candidate.relativePath isEqualToString:bundleName];
-        }];
-        if (replacedEntries.count > 0) [_apps removeObjectsAtIndexes:replacedEntries];
-        entry.orderIndex = (NSInteger)_apps.count;
-        [_apps addObject:entry];
+        // Compact storage is strictly a post-commit optimization. The validated
+        // bundle and library index are already durable on disk, so an interruption
+        // or error during compaction leaves the installed app intact and retryable.
+        if (![self installStagedBundle:stagedBundle
+                           destination:destination
+                                 entry:entry
+                      applicationsRoot:applicationsDirectory
+                         compactBundle:^(NSURL* installedBundle) {
+            NSError* compactError = nil;
+            MOSAICCompactStorageResult* compactResult =
+                [MOSAICCompactStorage.sharedStorage compactBundleAtURL:installedBundle
+                                                      applicationsRoot:applicationsDirectory
+                                                                 error:&compactError];
+            if (compactError != nil) {
+                NSLog(@"[MosaicCompactStorage] %@ imported without full compaction: %@",
+                      bundleName, compactError.localizedDescription);
+            } else if (compactResult.clonedFiles > 0) {
+                NSLog(@"[MosaicCompactStorage] %@: cloned %lu files (%lu exact, %lu delta), ~%llu payload bytes shared",
+                      bundleName, (unsigned long)compactResult.clonedFiles,
+                      (unsigned long)compactResult.exactClonedFiles,
+                      (unsigned long)compactResult.deltaClonedFiles,
+                      (unsigned long long)compactResult.estimatedSavedBytes);
+            }
+        }
+                                 error:error]) {
+            return nil;
+        }
         return entry;
     } @finally {
         if (scoped) [url stopAccessingSecurityScopedResource];
         if (temporaryRoot != nil) [NSFileManager.defaultManager removeItemAtURL:temporaryRoot error:nil];
     }
+}
+
+- (BOOL)installStagedBundle:(NSURL*)stagedBundle
+                destination:(NSURL*)destination
+                      entry:(MOSAICLibraryEntry*)entry
+           applicationsRoot:(NSURL*)applicationsRoot
+              compactBundle:(void (^ _Nullable)(NSURL* installedBundle))compactBundle
+                      error:(NSError**)error {
+    __block NSMutableArray<MOSAICLibraryEntry*>* entries = nil;
+    return MOSAICInstallAndCompactLibraryBundle(
+        stagedBundle, destination, entry.entryID,
+        ^BOOL(BOOL (^installStep)(NSError** stepError), NSError** lockError) {
+            @synchronized (self) {
+                entries = [_apps mutableCopy];
+                NSIndexSet* replaced = [entries indexesOfObjectsPassingTest:^BOOL(
+                    MOSAICLibraryEntry* candidate, __unused NSUInteger index, __unused BOOL* stop) {
+                    return [candidate.relativePath isEqualToString:entry.relativePath];
+                }];
+                [entries removeObjectsAtIndexes:replaced];
+                entry.orderIndex = (NSInteger)entries.count;
+                [entries addObject:entry];
+                if (!installStep(lockError)) {
+                    return NO;
+                }
+                _apps = entries;
+                return YES;
+            }
+        },
+        ^BOOL(NSError** writeError) {
+            return [self writeEntries:entries applicationsRoot:applicationsRoot error:writeError];
+        },
+        compactBundle,
+        error);
 }
 
 - (MOSAICLibraryEntry*)importArchiveAtURL:(NSURL*)url error:(NSError**)error {
@@ -977,37 +998,43 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     entry.importedAt = [NSDate date];
     entry.guestKind = MOSAICGuestKindMacOS;
     entry.mobileDeviceFamilies = MOSAICMobileDeviceFamilyNone;
-    entry.orderIndex = (NSInteger)_apps.count;
     return entry;
 }
 
 #pragma mark - Mutations
 
 - (void)removeEntry:(MOSAICLibraryEntry*)entry {
-    NSURL* bundleURL = [self bundleURLForEntry:entry];
-    [MOSAICCompactStorage.sharedStorage forgetBundleAtURL:bundleURL
-                                          applicationsRoot:self.applicationsDirectory];
-    [NSFileManager.defaultManager removeItemAtURL:bundleURL error:nil];
-    [_apps removeObject:entry];
-    [_iconCache removeObjectForKey:entry.entryID];
-    [self save];
+    @synchronized (self) {
+        if (![_apps containsObject:entry]) return;
+        NSURL* bundleURL = [self bundleURLForEntry:entry];
+        [MOSAICCompactStorage.sharedStorage forgetBundleAtURL:bundleURL
+                                              applicationsRoot:self.applicationsDirectory];
+        [NSFileManager.defaultManager removeItemAtURL:bundleURL error:nil];
+        [_apps removeObject:entry];
+        [_iconCache removeObjectForKey:entry.entryID];
+        [self save];
+    }
 }
 
 - (void)markLaunched:(MOSAICLibraryEntry*)entry duration:(NSTimeInterval)duration {
-    entry.lastLaunchAt = [NSDate date];
-    entry.launchCount += 1;
-    entry.totalExecutionTime += duration;
-    [self save];
+    @synchronized (self) {
+        entry.lastLaunchAt = [NSDate date];
+        entry.launchCount += 1;
+        entry.totalExecutionTime += duration;
+        [self save];
+    }
 }
 
 - (void)reorderApps:(NSArray<MOSAICLibraryEntry*>*)orderedApps {
-    [orderedApps enumerateObjectsUsingBlock:^(MOSAICLibraryEntry* entry,
-                                              NSUInteger index,
-                                              BOOL* stop) {
-        (void)stop;
-        entry.orderIndex = (NSInteger)index;
-    }];
-    [self save];
+    @synchronized (self) {
+        [orderedApps enumerateObjectsUsingBlock:^(MOSAICLibraryEntry* entry,
+                                                  NSUInteger index,
+                                                  BOOL* stop) {
+            (void)stop;
+            entry.orderIndex = (NSInteger)index;
+        }];
+        [self save];
+    }
 }
 
 #pragma mark - Sizes
@@ -1033,7 +1060,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
 
 - (uint64_t)totalLibrarySize {
     uint64_t total = 0;
-    for (MOSAICLibraryEntry* entry in _apps) total += [self bundleSizeForEntry:entry];
+    for (MOSAICLibraryEntry* entry in self.apps) total += [self bundleSizeForEntry:entry];
     return total;
 }
 
