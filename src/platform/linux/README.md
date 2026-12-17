@@ -11,6 +11,8 @@ Linux is the planned first non-Apple Mosaic host once the mobile runtime reaches
 - `CMakeLists.txt` — opt-in CMake target guarded by `MOSAIC_BUILD_LINUX_HOST_SCAFFOLD=ON`, `UNIX`, and `NOT APPLE`; default builds do not add any Linux target or dependency.
 - `../../tests/unit/platform_linux_scaffold_test.cpp` — contract test enforcing that the scaffold never claims an implemented facility or host availability.
 
+The portable retained scene/compositing layer for future GUI hosts now lives in `src/graphics` (`SceneGraph.h`, `ScenePath.h`, `SceneCompositor.h`, `SoftwareSceneRenderer.h`); it includes vector fill/stroke rasterization, transformed text payloads and clip rectangles, and a scene text rasterizer (DirectWrite on Windows with a deterministic bitmap fallback on other hosts). `src/appkit` exposes `SceneGraphicsContext` to record CoreGraphics/AppKit drawing and text into scene shapes, and the Win32 presenter consumes all of this without platform-specific view-tree logic. A Linux X11/Wayland presenter can reuse the same scene, path, text fallback, clip and compositor logic without duplicating UI code. Linux windowing itself remains unimplemented.
+
 The shared host boundary contract already lives in `src/platform/include/mosaic/platform/` (`Memory`, `Process`, `DynamicLoader`, `Environment`, `Path`, `Crypto`, `AudioOutput`). Their POSIX branches are the seed for Linux, but they are not a complete Linux host. Existing direct host dependencies and silent fallback hazards are catalogued in `docs/LINUX_HOST_BOUNDARY_AUDIT.md`.
 
 ## Initial implementation order when work resumes

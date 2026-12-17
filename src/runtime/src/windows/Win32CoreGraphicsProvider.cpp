@@ -1,28 +1,36 @@
-// Mosaic — Win32 translated CoreGraphics/MT provider.
+// Mosaic - Win32 translated CoreGraphics/MT provider.
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Win32CoreGraphicsProvider.h"
 
 #if defined(_WIN32)
 #include "Win32ProviderBridge.h"
 #include "Win32CoreFoundationRuntime.h"
+#include "Win32ProviderMemory.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <Windows.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <mutex>
 #include <string>
+#include <vector>
 
+#include <mosaic/appkit/SceneGraphicsContext.h>
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
 
 namespace mosaic::runtime::detail {
 namespace {
 constexpr uint64_t kMainDisplay = 1;
+constexpr uint64_t kColorSpaceRGB = 0x4347535000000001ULL;
+constexpr uint64_t kColorSpaceGray = 0x4347535000000002ULL;
+constexpr uint64_t kColorSpaceCMYK = 0x4347535000000003ULL;
 
 struct Point64 { double x = 0.0; double y = 0.0; };
 struct Size64 { double width = 0.0; double height = 0.0; };
@@ -71,7 +79,15 @@ core::Status ensureState() {
             "kCGColorSpaceGenericGrayGamma2_2",
             "kCGColorSpaceLinearGray"};
         value.ready = true;
-        for (size_t index = 0; index < names.size(); ++index) {
+        // kCGColorBlack/kCGColorWhite are CGColorRef constants; the remaining
+        // slots are CFStringRef color-space names.
+        value.data.stringSlots[0] =
+            appkit::createSceneGraphicsColor(0.0, 0.0, 0.0, 1.0);
+        value.data.stringSlots[1] =
+            appkit::createSceneGraphicsColor(1.0, 1.0, 1.0, 1.0);
+        value.ready = value.ready && value.data.stringSlots[0] != 0 &&
+                      value.data.stringSlots[1] != 0;
+        for (size_t index = 2; index < names.size(); ++index) {
             value.data.stringSlots[index] =
                 win32CoreFoundationCreateString(names[index], true);
             value.ready = value.ready && value.data.stringSlots[index] != 0;
@@ -99,6 +115,13 @@ void setVectorDouble(exec::AArch64GuestServiceCallFrame& frame,
     frame.vectors[index][1] = 0;
 }
 
+double vectorDouble(const exec::AArch64GuestServiceCallFrame& frame,
+                    size_t index) {
+    double value = 0.0;
+    std::memcpy(&value, &frame.vectors[index][0], sizeof(value));
+    return value;
+}
+
 void physicalScreenMillimetres(double& width, double& height) {
     HDC dc = GetDC(nullptr);
     if (dc != nullptr) {
@@ -121,6 +144,585 @@ core::Status unsupportedCoreGraphics(std::string_view symbol) {
         core::StatusCode::Unsupported,
         "Win32 CoreGraphics semantic backend is not implemented for " +
             std::string(symbol));
+}
+
+// Reads component/point/rect arrays from guest stack/heap memory. The
+// translated provider frame's region table is authoritative; the host range
+// fallback covers Win32 guest heap pages mapped at their own address.
+const uint8_t* readableBytes(const exec::AArch64GuestServiceCallFrame& frame,
+                             uint64_t address, size_t length) {
+    if (address == 0 || length == 0) return nullptr;
+    if (const auto* bytes = readableGuestBytes(frame, address, length)) {
+        return bytes;
+    }
+    MEMORY_BASIC_INFORMATION info{};
+    if (address > (std::numeric_limits<uint64_t>::max)() - length) return nullptr;
+    if (VirtualQuery(reinterpret_cast<const void*>(address), &info,
+                     sizeof(info)) == 0 ||
+        info.State != MEM_COMMIT) {
+        return nullptr;
+    }
+    const DWORD baseProtect = info.Protect & 0xFFu;
+    if (baseProtect == PAGE_NOACCESS || baseProtect == PAGE_GUARD ||
+        baseProtect == PAGE_EXECUTE) {
+        return nullptr;
+    }
+    return reinterpret_cast<const uint8_t*>(address);
+}
+
+bool readDoubles(const exec::AArch64GuestServiceCallFrame& frame,
+                 uint64_t address, double* out, size_t count) {
+    if (count == 0) return true;
+    const auto* bytes =
+        readableBytes(frame, address, count * sizeof(double));
+    if (bytes == nullptr) return false;
+    std::memcpy(out, bytes, count * sizeof(double));
+    return true;
+}
+
+bool readColor(uint64_t token, double components[4]) {
+    return appkit::getSceneGraphicsColorComponents(token, components);
+}
+
+uint64_t colorSpaceFromName(uint64_t nameToken) {
+    const auto& slots = state().data.stringSlots;
+    if (nameToken == slots[9]) return kColorSpaceCMYK;
+    if (nameToken == slots[10] || nameToken == slots[11] ||
+        nameToken == slots[12]) {
+        return kColorSpaceGray;
+    }
+    return kColorSpaceRGB;
+}
+
+core::Status bindWin32CoreGraphicsFunction(
+    std::string_view symbolName, std::string_view symbol,
+    exec::AArch64HostCallBridge& bridge, uint64_t& guestAddress) {
+    return bindWin32ProviderCall(
+        "MT", symbolName, bridge,
+        [symbol = std::string(symbol)](auto& frame) -> core::Status {
+            const uint64_t arg0 = frame.generalPurpose[0];
+            const auto arg = [&](size_t index) -> uint64_t {
+                return index < frame.generalPurpose.size()
+                    ? frame.generalPurpose[index] : 0;
+            };
+            const auto vec = [&](size_t index) { return vectorDouble(frame, index); };
+            const auto done = [&](uint64_t result = 0) {
+                frame.generalPurpose[0] = result;
+                return core::Status::ok();
+            };
+            const auto doneDouble = [&](double value) {
+                setVectorDouble(frame, 0, value);
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            };
+
+            // ---- CGColor -------------------------------------------------
+            if (symbol == "CGColorCreateGenericRGB" ||
+                symbol == "CGColorCreateSRGB") {
+                return done(appkit::createSceneGraphicsColor(
+                    vec(0), vec(1), vec(2), vec(3)));
+            }
+            if (symbol == "CGColorCreateGenericGray") {
+                const double gray = vec(0);
+                return done(appkit::createSceneGraphicsColor(
+                    gray, gray, gray, vec(1)));
+            }
+            if (symbol == "CGColorCreateGenericCMYK") {
+                const double c = vec(0), m = vec(1), y = vec(2), k = vec(3);
+                const double alpha = vec(4);
+                return done(appkit::createSceneGraphicsColor(
+                    (1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k),
+                    (1.0 - y) * (1.0 - k), alpha));
+            }
+            if (symbol == "CGColorCreate") {
+                double components[4] = {0.0, 0.0, 0.0, 1.0};
+                if (!readDoubles(frame, arg(1), components, 4)) {
+                    components[3] = 1.0;
+                }
+                return done(appkit::createSceneGraphicsColor(
+                    components[0], components[1], components[2],
+                    components[3]));
+            }
+            if (symbol == "CGColorRetain") return done(arg0);
+            if (symbol == "CGColorRelease") {
+                appkit::releaseSceneGraphicsColor(arg0);
+                return done();
+            }
+            if (symbol == "CGColorGetAlpha") {
+                double components[4] = {0.0, 0.0, 0.0, 1.0};
+                if (!readColor(arg0, components)) components[3] = 1.0;
+                return doneDouble(components[3]);
+            }
+            if (symbol == "CGColorGetNumberOfComponents") {
+                double components[4]{};
+                return done(readColor(arg0, components) ? 4ULL : 0ULL);
+            }
+            if (symbol == "CGColorGetComponents") return done(0);
+            if (symbol == "CGColorEqualToColor") {
+                double left[4]{};
+                double right[4]{};
+                const bool valid = readColor(arg0, left) &&
+                                   readColor(arg(1), right);
+                return done(valid && left[0] == right[0] &&
+                                    left[1] == right[1] &&
+                                    left[2] == right[2] &&
+                                    left[3] == right[3]
+                                ? 1ULL : 0ULL);
+            }
+            if (symbol == "CGColorSpaceCreateDeviceRGB") {
+                return done(kColorSpaceRGB);
+            }
+            if (symbol == "CGColorSpaceCreateDeviceGray") {
+                return done(kColorSpaceGray);
+            }
+            if (symbol == "CGColorSpaceCreateDeviceCMYK") {
+                return done(kColorSpaceCMYK);
+            }
+            if (symbol == "CGColorSpaceCreateWithName") {
+                return done(colorSpaceFromName(arg0));
+            }
+            if (symbol == "CGColorSpaceRetain") return done(arg0);
+            if (symbol == "CGColorSpaceRelease") return done();
+            if (symbol == "CGColorSpaceGetModel") {
+                const int64_t model = arg0 == kColorSpaceGray ? 0
+                    : arg0 == kColorSpaceCMYK ? 2 : 1;
+                return done(static_cast<uint64_t>(model));
+            }
+            if (symbol == "CGColorSpaceGetNumberOfComponents") {
+                return done(arg0 == kColorSpaceGray ? 1ULL
+                            : arg0 == kColorSpaceCMYK ? 4ULL : 3ULL);
+            }
+
+            // ---- CGContext state ----------------------------------------
+            if (symbol == "CGContextRetain") return done(arg0);
+            if (symbol == "CGContextRelease") {
+                appkit::releaseSceneGraphicsContext(arg0);
+                return done();
+            }
+            if (symbol == "CGContextSaveGState") {
+                appkit::saveSceneGraphicsState(arg0);
+                return done();
+            }
+            if (symbol == "CGContextRestoreGState") {
+                appkit::restoreSceneGraphicsState(arg0);
+                return done();
+            }
+            if (symbol == "CGContextSetRGBFillColor") {
+                appkit::setSceneGraphicsFillColor(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGContextSetRGBStrokeColor") {
+                appkit::setSceneGraphicsStrokeColor(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGContextSetGrayFillColor") {
+                const double gray = vec(0);
+                appkit::setSceneGraphicsFillColor(
+                    arg0, gray, gray, gray, vec(1));
+                return done();
+            }
+            if (symbol == "CGContextSetGrayStrokeColor") {
+                const double gray = vec(0);
+                appkit::setSceneGraphicsStrokeColor(
+                    arg0, gray, gray, gray, vec(1));
+                return done();
+            }
+            if (symbol == "CGContextSetFillColorWithColor" ||
+                symbol == "CGContextSetStrokeColorWithColor") {
+                double components[4] = {0.0, 0.0, 0.0, 1.0};
+                if (readColor(arg(1), components)) {
+                    if (symbol == "CGContextSetFillColorWithColor") {
+                        appkit::setSceneGraphicsFillColor(
+                            arg0, components[0], components[1],
+                            components[2], components[3]);
+                    } else {
+                        appkit::setSceneGraphicsStrokeColor(
+                            arg0, components[0], components[1],
+                            components[2], components[3]);
+                    }
+                }
+                return done();
+            }
+            if (symbol == "CGContextSetFillColor" ||
+                symbol == "CGContextSetStrokeColor") {
+                double components[4] = {0.0, 0.0, 0.0, 1.0};
+                if (readDoubles(frame, arg(1), components, 4)) {
+                    if (symbol == "CGContextSetFillColor") {
+                        appkit::setSceneGraphicsFillColor(
+                            arg0, components[0], components[1],
+                            components[2], components[3]);
+                    } else {
+                        appkit::setSceneGraphicsStrokeColor(
+                            arg0, components[0], components[1],
+                            components[2], components[3]);
+                    }
+                }
+                return done();
+            }
+            if (symbol == "CGContextSetAlpha") {
+                appkit::setSceneGraphicsAlpha(arg0, vec(0));
+                return done();
+            }
+            if (symbol == "CGContextSetLineWidth") {
+                appkit::setSceneGraphicsLineWidth(arg0, vec(0));
+                return done();
+            }
+            if (symbol == "CGContextTranslateCTM") {
+                appkit::translateSceneGraphics(arg0, vec(0), vec(1));
+                return done();
+            }
+            if (symbol == "CGContextScaleCTM") {
+                appkit::scaleSceneGraphics(arg0, vec(0), vec(1));
+                return done();
+            }
+            if (symbol == "CGContextRotateCTM") {
+                appkit::rotateSceneGraphics(arg0, vec(0));
+                return done();
+            }
+            if (symbol == "CGContextConcatCTM") {
+                appkit::concatenateSceneGraphicsTransform(
+                    arg0, vec(0), vec(1), vec(2), vec(3), vec(4), vec(5));
+                return done();
+            }
+            if (symbol == "CGContextSetCTM") {
+                appkit::setSceneGraphicsTransform(
+                    arg0, vec(0), vec(1), vec(2), vec(3), vec(4), vec(5));
+                return done();
+            }
+            if (symbol == "CGContextGetCTM") {
+                double a = 1.0, b = 0.0, c = 0.0, d = 1.0, tx = 0.0, ty = 0.0;
+                appkit::getSceneGraphicsTransform(arg0, a, b, c, d, tx, ty);
+                setVectorDouble(frame, 0, a);
+                setVectorDouble(frame, 1, b);
+                setVectorDouble(frame, 2, c);
+                setVectorDouble(frame, 3, d);
+                setVectorDouble(frame, 4, tx);
+                setVectorDouble(frame, 5, ty);
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+
+            // ---- CGContext paths ---------------------------------------
+            if (symbol == "CGContextBeginPath") {
+                appkit::beginSceneGraphicsPath(arg0);
+                return done();
+            }
+            if (symbol == "CGContextMoveToPoint") {
+                appkit::moveSceneGraphicsPathTo(arg0, vec(0), vec(1));
+                return done();
+            }
+            if (symbol == "CGContextAddLineToPoint") {
+                appkit::addSceneGraphicsLineTo(arg0, vec(0), vec(1));
+                return done();
+            }
+            if (symbol == "CGContextAddLines") {
+                const uint64_t points = arg(1);
+                const uint64_t count = std::min<uint64_t>(arg(2), 4096);
+                const auto* bytes = readableBytes(
+                    frame, points, static_cast<size_t>(count) * 2U * sizeof(double));
+                if (bytes != nullptr) {
+                    for (uint64_t index = 0; index < count; ++index) {
+                        double x = 0.0, y = 0.0;
+                        std::memcpy(&x, bytes + index * 16U, 8);
+                        std::memcpy(&y, bytes + index * 16U + 8U, 8);
+                        appkit::addSceneGraphicsLineTo(arg0, x, y);
+                    }
+                }
+                return done();
+            }
+            if (symbol == "CGContextAddQuadCurveToPoint") {
+                appkit::addSceneGraphicsQuadTo(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGContextAddCurveToPoint") {
+                appkit::addSceneGraphicsCurveTo(
+                    arg0, vec(0), vec(1), vec(2), vec(3), vec(4), vec(5));
+                return done();
+            }
+            if (symbol == "CGContextAddRect") {
+                appkit::addSceneGraphicsRect(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGContextAddRects") {
+                const uint64_t rects = arg(1);
+                const uint64_t count = std::min<uint64_t>(arg(2), 4096);
+                const auto* bytes = readableBytes(
+                    frame, rects, static_cast<size_t>(count) * 4U * sizeof(double));
+                if (bytes != nullptr) {
+                    for (uint64_t index = 0; index < count; ++index) {
+                        double values[4]{};
+                        std::memcpy(values, bytes + index * 32U, 32);
+                        appkit::addSceneGraphicsRect(
+                            arg0, values[0], values[1], values[2], values[3]);
+                    }
+                }
+                return done();
+            }
+            if (symbol == "CGContextAddEllipseInRect") {
+                appkit::addSceneGraphicsEllipse(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGContextAddArc") {
+                const bool clockwise = arg(1) != 0;
+                const double cx = vec(0);
+                const double cy = vec(1);
+                const double radius = vec(2);
+                const double start = vec(3);
+                const double end = vec(4);
+                double delta = end - start;
+                if (clockwise && delta > 0.0) delta -= 2.0 * 3.14159265358979323846;
+                if (!clockwise && delta < 0.0) delta += 2.0 * 3.14159265358979323846;
+                const int steps = std::clamp(
+                    static_cast<int>(std::ceil(
+                        std::abs(delta) * std::max(1.0, radius) * 0.5)),
+                    8, 256);
+                for (int step = 0; step <= steps; ++step) {
+                    const double angle = start + delta * step / steps;
+                    appkit::addSceneGraphicsLineTo(
+                        arg0, cx + radius * std::cos(angle),
+                        cy + radius * std::sin(angle));
+                }
+                return done();
+            }
+            if (symbol == "CGContextAddArcToPoint") {
+                appkit::addSceneGraphicsLineTo(arg0, vec(0), vec(1));
+                return done();
+            }
+            if (symbol == "CGContextClosePath") {
+                appkit::closeSceneGraphicsPath(arg0);
+                return done();
+            }
+            if (symbol == "CGContextFillPath") {
+                appkit::fillSceneGraphicsPath(arg0, false);
+                return done();
+            }
+            if (symbol == "CGContextEOFillPath") {
+                appkit::fillSceneGraphicsPath(arg0, true);
+                return done();
+            }
+            if (symbol == "CGContextStrokePath") {
+                appkit::strokeSceneGraphicsPath(arg0);
+                return done();
+            }
+            if (symbol == "CGContextFillRect") {
+                appkit::fillSceneGraphicsRect(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGContextStrokeRect") {
+                appkit::strokeSceneGraphicsRect(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGContextStrokeRectWithWidth") {
+                appkit::setSceneGraphicsLineWidth(arg0, vec(4));
+                appkit::strokeSceneGraphicsRect(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGContextFillEllipseInRect") {
+                appkit::fillSceneGraphicsEllipse(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGContextStrokeEllipseInRect") {
+                appkit::strokeSceneGraphicsEllipse(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGContextDrawPath") {
+                const uint64_t mode = arg(1);
+                if (mode == 0) {
+                    appkit::fillSceneGraphicsPath(arg0, false);
+                } else if (mode == 1) {
+                    appkit::fillSceneGraphicsPath(arg0, true);
+                } else {
+                    appkit::strokeSceneGraphicsPath(arg0);
+                }
+                return done();
+            }
+            if (symbol == "CGContextClearRect") {
+                // Clearing a rectangle would require erasing previously
+                // recorded shapes; guest custom views normally repaint their
+                // full bounds from a cleared shape list.
+                return done();
+            }
+            if (symbol == "CGContextAddPath") {
+                appkit::addSceneGraphicsPathRef(arg0, arg(1));
+                return done();
+            }
+            if (symbol == "CGContextCopyPath") {
+                const auto path = appkit::copySceneGraphicsPath(arg0);
+                const auto handle = appkit::createSceneGraphicsPath();
+                appkit::assignSceneGraphicsPath(handle, path);
+                return done(handle);
+            }
+            if (symbol == "CGContextClipToRect") {
+                appkit::clipSceneGraphicsRect(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGContextClipToRects") {
+                const uint64_t rects = arg(1);
+                const uint64_t count = arg(2);
+                if (rects != 0 && count <= 4096) {
+                    std::vector<double> values(static_cast<size_t>(count) * 4U);
+                    if (readDoubles(frame, rects, values.data(),
+                                    static_cast<size_t>(count) * 4U)) {
+                        for (size_t index = 0; index < count; ++index) {
+                            appkit::clipSceneGraphicsRect(
+                                arg0, values[index * 4 + 0],
+                                values[index * 4 + 1], values[index * 4 + 2],
+                                values[index * 4 + 3]);
+                        }
+                    }
+                }
+                return done();
+            }
+            if (symbol == "CGContextResetClip") {
+                appkit::resetSceneGraphicsClip(arg0);
+                return done();
+            }
+            if (symbol == "CGContextClip" || symbol == "CGContextEOClip" ||
+                symbol == "CGContextSetLineCap" ||
+                symbol == "CGContextSetLineJoin" ||
+                symbol == "CGContextSetMiterLimit" ||
+                symbol == "CGContextSetFlatness" ||
+                symbol == "CGContextSetShouldAntialias" ||
+                symbol == "CGContextSetAllowsAntialiasing" ||
+                symbol == "CGContextSetShouldSmoothFonts" ||
+                symbol == "CGContextSetAllowsFontSmoothing" ||
+                symbol == "CGContextSetAllowsFontSubpixelPositioning" ||
+                symbol == "CGContextSetShouldSubpixelPositionFonts" ||
+                symbol == "CGContextSetShouldSubpixelQuantizeFonts" ||
+                symbol == "CGContextSetInterpolationQuality" ||
+                symbol == "CGContextSetRenderingIntent" ||
+                symbol == "CGContextSetBlendMode" ||
+                symbol == "CGContextSetTextDrawingMode" ||
+                symbol == "CGContextSetTextMatrix" ||
+                symbol == "CGContextSetTextPosition" ||
+                symbol == "CGContextSetCharacterSpacing" ||
+                symbol == "CGContextSetFont" ||
+                symbol == "CGContextSetFontSize" ||
+                symbol == "CGContextSetFillColorSpace" ||
+                symbol == "CGContextSetStrokeColorSpace" ||
+                symbol == "CGContextSetPatternPhase" ||
+                symbol == "CGContextSetShadow" ||
+                symbol == "CGContextSetShadowWithColor" ||
+                symbol == "CGContextFlush" ||
+                symbol == "CGContextSynchronize" ||
+                symbol == "CGContextBeginTransparencyLayer" ||
+                symbol == "CGContextBeginTransparencyLayerWithRect" ||
+                symbol == "CGContextEndTransparencyLayer") {
+                return done();
+            }
+
+            // ---- CGPath --------------------------------------------------
+            if (symbol == "CGPathCreateMutable") {
+                return done(appkit::createSceneGraphicsPath());
+            }
+            if (symbol == "CGPathCreateCopy" ||
+                symbol == "CGPathCreateMutableCopy") {
+                mosaic::graphics::ScenePath path;
+                if (!appkit::scenePathCopy(arg0, path)) {
+                    return done(appkit::createSceneGraphicsPath());
+                }
+                const auto handle = appkit::createSceneGraphicsPath();
+                appkit::assignSceneGraphicsPath(handle, path);
+                return done(handle);
+            }
+            if (symbol == "CGPathRetain") return done(arg0);
+            if (symbol == "CGPathRelease") {
+                appkit::releaseSceneGraphicsPath(arg0);
+                return done();
+            }
+            if (symbol == "CGPathMoveToPoint") {
+                appkit::scenePathMoveTo(arg0, vec(0), vec(1));
+                return done();
+            }
+            if (symbol == "CGPathAddLineToPoint") {
+                appkit::scenePathAddLineTo(arg0, vec(0), vec(1));
+                return done();
+            }
+            if (symbol == "CGPathAddQuadCurveToPoint") {
+                appkit::scenePathAddQuadTo(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGPathAddCurveToPoint") {
+                appkit::scenePathAddCurveTo(
+                    arg0, vec(0), vec(1), vec(2), vec(3), vec(4), vec(5));
+                return done();
+            }
+            if (symbol == "CGPathAddRect") {
+                appkit::scenePathAddRect(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGPathAddEllipseInRect") {
+                appkit::scenePathAddEllipse(
+                    arg0, vec(0), vec(1), vec(2), vec(3));
+                return done();
+            }
+            if (symbol == "CGPathAddArc") {
+                const bool clockwise = arg(2) != 0;
+                const double cx = vec(0);
+                const double cy = vec(1);
+                const double radius = vec(2);
+                const double start = vec(3);
+                const double end = vec(4);
+                double delta = end - start;
+                if (clockwise && delta > 0.0) delta -= 2.0 * 3.14159265358979323846;
+                if (!clockwise && delta < 0.0) delta += 2.0 * 3.14159265358979323846;
+                const int steps = std::clamp(
+                    static_cast<int>(std::ceil(
+                        std::abs(delta) * std::max(1.0, radius) * 0.5)),
+                    8, 256);
+                for (int step = 0; step <= steps; ++step) {
+                    const double angle = start + delta * step / steps;
+                    if (step == 0) {
+                        appkit::scenePathMoveTo(
+                            arg0, cx + radius * std::cos(angle),
+                            cy + radius * std::sin(angle));
+                    } else {
+                        appkit::scenePathAddLineTo(
+                            arg0, cx + radius * std::cos(angle),
+                            cy + radius * std::sin(angle));
+                    }
+                }
+                return done();
+            }
+            if (symbol == "CGPathAddArcToPoint") {
+                appkit::scenePathAddLineTo(arg0, vec(0), vec(1));
+                return done();
+            }
+            if (symbol == "CGPathCloseSubpath") {
+                appkit::scenePathClose(arg0);
+                return done();
+            }
+            if (symbol == "CGPathIsEmpty") {
+                return done(appkit::sceneGraphicsPathIsEmpty(arg0) ? 1ULL : 0ULL);
+            }
+            if (symbol == "CGPathGetBoundingBox" ||
+                symbol == "CGPathGetPathBoundingBox") {
+                setVectorDouble(frame, 0, 0.0);
+                setVectorDouble(frame, 1, 0.0);
+                setVectorDouble(frame, 2, 0.0);
+                setVectorDouble(frame, 3, 0.0);
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "CGPathApply") {
+                return done();
+            }
+            return unsupportedCoreGraphics(symbol);
+        },
+        guestAddress);
 }
 
 }  // namespace
@@ -200,9 +802,8 @@ core::Status bindWin32CoreGraphicsProviderSymbol(
             return core::Status::ok();
         }
         handled = true;
-        return bindWin32ProviderCall("MT", symbolName, bridge,
-            [symbol](auto&) { return unsupportedCoreGraphics(symbol); },
-            guestAddress);
+        return bindWin32CoreGraphicsFunction(symbolName, symbol, bridge,
+                                             guestAddress);
     }
     handled = true;
     return bindWin32ProviderCall("MT", symbolName, bridge,

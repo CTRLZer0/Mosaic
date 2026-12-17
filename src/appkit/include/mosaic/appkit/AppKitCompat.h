@@ -38,7 +38,13 @@ public:
     using GuestFunctionInvoker = std::function<core::Status(
         uint64_t function, const std::array<uint64_t, 8>& arguments,
         size_t argumentCount, uint64_t& result)>;
+    using GuestFunctionVectorInvoker = std::function<core::Status(
+        uint64_t function, const std::array<uint64_t, 8>& arguments,
+        size_t argumentCount,
+        const std::array<std::array<uint64_t, 2>, 8>& vectorArguments,
+        size_t vectorArgumentCount, uint64_t& result)>;
     void setGuestFunctionInvoker(GuestFunctionInvoker invoker) const;
+    void setGuestFunctionVectorInvoker(GuestFunctionVectorInvoker invoker) const;
     void setBundlePath(std::string path) const;
     uint64_t applicationDataSlot() const noexcept;
     std::optional<uint64_t> symbolAddressFor(std::string_view symbolName) const;

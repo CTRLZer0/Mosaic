@@ -4,6 +4,10 @@
 #include <cstdint>
 #include <string_view>
 
+namespace mosaic::graphics {
+struct SceneShape;
+}
+
 namespace mosaic::appkit::detail {
 
 struct WindowRect {
@@ -49,10 +53,17 @@ public:
     virtual void setLabelTextUTF8(void*, std::string_view) {}
     virtual void setLabelAlignment(void* label, uint64_t alignment) = 0;
     virtual void setLabelTextRGBA(void*, double, double, double, double) {}
+    virtual void setLabelFontSize(void*, double) {}
+    virtual void setViewCornerRadius(void*, double) {}
+    virtual void setViewBorderRGBA(void*, double, double, double, double, double) {}
+    virtual void setViewClipsToBounds(void*, bool) {}
     virtual void setViewImageData(void*, const void*, size_t) {}
     virtual void setViewBitmap(void*, const void*, size_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
     virtual void setViewAlpha(void*, double) {}
     virtual void setViewBackgroundRGBA(void*, double, double, double, double) {}
+    // Recorded vector content (AppKit/CoreGraphics scene bridge).
+    virtual void appendShape(void*, const graphics::SceneShape&) {}
+    virtual void clearShapes(void*) {}
     virtual void setTitle(void* window, void* title) = 0;
     virtual void setTitleUTF8(void*, std::string_view) {}
     virtual void present(void* window) = 0;

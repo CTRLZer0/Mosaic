@@ -574,6 +574,15 @@ void AppKitCompat::setGuestFunctionInvoker(GuestFunctionInvoker invoker) const {
 #endif
 }
 
+void AppKitCompat::setGuestFunctionVectorInvoker(
+    GuestFunctionVectorInvoker invoker) const {
+#if defined(_WIN32)
+    detail::setWin32AppKitGuestFunctionVectorInvoker(std::move(invoker));
+#else
+    (void)invoker;
+#endif
+}
+
 void AppKitCompat::setBundlePath(std::string path) const {
 #if defined(_WIN32)
     detail::setWin32AppKitBundlePath(std::move(path));

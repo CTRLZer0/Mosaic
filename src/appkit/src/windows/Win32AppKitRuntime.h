@@ -23,7 +23,14 @@ core::Status runWin32ApplicationMain(int argc, uint64_t argv, int& exitCode);
 using Win32AppKitGuestFunctionInvoker = std::function<core::Status(
     uint64_t function, const std::array<uint64_t, 8>& arguments,
     size_t argumentCount, uint64_t& result)>;
+using Win32AppKitGuestFunctionVectorInvoker = std::function<core::Status(
+    uint64_t function, const std::array<uint64_t, 8>& arguments,
+    size_t argumentCount,
+    const std::array<std::array<uint64_t, 2>, 8>& vectorArguments,
+    size_t vectorArgumentCount, uint64_t& result)>;
 void setWin32AppKitGuestFunctionInvoker(Win32AppKitGuestFunctionInvoker invoker);
+void setWin32AppKitGuestFunctionVectorInvoker(
+    Win32AppKitGuestFunctionVectorInvoker invoker);
 void setWin32AppKitBundlePath(std::string path);
 uint64_t win32AppKitApplicationSlot() noexcept;
 bool allocateWin32AppKitObject(uint64_t classToken, uint64_t& objectToken);
