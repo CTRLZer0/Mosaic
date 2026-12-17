@@ -22,6 +22,7 @@
 #include <mosaic/loader/MachOLoader.h>
 #include <mosaic/loader/MappedImage.h>
 #include <mosaic/loader/SharedCacheImports.h>
+#include <mosaic/loader/SharedCacheRelocation.h>
 
 namespace {
 
@@ -626,12 +627,759 @@ void testMalformedInputs() {
     }
 }
 
+// --- Shared-cache relocation sidecar tests --------------------------------
+
+constexpr uint64_t kRelocValueAdd = 0x180000000ULL;
+constexpr uint64_t kRelocTextBase = 0x180000000ULL;
+constexpr uint64_t kRelocDataConstBase = 0x1e0000000ULL;
+constexpr uint64_t kRelocDataBase = 0x1e1000000ULL;
+constexpr uint64_t kRelocAuthConstBase = 0x1f0000000ULL;
+constexpr uint64_t kRelocLinkeditBase = 0x1ff000000ULL;
+constexpr uint32_t kRelocFileSize = 0x11000;
+constexpr uint32_t kRelocSymtabOffset = 0xd400;
+constexpr uint32_t kRelocStringOffset = 0xd450;
+constexpr uint32_t kRelocIndirectOffset = 0xd4d0;
+constexpr uint32_t kRelocSymbolCount = 5;
+constexpr uint32_t kRelocStringSize = 0x80;
+constexpr uint64_t kRelocOtherGuestTarget = 0x1d0000050ULL;
+constexpr uint64_t kRelocUnloadedTarget = 0x1d1000070ULL;
+constexpr uint64_t kRelocStringTarget = 0x1fb000020ULL;
+constexpr uint64_t kRelocObjcStubPoolSlot = 0x1ee100000ULL;
+
+struct RelocatableFixture {
+    std::vector<uint8_t> image;
+    std::vector<uint8_t> sidecar;
+};
+
+void writeRelocAdrpAdd(std::vector<uint8_t>& bytes, size_t offset, uint64_t pc,
+                       uint64_t target) {
+    const int64_t pageDelta =
+        static_cast<int64_t>(target / 4096) - static_cast<int64_t>(pc / 4096);
+    require(pageDelta >= -(1 << 20) && pageDelta <= ((1 << 20) - 1),
+            "test ADRP target is in range");
+    const uint32_t pageBits = static_cast<uint32_t>(pageDelta) & 0x1fffffU;
+    const uint32_t adrp = 0x90000000U | ((pageBits & 3U) << 29U) |
+                          (((pageBits >> 2U) & 0x7ffffU) << 5U) | 17U;
+    const uint32_t add = 0x91000000U |
+                         (static_cast<uint32_t>(target & 0xfffU) << 10U) |
+                         (17U << 5U) | 17U;
+    writeLittle32(bytes, offset, adrp);
+    writeLittle32(bytes, offset + 4, add);
+}
+
+void writeRelocPointer(std::vector<uint8_t>& bytes, size_t fileOffset,
+                       uint64_t targetPreferred, bool authenticated,
+                       uint16_t diversity, bool addressDiversity,
+                       bool keyIsData, uint8_t high8, uint16_t nextSteps) {
+    require(targetPreferred >= kRelocValueAdd, "test pointer target is above cache base");
+    uint64_t raw = (targetPreferred - kRelocValueAdd) & 0x3ffffffffULL;
+    if (authenticated) {
+        raw |= static_cast<uint64_t>(diversity) << 34U;
+        raw |= static_cast<uint64_t>(addressDiversity ? 1U : 0U) << 50U;
+        raw |= static_cast<uint64_t>(keyIsData ? 1U : 0U) << 51U;
+        raw |= 1ULL << 63U;
+    } else {
+        raw |= static_cast<uint64_t>(high8) << 34U;
+    }
+    raw |= static_cast<uint64_t>(nextSteps & 0x7ffU) << 52U;
+    writeLittle64(bytes, fileOffset, raw);
+}
+
+mosaic::core::Status decodeRelocAdrpAdd(std::span<const uint8_t> bytes, size_t offset,
+                                        uint64_t pc, uint64_t& target) {
+    const uint32_t adrp = static_cast<uint32_t>(bytes[offset]) |
+                          (static_cast<uint32_t>(bytes[offset + 1]) << 8U) |
+                          (static_cast<uint32_t>(bytes[offset + 2]) << 16U) |
+                          (static_cast<uint32_t>(bytes[offset + 3]) << 24U);
+    const uint32_t add = static_cast<uint32_t>(bytes[offset + 4]) |
+                         (static_cast<uint32_t>(bytes[offset + 5]) << 8U) |
+                         (static_cast<uint32_t>(bytes[offset + 6]) << 16U) |
+                         (static_cast<uint32_t>(bytes[offset + 7]) << 24U);
+    if ((adrp & 0x9f00001fU) != 0x90000011U ||
+        (add & 0xffc003ffU) != 0x91000231U) {
+        return mosaic::core::Status::error(mosaic::core::StatusCode::InvalidFormat,
+                                           "stub instruction pair is not ADRP/ADD x17");
+    }
+    int32_t pageDelta = static_cast<int32_t>((((adrp >> 5U) & 0x7ffffU) << 2U) |
+                                             ((adrp >> 29U) & 3U));
+    if ((pageDelta & (1 << 20)) != 0) pageDelta -= (1 << 21);
+    const uint64_t page = (pc & ~uint64_t{0xfff}) +
+                          static_cast<uint64_t>(static_cast<int64_t>(pageDelta) * 4096);
+    const uint32_t imm12 = (add >> 10U) & 0xfffU;
+    target = page + imm12;
+    return mosaic::core::Status::ok();
+}
+
+RelocatableFixture makeRelocatableFixture() {
+    RelocatableFixture fixture;
+    std::vector<uint8_t> commands;
+    const auto recordCommand = [&](size_t& out) { out = 32 + commands.size(); };
+    size_t textCommand = 0;
+    size_t dataConstCommand = 0;
+    size_t authConstCommand = 0;
+    size_t dataCommand = 0;
+    size_t linkeditCommand = 0;
+
+    SegmentSpec text;
+    text.name = "__TEXT";
+    text.vmAddress = kRelocTextBase;
+    text.vmSize = 0x4000;
+    text.fileOffset = 0;
+    text.fileSize = 0x4000;
+    text.protection = 5;
+    text.sections.push_back({"__auth_stubs", "__TEXT", kRelocTextBase + 0x800,
+                             0x20, 0x800, 0x80000408U, 0, 16});
+    text.sections.push_back({"__objc_stubs", "__TEXT", kRelocTextBase + 0x900,
+                             0x20, 0x900, 0x80000400U, 0, 0});
+    recordCommand(textCommand);
+    appendSegmentCommand(commands, text);
+
+    SegmentSpec dataConst;
+    dataConst.name = "__DATA_CONST";
+    dataConst.vmAddress = kRelocDataConstBase;
+    dataConst.vmSize = 0x4000;
+    dataConst.fileOffset = 0x4000;
+    dataConst.fileSize = 0x4000;
+    dataConst.sections.push_back({"__got", "__DATA_CONST", kRelocDataConstBase,
+                                  0x18, 0x4000, 0, 2, 0});
+    dataConst.sections.push_back({"__const", "__DATA_CONST",
+                                  kRelocDataConstBase + 0x100, 0x30, 0x4100,
+                                  0, 0, 0});
+    recordCommand(dataConstCommand);
+    appendSegmentCommand(commands, dataConst);
+
+    SegmentSpec authConst;
+    authConst.name = "__AUTH_CONST";
+    authConst.vmAddress = kRelocAuthConstBase;
+    authConst.vmSize = 0x4000;
+    authConst.fileOffset = 0x8000;
+    authConst.fileSize = 0x4000;
+    authConst.sections.push_back({"__auth_got", "__AUTH_CONST",
+                                  kRelocAuthConstBase, 0x10, 0x8000, 0, 5, 0});
+    recordCommand(authConstCommand);
+    appendSegmentCommand(commands, authConst);
+
+    SegmentSpec data;
+    data.name = "__DATA";
+    data.vmAddress = kRelocDataBase;
+    data.vmSize = 0x1000;
+    data.fileOffset = 0xc000;
+    data.fileSize = 0x1000;
+    data.sections.push_back({"__data", "__DATA", kRelocDataBase, 0x200, 0xc000,
+                             0, 0, 0});
+    recordCommand(dataCommand);
+    appendSegmentCommand(commands, data);
+
+    SegmentSpec linkedit;
+    linkedit.name = "__LINKEDIT";
+    linkedit.vmAddress = kRelocLinkeditBase;
+    linkedit.vmSize = 0x4000;
+    linkedit.fileOffset = 0xd000;
+    linkedit.fileSize = 0x4000;
+    linkedit.protection = 1;
+    recordCommand(linkeditCommand);
+    appendSegmentCommand(commands, linkedit);
+
+    appendDylibCommand(commands, 0xd, "@rpath/FakeCache.dylib");
+    appendDylibCommand(commands, 0xc, "/usr/lib/libDepOne.dylib");
+    appendDylibCommand(commands, 0x80000018, "/usr/lib/libDepTwo.dylib");
+
+    appendLittle32(commands, 0x80000033);
+    appendLittle32(commands, 16);
+    appendLittle32(commands, 0);
+    appendLittle32(commands, 0);
+
+    appendLittle32(commands, 0x2);
+    appendLittle32(commands, 24);
+    appendLittle32(commands, kRelocSymtabOffset);
+    appendLittle32(commands, kRelocSymbolCount);
+    appendLittle32(commands, kRelocStringOffset);
+    appendLittle32(commands, kRelocStringSize);
+
+    appendLittle32(commands, 0xb);
+    appendLittle32(commands, 80);
+    appendLittle32(commands, 0);
+    appendLittle32(commands, 0);
+    appendLittle32(commands, 0);
+    appendLittle32(commands, 1);
+    appendLittle32(commands, 1);
+    appendLittle32(commands, 4);
+    for (int field = 0; field < 6; ++field) appendLittle32(commands, 0);
+    appendLittle32(commands, kRelocIndirectOffset);
+    appendLittle32(commands, 7);
+    for (int field = 0; field < 4; ++field) appendLittle32(commands, 0);
+
+    fixture.image.assign(kRelocFileSize, 0);
+    writeLittle32(fixture.image, 0, 0xfeedfacfU);
+    writeLittle32(fixture.image, 4, 0x0100000cU);
+    writeLittle32(fixture.image, 8, 2U);
+    writeLittle32(fixture.image, 12, 6U);
+    writeLittle32(fixture.image, 16, 11U);
+    writeLittle32(fixture.image, 20, static_cast<uint32_t>(commands.size()));
+    writeLittle32(fixture.image, 24, 0);
+    writeLittle32(fixture.image, 28, 0);
+    std::copy(commands.begin(), commands.end(), fixture.image.begin() + 32);
+    (void)textCommand;
+    (void)dataConstCommand;
+    (void)authConstCommand;
+    (void)dataCommand;
+    (void)linkeditCommand;
+
+    // __auth_stubs: two arm64e auth stubs currently pointing at stale external slots.
+    for (uint32_t stub = 0; stub < 2; ++stub) {
+        const size_t offset = 0x800 + stub * 16;
+        writeRelocAdrpAdd(fixture.image, offset, kRelocTextBase + offset,
+                          0x1ee200000ULL + stub * 8);
+        writeLittle32(fixture.image, offset + 8, 0xf9400230U);
+        writeLittle32(fixture.image, offset + 12, 0xd71f0a11U);
+    }
+    // __objc_stubs: one 32-byte selector-load + pooled objc_msgSend stub.
+    writeLittle32(fixture.image, 0x900, 0x90000001U);
+    writeLittle32(fixture.image, 0x904, 0xf9411821U);
+    writeRelocAdrpAdd(fixture.image, 0x908, kRelocTextBase + 0x908,
+                      kRelocObjcStubPoolSlot);
+    writeLittle32(fixture.image, 0x910, 0xf9400230U);
+    writeLittle32(fixture.image, 0x914, 0xd71f0a11U);
+    writeLittle32(fixture.image, 0x918, 0xd4200020U);
+    writeLittle32(fixture.image, 0x91c, 0xd4200020U);
+
+    // __DATA_CONST.__got sentinels; slot0 and slot2 are imported, slot1 local.
+    writeLittle64(fixture.image, 0x4000, 0xaaaaaaaaaaaaaaaaULL);
+    writeLittle64(fixture.image, 0x4008, 0x1122334455667788ULL);
+    writeLittle64(fixture.image, 0x4010, 0xbbbbbbbbbbbbbbbbULL);
+
+    // Interior page chain in __DATA_CONST.__const (page offset 0x100..0x128).
+    writeRelocPointer(fixture.image, 0x4100, kRelocDataBase + 0x180, false, 0,
+                      false, false, 0, 1);
+    writeRelocPointer(fixture.image, 0x4108, kRelocTextBase + 0x400, true, 0x1234,
+                      true, true, 0, 1);
+    writeRelocPointer(fixture.image, 0x4110, kRelocDataBase + 0x200, false, 0,
+                      false, false, 0x80, 1);
+    writeRelocPointer(fixture.image, 0x4118, kRelocOtherGuestTarget, false, 0,
+                      false, false, 0, 1);
+    writeRelocPointer(fixture.image, 0x4120, kRelocUnloadedTarget, false, 0,
+                      false, false, 0, 1);
+    writeRelocPointer(fixture.image, 0x4128, kRelocStringTarget, false, 0, false,
+                      false, 0, 0);
+
+    // Explicit boundary page slot in __DATA (page offset 0x100).
+    writeRelocPointer(fixture.image, 0xc100, kRelocTextBase + 0x420, true, 0x5678,
+                      false, false, 0, 0);
+
+    // Symbols: defined 0; undefined imports 1..4.
+    const std::array<std::string_view, 5> names = {
+        "_exported_func", "_import_one", "_import_two", "_weak_import",
+        "_missing_weak"};
+    uint32_t stringCursor = 1;
+    const auto placeString = [&](std::string_view value) {
+        const uint32_t start = stringCursor;
+        std::copy(value.begin(), value.end(),
+                  fixture.image.begin() + kRelocStringOffset + start);
+        fixture.image[kRelocStringOffset + start + value.size()] = 0;
+        stringCursor += static_cast<uint32_t>(value.size() + 1);
+        return start;
+    };
+    std::array<uint32_t, 5> stringIndexes{};
+    for (size_t index = 0; index < names.size(); ++index) {
+        stringIndexes[index] = placeString(names[index]);
+    }
+    require(stringCursor <= kRelocStringSize, "test string table fits");
+    const auto writeSymbol = [&](uint32_t index, uint32_t stringIndex,
+                                 uint8_t type, uint8_t section, uint16_t desc,
+                                 uint64_t value) {
+        const size_t offset = kRelocSymtabOffset + static_cast<size_t>(index) * 16;
+        writeLittle32(fixture.image, offset, stringIndex);
+        fixture.image[offset + 4] = type;
+        fixture.image[offset + 5] = section;
+        writeLittle16(fixture.image, offset + 6, desc);
+        writeLittle64(fixture.image, offset + 8, value);
+    };
+    writeSymbol(0, stringIndexes[0], 0x0f, 1, 0, kRelocDataBase + 0x100);
+    writeSymbol(1, stringIndexes[1], 0x01, 0, 1U << 8U, 0);
+    writeSymbol(2, stringIndexes[2], 0x01, 0, 1U << 8U, 0);
+    writeSymbol(3, stringIndexes[3], 0x01, 0, 0x40U | (2U << 8U), 0);
+    writeSymbol(4, stringIndexes[4], 0x01, 0, 0x40U | (2U << 8U), 0);
+    const std::array<uint32_t, 7> indirect = {
+        1, 2, 1, 0x80000000U, 3, 2, 4};
+    for (size_t index = 0; index < indirect.size(); ++index) {
+        writeLittle32(fixture.image, kRelocIndirectOffset + index * 4,
+                      indirect[index]);
+    }
+
+    // Sidecar metadata matching the fixture above.
+    constexpr uint32_t kPageSize = 0x4000;
+    const std::string_view blobText = "selectorOne";
+    std::vector<uint8_t> blob(blobText.begin(), blobText.end());
+    blob.push_back(0);
+
+    std::vector<uint8_t> pool;
+    const auto addPoolString = [&](std::string_view text) -> uint32_t {
+        const uint32_t offset = static_cast<uint32_t>(pool.size());
+        pool.insert(pool.end(), text.begin(), text.end());
+        pool.push_back(0);
+        return offset;
+    };
+    const uint32_t otherLibrary = addPoolString("@rpath/OtherGuest.dylib");
+    const uint32_t otherSymbol = addPoolString("_other_symbol");
+    const uint32_t depOneLibrary = addPoolString("/usr/lib/libDepOne.dylib");
+    const uint32_t depSymbol = addPoolString("_dep_symbol");
+    const uint32_t depTwoLibrary = addPoolString("/usr/lib/libDepTwo.dylib");
+    const uint32_t objcMsgSend = addPoolString("_objc_msgSend");
+
+    struct PageSpec {
+        uint64_t pageVA;
+        uint16_t pageStart;
+        uint16_t flags;
+        uint32_t slotIndex;
+        uint32_t slotCount;
+    };
+    const std::array<PageSpec, 2> pages = {{
+        {kRelocDataConstBase, 0x100, 0, 0, 0},
+        {kRelocDataBase, 0x100, 1, 0, 1},
+    }};
+    const std::array<uint16_t, 1> explicitOffsets = {0x100};
+    struct StringTargetSpec {
+        uint64_t targetVA;
+        uint32_t blobOffset;
+        uint32_t blobSize;
+    };
+    const std::array<StringTargetSpec, 1> stringTargets = {{
+        {kRelocStringTarget, 0, static_cast<uint32_t>(blob.size())},
+    }};
+    struct SymbolSpec {
+        uint64_t address;
+        int64_t addend;
+        uint32_t libraryOffset;
+        uint32_t symbolOffset;
+    };
+    const std::array<SymbolSpec, 2> crossTargets = {{
+        {kRelocOtherGuestTarget, 0, otherLibrary, otherSymbol},
+        {kRelocUnloadedTarget, 16, depOneLibrary, depSymbol},
+    }};
+    const std::array<SymbolSpec, 1> stubSlots = {{
+        {kRelocObjcStubPoolSlot, 0, depTwoLibrary, objcMsgSend},
+    }};
+
+    const auto align8 = [](uint64_t value) { return (value + 7U) & ~uint64_t{7}; };
+    constexpr uint32_t kHeaderSize = 124;
+    const uint64_t pagesOffset = kHeaderSize;
+    const uint64_t explicitOffset = align8(pagesOffset + pages.size() * 24U);
+    const uint64_t stringTargetsOffset =
+        align8(explicitOffset + explicitOffsets.size() * 2U);
+    const uint64_t crossTargetsOffset =
+        align8(stringTargetsOffset + stringTargets.size() * 16U);
+    const uint64_t stubSlotsOffset =
+        align8(crossTargetsOffset + crossTargets.size() * 24U);
+    const uint64_t blobOffset = align8(stubSlotsOffset + stubSlots.size() * 24U);
+    const uint64_t stringPoolOffset = align8(blobOffset + blob.size());
+    const uint64_t fileSize = align8(stringPoolOffset + pool.size());
+    fixture.sidecar.assign(static_cast<size_t>(fileSize), 0);
+    std::memcpy(fixture.sidecar.data(), "MOSCSC1\0", 8);
+    const auto put32 = [&](uint64_t offset, uint32_t value) {
+        writeLittle32(fixture.sidecar, static_cast<size_t>(offset), value);
+    };
+    const auto put64 = [&](uint64_t offset, uint64_t value) {
+        writeLittle64(fixture.sidecar, static_cast<size_t>(offset), value);
+    };
+    put32(8, 1);
+    put32(12, kHeaderSize);
+    put32(16, kPageSize);
+    put32(20, static_cast<uint32_t>(pages.size()));
+    put32(24, static_cast<uint32_t>(explicitOffsets.size()));
+    put32(28, static_cast<uint32_t>(stringTargets.size()));
+    put32(32, static_cast<uint32_t>(crossTargets.size()));
+    put32(36, static_cast<uint32_t>(stubSlots.size()));
+    put32(40, static_cast<uint32_t>(blob.size()));
+    put32(44, static_cast<uint32_t>(pool.size()));
+    put32(48, 0);
+    put64(52, kRelocValueAdd);
+    put64(60, pagesOffset);
+    put64(68, explicitOffset);
+    put64(76, stringTargetsOffset);
+    put64(84, crossTargetsOffset);
+    put64(92, stubSlotsOffset);
+    put64(100, blobOffset);
+    put64(108, stringPoolOffset);
+    put64(116, fileSize);
+    for (size_t index = 0; index < pages.size(); ++index) {
+        const size_t offset = static_cast<size_t>(pagesOffset + index * 24U);
+        put64(offset, pages[index].pageVA);
+        writeLittle16(fixture.sidecar, offset + 8, pages[index].pageStart);
+        writeLittle16(fixture.sidecar, offset + 10, pages[index].flags);
+        put32(offset + 12, pages[index].slotIndex);
+        put32(offset + 16, pages[index].slotCount);
+        put32(offset + 20, 0);
+    }
+    for (size_t index = 0; index < explicitOffsets.size(); ++index) {
+        writeLittle16(fixture.sidecar,
+                      static_cast<size_t>(explicitOffset + index * 2U),
+                      explicitOffsets[index]);
+    }
+    for (size_t index = 0; index < stringTargets.size(); ++index) {
+        const size_t offset = static_cast<size_t>(stringTargetsOffset + index * 16U);
+        put64(offset, stringTargets[index].targetVA);
+        put32(offset + 8, stringTargets[index].blobOffset);
+        put32(offset + 12, stringTargets[index].blobSize);
+    }
+    const auto putSymbols = [&](uint64_t tableOffset,
+                                const auto& symbols) {
+        for (size_t index = 0; index < symbols.size(); ++index) {
+            const size_t offset = static_cast<size_t>(tableOffset + index * 24U);
+            put64(offset, symbols[index].address);
+            put64(offset + 8, static_cast<uint64_t>(symbols[index].addend));
+            put32(offset + 16, symbols[index].libraryOffset);
+            put32(offset + 20, symbols[index].symbolOffset);
+        }
+    };
+    putSymbols(crossTargetsOffset, crossTargets);
+    putSymbols(stubSlotsOffset, stubSlots);
+    std::copy(blob.begin(), blob.end(),
+              fixture.sidecar.begin() + static_cast<std::ptrdiff_t>(blobOffset));
+    std::copy(pool.begin(), pool.end(),
+              fixture.sidecar.begin() + static_cast<std::ptrdiff_t>(stringPoolOffset));
+    return fixture;
+}
+
+class SiblingCleanup {
+public:
+    explicit SiblingCleanup(std::filesystem::path path) : path_(std::move(path)) {}
+    ~SiblingCleanup() {
+        std::error_code ignored;
+        std::filesystem::remove(path_, ignored);
+    }
+    SiblingCleanup(const SiblingCleanup&) = delete;
+    SiblingCleanup& operator=(const SiblingCleanup&) = delete;
+
+private:
+    std::filesystem::path path_;
+};
+
+void writeSidecarBytes(const std::filesystem::path& path,
+                       std::span<const uint8_t> bytes) {
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    stream.write(reinterpret_cast<const char*>(bytes.data()),
+                 static_cast<std::streamsize>(bytes.size()));
+    require(static_cast<bool>(stream), "sidecar fixture writes to disk");
+}
+
+void testSharedCacheRelocation() {
+    using namespace mosaic::loader;
+    auto fixture = makeRelocatableFixture();
+    TemporaryFile file(fixture.image);
+    const std::filesystem::path sidecarPath =
+        std::string(file.path().string()) + ".mosaic-slideinfo";
+    SiblingCleanup cleanup(sidecarPath);
+    writeSidecarBytes(sidecarPath, fixture.sidecar);
+
+    MachOLoader loader;
+    MappedImage mapped;
+    auto status = loader.materializeImage(file.path().string(), 0, mapped);
+    require(static_cast<bool>(status), status.message.c_str());
+    require(mapped.info().sharedCacheExtracted,
+            "relocatable fixture is recognized as shared-cache extracted");
+
+    std::vector<std::string> resolverSymbols;
+    auto resolver = [&](const ImportedSymbol& imported) -> std::optional<uint64_t> {
+        resolverSymbols.push_back(imported.name);
+        if (imported.name == "_import_one") return 0x200000001ULL;
+        if (imported.name == "_import_two") return 0x200000002ULL;
+        if (imported.name == "_weak_import" ||
+            imported.name == "_missing_weak") {
+            return std::nullopt;
+        }
+        if (imported.name == "_dep_symbol") {
+            require(imported.libraryOrdinal == 1,
+                    "cross-image import keeps its matching dependency ordinal");
+            require(imported.addend == 16,
+                    "cross-image import preserves its addend");
+            return 0x55550000ULL;
+        }
+        if (imported.name == "_objc_msgSend") {
+            require(imported.libraryOrdinal == 2,
+                    "objc stub import uses its matching dependency ordinal");
+            return 0x66660000ULL;
+        }
+        return std::nullopt;
+    };
+    bool guestLookupUsed = false;
+    SharedCacheGuestImageResolver guestResolver =
+        [&](std::string_view library,
+            uint64_t preferredAddress) -> std::optional<uint64_t> {
+        if (library == "@rpath/OtherGuest.dylib" &&
+            preferredAddress == kRelocOtherGuestTarget) {
+            guestLookupUsed = true;
+            return 0x7777000050ULL;
+        }
+        return std::nullopt;
+    };
+    AuthenticatedPointerSigner signer =
+        [](uint64_t target, const FixupRecord&) -> std::optional<uint64_t> {
+        return target;
+    };
+
+    SharedCacheRelocation relocation;
+    ChainedFixupsInfo fixups;
+    status = relocation.apply(file.path().string(), mapped, resolver, fixups,
+                              signer, guestResolver);
+    require(static_cast<bool>(status), status.message.c_str());
+    require(fixups.applied && fixups.encoding == FixupEncoding::SharedCacheRelocation,
+            "full shared-cache relocation reports applied state");
+    require(guestLookupUsed,
+            "loaded shared-cache guest image resolves cross-image pointers directly");
+
+    const auto slotValue = [&](uint64_t preferredAddress) {
+        const auto offset = mapped.offsetForVMAddress(preferredAddress, 8);
+        require(offset.has_value(), "relocated slot is materialized");
+        return readLittle64(mapped.bytes(), *offset);
+    };
+    require(slotValue(kRelocDataConstBase + 0x100) == kRelocDataBase + 0x180,
+            "local shared-cache rebase uses the guest runtime address");
+    require(slotValue(kRelocDataConstBase + 0x108) == kRelocTextBase + 0x400,
+            "authenticated shared-cache rebase uses the unsigned-PAC target");
+    require(slotValue(kRelocDataConstBase + 0x110) ==
+                (0x8000000000000000ULL | (kRelocDataBase + 0x200)),
+            "shared-cache rebase preserves the high8 pointer tag");
+    require(slotValue(kRelocDataConstBase + 0x118) == 0x7777000050ULL,
+            "cross-image pointer rebases into the loaded guest image");
+    require(slotValue(kRelocDataConstBase + 0x120) == 0x55550010ULL,
+            "symbol-binding cross-image pointer resolves through the provider");
+    const uint64_t stringPointer = slotValue(kRelocDataConstBase + 0x128);
+    const auto stringOffset = mapped.offsetForRuntimeAddress(stringPointer, 12);
+    require(stringOffset.has_value(), "selector pointer targets the synthetic blob");
+    require(std::memcmp(mapped.bytes().data() + *stringOffset, "selectorOne", 12) == 0,
+            "synthetic selector blob contains the referenced string");
+
+    require(slotValue(kRelocDataBase + 0x100) == kRelocTextBase + 0x420,
+            "explicit boundary page slot is relocated");
+    require(slotValue(kRelocDataConstBase) == 0x200000001ULL,
+            "__got strong import binds through the resolver");
+    require(slotValue(kRelocDataConstBase + 8) == 0x1122334455667788ULL,
+            "__got local slot is left to its local pointer value");
+    require(slotValue(kRelocDataConstBase + 16) == 0,
+            "__got unresolved weak import binds to null");
+    require(slotValue(kRelocAuthConstBase) == 0x200000002ULL,
+            "__auth_got strong import binds through the resolver");
+    require(slotValue(kRelocAuthConstBase + 8) == 0,
+            "__auth_got unresolved weak import binds to null");
+
+    const auto fetchOffset = [&](uint64_t preferredAddress) {
+        const auto offset = mapped.offsetForVMAddress(preferredAddress, 8);
+        require(offset.has_value(), "patched stub slot is materialized");
+        return *offset;
+    };
+    // Stub0's symbol has no __auth_got slot: it must use synthetic extra slot.
+    uint64_t stub0Target = 0;
+    status = decodeRelocAdrpAdd(mapped.bytes(),
+                                fetchOffset(kRelocTextBase + 0x800),
+                                kRelocTextBase + 0x800, stub0Target);
+    require(static_cast<bool>(status), status.message.c_str());
+    require(stub0Target != kRelocAuthConstBase &&
+                mapped.offsetForVMAddress(stub0Target, 8).has_value(),
+            "auth stub without __auth_got slot uses a synthetic GOT slot");
+    require(slotValue(stub0Target) == 0x200000001ULL,
+            "synthetic auth-stub GOT slot holds the resolved import");
+    require(slotValue(kRelocTextBase + 0x808) ==
+                0xd71f0a11f9400230ULL,
+            "auth stub load/branch instructions are preserved");
+    // Stub1's symbol already has an __auth_got slot.
+    uint64_t stub1Target = 0;
+    status = decodeRelocAdrpAdd(mapped.bytes(),
+                                fetchOffset(kRelocTextBase + 0x810),
+                                kRelocTextBase + 0x810, stub1Target);
+    require(static_cast<bool>(status), status.message.c_str());
+    require(stub1Target == kRelocAuthConstBase,
+            "auth stub with __auth_got slot targets the image-local slot");
+
+    uint64_t objcStubTarget = 0;
+    status = decodeRelocAdrpAdd(mapped.bytes(),
+                                fetchOffset(kRelocTextBase + 0x908),
+                                kRelocTextBase + 0x908, objcStubTarget);
+    require(static_cast<bool>(status), status.message.c_str());
+    require(objcStubTarget != kRelocObjcStubPoolSlot &&
+                mapped.offsetForVMAddress(objcStubTarget, 8).has_value() &&
+                slotValue(objcStubTarget) == 0x66660000ULL,
+            "__objc_stubs pool reference is redirected to a synthetic slot");
+    require(readLittle64(mapped.bytes(), fetchOffset(kRelocTextBase + 0x900)) ==
+                0xf941182190000001ULL,
+            "__objc_stubs selector-load prologue is preserved");
+
+    bool sawAuthRecord = false;
+    bool sawCrossBind = false;
+    for (const auto& record : fixups.fixups) {
+        if (record.preferredLocation == kRelocDataConstBase + 0x108) {
+            sawAuthRecord = record.authenticationRequired &&
+                            record.diversity == 0x1234 &&
+                            record.addressDiversity && record.key == 2 &&
+                            record.pointerFormat == 13;
+        }
+        if (record.preferredLocation == kRelocDataConstBase + 0x120) {
+            sawCrossBind = record.kind == FixupKind::Bind &&
+                           record.symbolName == "_dep_symbol";
+        }
+    }
+    require(sawAuthRecord, "authenticated shared-cache fixup records PAC metadata");
+    require(sawCrossBind, "cross-image provider bind is recorded as a bind fixup");
+}
+
+void testSharedCacheRelocationFailures() {
+    using namespace mosaic::loader;
+    auto fixture = makeRelocatableFixture();
+    const auto expectUnchanged = [](std::span<const uint8_t> before,
+                                    const MappedImage& image) {
+        require(before.size() == image.bytes().size() &&
+                    std::equal(before.begin(), before.end(), image.bytes().begin()),
+                "failed relocation does not mutate the image");
+    };
+    MachOLoader loader;
+    SharedCacheRelocation relocation;
+    auto signer = [](uint64_t target, const FixupRecord&) -> std::optional<uint64_t> {
+        return target;
+    };
+    SharedCacheGuestImageResolver guestResolver =
+        [](std::string_view library,
+           uint64_t preferredAddress) -> std::optional<uint64_t> {
+        if (library == "@rpath/OtherGuest.dylib" &&
+            preferredAddress == kRelocOtherGuestTarget) {
+            return 0x7777000050ULL;
+        }
+        return std::nullopt;
+    };
+    auto goodResolver = [](const ImportedSymbol& imported) -> std::optional<uint64_t> {
+        if (imported.name == "_import_one") return 0x200000001ULL;
+        if (imported.name == "_import_two") return 0x200000002ULL;
+        if (imported.name == "_dep_symbol") return 0x55550000ULL;
+        if (imported.name == "_objc_msgSend") return 0x66660000ULL;
+        if (imported.name == "_weak_import" ||
+            imported.name == "_missing_weak") return std::nullopt;
+        return std::nullopt;
+    };
+
+    // Missing sidecar fails closed before mutating the image.
+    {
+        TemporaryFile file(fixture.image);
+        MappedImage mapped;
+        auto status = loader.materializeImage(file.path().string(), 0, mapped);
+        require(static_cast<bool>(status), status.message.c_str());
+        const std::vector<uint8_t> before(mapped.bytes().begin(), mapped.bytes().end());
+        ChainedFixupsInfo fixups;
+        status = relocation.apply(file.path().string(), mapped, goodResolver, fixups, signer);
+        require(!status && status.code == mosaic::core::StatusCode::NotFound,
+                "missing slide-info sidecar fails closed as NotFound");
+        require(status.message.find(".mosaic-slideinfo") != std::string::npos,
+                "missing sidecar error names the sidecar convention");
+        require(!fixups.applied, "missing sidecar does not claim relocation");
+        expectUnchanged(before, mapped);
+    }
+    // Malformed/truncated sidecar fails closed.
+    {
+        TemporaryFile file(fixture.image);
+        const std::filesystem::path sidecarPath =
+            std::string(file.path().string()) + ".mosaic-slideinfo";
+        SiblingCleanup cleanup(sidecarPath);
+        std::vector<uint8_t> truncated(fixture.sidecar.begin(),
+                                       fixture.sidecar.begin() + 40);
+        writeSidecarBytes(sidecarPath, truncated);
+        MappedImage mapped;
+        auto status = loader.materializeImage(file.path().string(), 0, mapped);
+        require(static_cast<bool>(status), status.message.c_str());
+        const std::vector<uint8_t> before(mapped.bytes().begin(), mapped.bytes().end());
+        ChainedFixupsInfo fixups;
+        status = relocation.apply(file.path().string(), mapped, goodResolver, fixups, signer);
+        require(!status && status.code == mosaic::core::StatusCode::InvalidFormat,
+                "truncated slide-info sidecar fails closed as InvalidFormat");
+        require(!fixups.applied, "malformed sidecar does not claim relocation");
+        expectUnchanged(before, mapped);
+    }
+    // Bad magic is rejected.
+    {
+        TemporaryFile file(fixture.image);
+        const std::filesystem::path sidecarPath =
+            std::string(file.path().string()) + ".mosaic-slideinfo";
+        SiblingCleanup cleanup(sidecarPath);
+        auto sidecar = fixture.sidecar;
+        sidecar[0] = 'X';
+        writeSidecarBytes(sidecarPath, sidecar);
+        MappedImage mapped;
+        auto status = loader.materializeImage(file.path().string(), 0, mapped);
+        require(static_cast<bool>(status), status.message.c_str());
+        ChainedFixupsInfo fixups;
+        status = relocation.apply(file.path().string(), mapped, goodResolver, fixups, signer);
+        require(!status && status.code == mosaic::core::StatusCode::InvalidFormat,
+                "slide-info sidecar with bad magic is rejected");
+    }
+    // Unresolved strong import rejects relocation before any mutation.
+    {
+        TemporaryFile file(fixture.image);
+        const std::filesystem::path sidecarPath =
+            std::string(file.path().string()) + ".mosaic-slideinfo";
+        SiblingCleanup cleanup(sidecarPath);
+        writeSidecarBytes(sidecarPath, fixture.sidecar);
+        MappedImage mapped;
+        auto status = loader.materializeImage(file.path().string(), 0, mapped);
+        require(static_cast<bool>(status), status.message.c_str());
+        const std::vector<uint8_t> before(mapped.bytes().begin(), mapped.bytes().end());
+        auto failingResolver =
+            [](const ImportedSymbol& imported) -> std::optional<uint64_t> {
+            if (imported.name == "_import_one") return std::nullopt;
+            if (imported.name == "_import_two") return 0x200000002ULL;
+            return std::nullopt;
+        };
+        ChainedFixupsInfo fixups;
+        status = relocation.apply(file.path().string(), mapped, failingResolver, fixups, signer);
+        require(!status && status.code == mosaic::core::StatusCode::NotFound,
+                "unresolved strong import fails shared-cache relocation");
+        require(status.message.find("_import_one") != std::string::npos,
+                "unresolved import error names the symbol");
+        require(!fixups.applied, "failed import resolution does not claim relocation");
+        expectUnchanged(before, mapped);
+    }
+    // Authenticated pointers require a signer.
+    {
+        TemporaryFile file(fixture.image);
+        const std::filesystem::path sidecarPath =
+            std::string(file.path().string()) + ".mosaic-slideinfo";
+        SiblingCleanup cleanup(sidecarPath);
+        writeSidecarBytes(sidecarPath, fixture.sidecar);
+        MappedImage mapped;
+        auto status = loader.materializeImage(file.path().string(), 0, mapped);
+        require(static_cast<bool>(status), status.message.c_str());
+        ChainedFixupsInfo fixups;
+        status = relocation.apply(file.path().string(), mapped, goodResolver, fixups);
+        require(!status && status.code == mosaic::core::StatusCode::Unsupported,
+                "authenticated shared-cache fixup without signer fails closed");
+    }
+    // A pointer to an unrecorded cache address is rejected.
+    {
+        auto bad = makeRelocatableFixture();
+        writeRelocPointer(bad.image, 0x4128, 0x1fb999990ULL, false, 0, false,
+                          false, 0, 0);
+        TemporaryFile file(bad.image);
+        const std::filesystem::path sidecarPath =
+            std::string(file.path().string()) + ".mosaic-slideinfo";
+        SiblingCleanup cleanup(sidecarPath);
+        writeSidecarBytes(sidecarPath, bad.sidecar);
+        MappedImage mapped;
+        auto status = loader.materializeImage(file.path().string(), 0, mapped);
+        require(static_cast<bool>(status), status.message.c_str());
+        ChainedFixupsInfo fixups;
+        status = relocation.apply(file.path().string(), mapped, goodResolver, fixups,
+                                  signer, guestResolver);
+        require(!status && status.code == mosaic::core::StatusCode::InvalidFormat,
+                (std::string("unrecorded shared-cache pointer target fails closed: ") +
+                 status.message).c_str());
+        require(status.message.find("unrecorded cache address") != std::string::npos,
+                "unrecorded target error explains the missing slide record");
+    }
+}
+
 }  // namespace
 
 int main() {
     testSparseMaterialization();
     testSharedCacheImports();
     testMalformedInputs();
+    testSharedCacheRelocation();
+    testSharedCacheRelocationFailures();
     std::cout << "shared-cache sparse loader tests passed\n";
     return 0;
 }

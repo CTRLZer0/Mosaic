@@ -2147,24 +2147,6 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     const char* auditPathForMappings = std::getenv("MOSAIC_IMPORT_AUDIT");
     const bool auditOnlyRun = auditPathForMappings != nullptr &&
                               auditPathForMappings[0] != '\0';
-    if (!auditOnlyRun) {
-        if (plan.mainImage.sharedCacheExtracted) {
-            return core::Status::error(
-                core::StatusCode::Unsupported,
-                "shared-cache-extracted Mach-O image requires dyld shared-cache "
-                "slide-info/fixup reconstruction for relocation or execution: " +
-                    plan.application.executablePath);
-        }
-        for (const auto& guestPlan : plan.guestImages) {
-            if (guestPlan.image.sharedCacheExtracted) {
-                return core::Status::error(
-                    core::StatusCode::Unsupported,
-                    "shared-cache-extracted Mach-O image requires dyld shared-cache "
-                    "slide-info/fixup reconstruction for relocation or execution: " +
-                        guestPlan.path);
-            }
-        }
-    }
     emitInitializationTrace(
         "application-info", {}, {}, {}, std::nullopt,
         plan.application.bundleIdentifier, plan.application.version);

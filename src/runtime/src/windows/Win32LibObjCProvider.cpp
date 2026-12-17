@@ -9,6 +9,7 @@
 #endif
 #include <Windows.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -39,6 +40,67 @@ std::string_view bareSymbol(std::string_view symbol) {
     return symbol;
 }
 
+// Length of the first Objective-C type encoding in a method signature string.
+size_t objcTypeEncodingTokenLength(std::string_view encoding) {
+    size_t index = 0;
+    while (index < encoding.size() &&
+           (encoding[index] == 'r' || encoding[index] == 'n' ||
+            encoding[index] == 'N' || encoding[index] == 'o' ||
+            encoding[index] == 'O' || encoding[index] == 'R' ||
+            encoding[index] == 'V')) {
+        ++index;
+    }
+    if (index >= encoding.size()) return encoding.size();
+    const char type = encoding[index];
+    if (type == '{' || type == '(' || type == '[') {
+        const char open = type;
+        const char close = type == '{' ? '}' : (type == '(' ? ')' : ']');
+        int depth = 0;
+        bool quoted = false;
+        for (; index < encoding.size(); ++index) {
+            const char ch = encoding[index];
+            if (ch == '"') {
+                quoted = !quoted;
+                continue;
+            }
+            if (quoted) continue;
+            if (ch == open) {
+                ++depth;
+            } else if (ch == close) {
+                if (--depth == 0) {
+                    ++index;
+                    break;
+                }
+            }
+        }
+        return index;
+    }
+    if (type == '@') {
+        ++index;
+        if (index < encoding.size() && encoding[index] == '"') {
+            ++index;
+            while (index < encoding.size() && encoding[index] != '"') ++index;
+            if (index < encoding.size()) ++index;
+        } else if (index < encoding.size() && encoding[index] == '?') {
+            ++index;
+        }
+        return index;
+    }
+    if (type == '^') {
+        ++index;
+        return index + objcTypeEncodingTokenLength(encoding.substr(index));
+    }
+    return index + 1;
+}
+
+std::string objcMethodReturnTypeEncoding(uint64_t method) {
+    std::string encoding = objc::windowsMethodGetTypeEncoding(method);
+    if (encoding.empty()) return {};
+    const size_t length = objcTypeEncodingTokenLength(encoding);
+    if (length < encoding.size()) encoding.resize(length);
+    return encoding;
+}
+
 struct ClassEnumeration {
     std::vector<uint64_t> classes;
     std::string prefix;
@@ -53,6 +115,8 @@ struct ProviderState {
     size_t offset = 32;
     std::unordered_map<std::string, uint64_t> strings;
     std::unordered_map<uint64_t, ClassEnumeration> enumerations;
+    std::unordered_map<uint64_t, int32_t> classVersions;
+    std::unordered_map<uint64_t, uint64_t> methodDescriptions;
     uint64_t exceptionPreprocessor = 0;
 
     uint64_t allocateRaw(size_t size, size_t alignment = 16) {
@@ -477,7 +541,8 @@ core::Status bindWin32LibObjCProviderCall(
             return core::Status::ok();
         }, guestAddress);
     }
-    if (symbol == "objc_storeWeak" || symbol == "objc_initWeak") {
+    if (symbol == "objc_storeWeak" || symbol == "objc_initWeak" ||
+        symbol == "objc_storeWeakOrNil" || symbol == "objc_initWeakOrNil") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge,
             [symbol](auto& frame) {
             const uint64_t location = frame.generalPurpose[0];
@@ -492,13 +557,16 @@ core::Status bindWin32LibObjCProviderCall(
                 }
                 std::memcpy(slot, &object, sizeof(object));
             }
-            frame.generalPurpose[0] =
-                symbol == "objc_initWeak" ? location : object;
+            const bool initializes = symbol == "objc_initWeak" ||
+                                     symbol == "objc_initWeakOrNil";
+            frame.generalPurpose[0] = location == 0 ? 0
+                : (initializes ? location : object);
             return core::Status::ok();
         }, guestAddress);
     }
-    if (symbol == "objc_loadWeakRetained") {
-        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+    if (symbol == "objc_loadWeakRetained" || symbol == "objc_loadWeak") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [symbol](auto& frame) {
             const uint64_t location = frame.generalPurpose[0];
             uint64_t result = 0;
             if (location != 0) {
@@ -513,7 +581,12 @@ core::Status bindWin32LibObjCProviderCall(
             }
             if (result != 0) {
                 uint64_t retained = 0;
-                if (objc::retainWindowsHostObject(result, retained)) {
+                if (symbol == "objc_loadWeak") {
+                    if (objc::retainAutoreleaseWindowsHostObject(
+                            result, retained)) {
+                        result = retained;
+                    }
+                } else if (objc::retainWindowsHostObject(result, retained)) {
                     result = retained;
                 }
             }
@@ -693,6 +766,96 @@ core::Status bindWin32LibObjCProviderCall(
                 const std::string text =
                     objc::windowsMethodGetTypeEncoding(frame.generalPurpose[0]);
                 frame.generalPurpose[0] = providerState().cString(text);
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "method_getDescription") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [](auto& frame) {
+                const uint64_t method = frame.generalPurpose[0];
+                if (method == 0) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                auto& state = providerState();
+                std::lock_guard lock(state.mutex);
+                if (const auto existing = state.methodDescriptions.find(method);
+                    existing != state.methodDescriptions.end()) {
+                    frame.generalPurpose[0] = existing->second;
+                    return core::Status::ok();
+                }
+                const uint64_t description = state.allocateRaw(16, 8);
+                if (description == 0) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::error(core::StatusCode::ResourceExhausted,
+                                               "libobjc method description arena exhausted");
+                }
+                const uint64_t selector = objc::windowsMethodGetName(method);
+                const uint64_t types = state.cString(
+                    objc::windowsMethodGetTypeEncoding(method));
+                auto* fields = reinterpret_cast<uint64_t*>(description);
+                fields[0] = selector;
+                fields[1] = types;
+                state.methodDescriptions.emplace(method, description);
+                frame.generalPurpose[0] = description;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "method_copyReturnType") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [](auto& frame) {
+                std::lock_guard lock(providerState().mutex);
+                const std::string text =
+                    objcMethodReturnTypeEncoding(frame.generalPurpose[0]);
+                frame.generalPurpose[0] =
+                    text.empty() ? 0 : providerState().cString(text);
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "method_getReturnType") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [](auto& frame) {
+                const std::string text =
+                    objcMethodReturnTypeEncoding(frame.generalPurpose[0]);
+                const uint64_t destination = frame.generalPurpose[1];
+                const size_t capacity =
+                    static_cast<size_t>(frame.generalPurpose[2]);
+                if (destination != 0 && capacity != 0) {
+                    const size_t copied = (std::min)(text.size(), capacity - 1U);
+                    auto* out = writableGuestBytes(frame, destination, copied + 1U);
+                    if (out == nullptr) {
+                        return core::Status::error(
+                            core::StatusCode::InvalidFormat,
+                            "method_getReturnType destination is unmapped");
+                    }
+                    if (copied != 0) std::memcpy(out, text.data(), copied);
+                    out[copied] = 0;
+                }
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "method_getArgumentType") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [](auto& frame) {
+                const std::string text = objc::windowsMethodCopyArgumentType(
+                    frame.generalPurpose[0],
+                    static_cast<uint32_t>(frame.generalPurpose[1]));
+                const uint64_t destination = frame.generalPurpose[2];
+                const size_t capacity =
+                    static_cast<size_t>(frame.generalPurpose[3]);
+                if (destination != 0 && capacity != 0) {
+                    const size_t copied = (std::min)(text.size(), capacity - 1U);
+                    auto* out = writableGuestBytes(frame, destination, copied + 1U);
+                    if (out == nullptr) {
+                        return core::Status::error(
+                            core::StatusCode::InvalidFormat,
+                            "method_getArgumentType destination is unmapped");
+                    }
+                    if (copied != 0) std::memcpy(out, text.data(), copied);
+                    out[copied] = 0;
+                }
+                frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }, guestAddress);
     }
@@ -960,7 +1123,7 @@ core::Status bindWin32LibObjCProviderCall(
                 return core::Status::ok();
             }, guestAddress);
     }
-    if (symbol == "sel_getUid") {
+    if (symbol == "sel_getUid" || symbol == "sel_lookUpByName") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge,
             [](auto& frame) {
                 std::string name;
@@ -1141,6 +1304,121 @@ core::Status bindWin32LibObjCProviderCall(
             frame.generalPurpose[0] = guest.value_or(0);
             return core::Status::ok();
         }, guestAddress);
+    }
+    if (symbol == "class_getVersion" || symbol == "class_setVersion") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [symbol](auto& frame) {
+                auto& state = providerState();
+                std::lock_guard lock(state.mutex);
+                if (symbol == "class_setVersion") {
+                    state.classVersions[frame.generalPurpose[0]] =
+                        static_cast<int32_t>(frame.generalPurpose[1]);
+                    frame.generalPurpose[0] = 0;
+                } else {
+                    const auto found =
+                        state.classVersions.find(frame.generalPurpose[0]);
+                    frame.generalPurpose[0] =
+                        static_cast<uint64_t>(static_cast<int64_t>(
+                            found == state.classVersions.end()
+                                ? 0 : found->second));
+                }
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "class_getProperty") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [](auto& frame) {
+                uint64_t cls = frame.generalPurpose[0];
+                std::string name;
+                auto status = readGuestCString(frame, frame.generalPurpose[1],
+                                               name, "class_getProperty name");
+                if (!status) return status;
+                for (size_t depth = 0; cls != 0 && depth < 64; ++depth) {
+                    for (const uint64_t property :
+                         objc::windowsClassCopyPropertyList(cls)) {
+                        if (objc::windowsPropertyGetName(property) == name) {
+                            frame.generalPurpose[0] = property;
+                            return core::Status::ok();
+                        }
+                    }
+                    uint64_t superclass = 0;
+                    if (!objc::windowsHostClassSuperclass(cls, superclass)) {
+                        const auto guest = objc::superclassAddress(cls);
+                        superclass = guest.value_or(0);
+                    }
+                    if (superclass == cls) break;
+                    cls = superclass;
+                }
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "object_getMethodImplementation") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [](auto& frame) {
+                const uint64_t object = frame.generalPurpose[0];
+                const uint64_t selector = frame.generalPurpose[1];
+                if (object == 0 || selector == 0) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                if (const auto host =
+                        objc::resolveWindowsHostMethod(object, selector);
+                    host.has_value()) {
+                    frame.generalPurpose[0] = host->implementation;
+                    return core::Status::ok();
+                }
+                uint64_t cls = 0;
+                if (!objc::windowsObjectClassToken(object, cls)) {
+                    if (const auto* bytes = readableGuestBytes(
+                            frame, object, sizeof(uint64_t));
+                        bytes != nullptr) {
+                        std::memcpy(&cls, bytes, sizeof(cls));
+                    }
+                }
+                if (cls != 0) {
+                    if (const auto method =
+                            objc::resolveMethod(cls, selector, false);
+                        method.has_value()) {
+                        frame.generalPurpose[0] = method->implementation;
+                        return core::Status::ok();
+                    }
+                }
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "objc_copyImageNames") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [systemState](auto& frame) {
+                const auto paths = win32LibSystemImagePaths(systemState);
+                auto& state = providerState();
+                std::lock_guard lock(state.mutex);
+                if (frame.generalPurpose[0] != 0) {
+                    const uint32_t count = static_cast<uint32_t>(paths.size());
+                    auto* out = writableGuestBytes(frame, frame.generalPurpose[0],
+                                                   sizeof(count));
+                    if (out != nullptr) std::memcpy(out, &count, sizeof(count));
+                }
+                if (paths.empty()) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                const uint64_t array = state.allocateRaw(
+                    paths.size() * sizeof(uint64_t), 8);
+                if (array == 0) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::error(
+                        core::StatusCode::ResourceExhausted,
+                        "libobjc image name arena exhausted");
+                }
+                auto* entries = reinterpret_cast<uint64_t*>(array);
+                for (size_t index = 0; index < paths.size(); ++index) {
+                    entries[index] = state.cString(paths[index]);
+                }
+                frame.generalPurpose[0] = array;
+                return core::Status::ok();
+            }, guestAddress);
     }
     if (symbol == "object_getClass") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {

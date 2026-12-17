@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include <mosaic/core/Status.h>
 
@@ -131,6 +132,8 @@ bool win32LibSystemIsDispatchObject(
 
 Win32LibSystemProviderData win32LibSystemProviderData(
     const std::shared_ptr<Win32LibSystemProviderState>& state) noexcept;
+std::vector<std::string> win32LibSystemImagePaths(
+    const std::shared_ptr<Win32LibSystemProviderState>& state);
 
 core::Status configureWin32LibSystemDynamicLoader(
     const std::shared_ptr<Win32LibSystemProviderState>& state,

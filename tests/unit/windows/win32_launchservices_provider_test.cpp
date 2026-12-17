@@ -123,6 +123,45 @@ int main() {
     }
 
     {
+        for (const auto& [symbol, value] : std::array<
+                 std::pair<std::string_view, std::string_view>, 9>{{
+                 {"_NSMetadataItemFSNameKey", "kMDItemFSName"},
+                 {"_NSMetadataItemAcquisitionMakeKey",
+                  "kMDItemAcquisitionMake"},
+                 {"_NSMetadataItemWhereFromsKey", "kMDItemWhereFroms"},
+                 {"_kMDItemFSName", "kMDItemFSName"},
+                 {"_kMDItemFSSize", "kMDItemFSSize"},
+                 {"_kUTTypeText", "public.text"},
+                 {"_kUTTypeRTFD", "com.apple.rtfd"},
+                 {"_kUTTypeUTF16ExternalPlainText",
+                  "public.utf16-external-plain-text"},
+                 {"_kUTTypePICT", "com.apple.pict"},
+             }}) {
+            uint64_t slot = 0;
+            bool handled = false;
+            require(runtime::resolveWin32CoreServicesDataSymbol(
+                        symbol, slot, handled) &&
+                        handled && slot != 0,
+                    "metadata/UTType constant resolves to a CFString slot");
+            require(readCoreFoundationSlotString(slot) == value,
+                    "metadata/UTType CFString value matches Apple's identifier");
+        }
+        uint64_t privateSlot = 0;
+        bool privateHandled = false;
+        require(runtime::resolveWin32CoreServicesDataSymbol(
+                    "__kLSActivationTokenIsRequestorPrivilegedKey",
+                    privateSlot, privateHandled) &&
+                    privateHandled && privateSlot != 0,
+                "private LaunchServices key resolves to a placeholder slot");
+        uint64_t privateValue = 1;
+        std::memcpy(&privateValue,
+                    reinterpret_cast<const void*>(privateSlot),
+                    sizeof(privateValue));
+        require(privateValue == 0,
+                "unpublished LaunchServices key slots stay fail-closed NULL");
+    }
+
+    {
         uint64_t unknownSlot = 0;
         bool unknownHandled = true;
         require(runtime::resolveWin32CoreServicesDataSymbol(

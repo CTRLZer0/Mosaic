@@ -20,6 +20,8 @@
 #include <vector>
 
 #include <mosaic/exec/AArch64HostCallBridge.h>
+#include <mosaic/objc/RuntimeBridge.h>
+#include <mosaic/objc/WindowsHostRuntime.h>
 #include "Win32CoreFoundationRuntime.h"
 #include "Win32ProviderBridge.h"
 
@@ -223,11 +225,57 @@ core::Status bindFunction(std::string_view symbolName,
                           exec::AArch64HostCallBridge& bridge,
                           uint64_t& guestAddress, bool& handled) {
     const std::string symbol(bareSymbol(symbolName));
+    if (symbol.starts_with("OBJC_CLASS_$_") ||
+        symbol.starts_with("OBJC_METACLASS_$_")) {
+        constexpr std::string_view kClassPrefix = "OBJC_CLASS_$_";
+        constexpr std::string_view kMetaClassPrefix = "OBJC_METACLASS_$_";
+        const bool metaclass = symbol.starts_with(kMetaClassPrefix);
+        const std::string className(symbol.substr(
+            (metaclass ? kMetaClassPrefix : kClassPrefix).size()));
+        void* cls = nullptr;
+        if (void* existing = objc::nativeClass(className); existing != nullptr) {
+            cls = existing;
+        } else {
+            // Compatibility providers may be exercised before AppKit has
+            // created the root NSObject class; create it first when absent.
+            if (objc::nativeClass("NSObject") == nullptr) {
+                void* root = nullptr;
+                auto rootStatus = objc::ensureWindowsHostClass(
+                    "NSObject", {}, root);
+                if (!rootStatus) return rootStatus;
+            }
+            auto classStatus = objc::ensureWindowsHostClass(
+                className, "NSObject", cls);
+            if (!classStatus) return classStatus;
+            objc::markWindowsHostCompatibilityStubClass(cls);
+        }
+        if (metaclass) cls = objc::nativeMetaClass(className);
+        if (cls == nullptr) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "libobjc2 did not expose CFNetwork class");
+        }
+        guestAddress = reinterpret_cast<uint64_t>(cls);
+        handled = true;
+        return core::Status::ok();
+    }
     if (symbol == "CFNetworkCopySystemProxySettings" ||
         symbol == "CFNetworkExecuteProxyAutoConfigurationURL" ||
         symbol == "CFNetworkCopyProxiesForURL" ||
         symbol == "CFHTTPMessageSetHeaderFieldValue" ||
-        symbol.starts_with("_CFHTTPServer")) {
+        symbol == "CFHTTPMessageCreateRequest" ||
+        symbol == "CFHTTPMessageCopyAllHeaderFields" ||
+        symbol == "CFHTTPMessageCopyBody" ||
+        symbol == "CFHTTPMessageCopyHeaderFieldValue" ||
+        symbol == "CFHTTPMessageCopyRequestURL" ||
+        symbol == "CFHTTPMessageCopyResponseStatusLine" ||
+        symbol == "CFHTTPMessageGetResponseStatusCode" ||
+        symbol == "CFHTTPMessageSetBody" ||
+        symbol == "CFReadStreamCreateForHTTPRequest" ||
+        symbol == "CFReadStreamCreateWithFTPURL" ||
+        symbol == "CFWriteStreamCreateWithFTPURL" ||
+        symbol == "NSURLCredentialStorageRemoveSynchronizableCredentials" ||
+        symbol.starts_with("_CFHTTPServer") || symbol.starts_with("_CFHost") ||
+        symbol.starts_with("_CFNetworkError")) {
         handled = true;
         return bindWin32ProviderCall("CFNetwork", symbolName, bridge,
             [symbol](auto& frame) -> core::Status {
@@ -246,18 +294,25 @@ core::Status bindFunction(std::string_view symbolName,
                         : core::Status::error(core::StatusCode::ResourceExhausted,
                                               "CFNetwork proxy array allocation failed");
                 }
-                if (symbol == "CFHTTPMessageSetHeaderFieldValue") {
-                    // No CFHTTPMessage object model exists on this backend, and
-                    // the function has no failure result; a no-op preserves the
-                    // void contract for callers that only set headers on an
-                    // already-created message.
+                if (symbol == "CFHTTPMessageSetHeaderFieldValue" ||
+                    symbol == "CFHTTPMessageSetBody" ||
+                    symbol == "NSURLCredentialStorageRemoveSynchronizableCredentials") {
+                    // No CFHTTPMessage object model or credential storage exists
+                    // on this backend; mutation calls are no-ops to preserve the
+                    // void contract for callers that already hold a message.
                     frame.generalPurpose[0] = 0;
                     return core::Status::ok();
                 }
-                // CFHTTPServer is a private CFNetwork SPI with no Win32
-                // listener backend. Creation/copy calls return NULL and
-                // mutation calls are no-ops, matching the unavailable-service
-                // contract without fabricating server state.
+                if (symbol == "CFHTTPMessageGetResponseStatusCode") {
+                    // No valid response object exists; a zero status line is the
+                    // documented "no HTTP response" sentinel for CFHTTPMessage.
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                // CFHTTPMessage/CFStream creation and copy calls have no Win32
+                // network backend; NULL is the documented failure result and
+                // makes callers take their error path. CFHTTPServer is a private
+                // CFNetwork SPI with no Win32 listener backend.
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }, guestAddress);

@@ -453,7 +453,11 @@ bool supported(std::string_view symbol) {
            symbol == "fdim" || symbol == "nextafter" || symbol == "__exp10" ||
            symbol == "cbrt" || symbol == "__exp10f" || symbol == "__sincosf_stret" ||
            symbol == "__sincos_stret" || symbol == "modf" || symbol == "remquo" ||
-           symbol == "lgamma_r" || symbol == "nanf" || symbol == "div" ||
+           symbol == "lgamma_r" || symbol == "nanf" || symbol == "nan" ||
+           symbol == "div" || symbol == "ceil" || symbol == "floor" ||
+           symbol == "scalbn" || symbol == "scalbnf" || symbol == "frexpf" ||
+           symbol == "ldexpf" || symbol == "j0" || symbol == "j1" ||
+           symbol == "y0" || symbol == "y1" ||
            symbol == "sqrt" || symbol == "trunc" ||
            symbol == "acosh" || symbol == "asinh" || symbol == "atanh" ||
            symbol == "cosh" || symbol == "sinh" || symbol == "tanh" ||
@@ -575,6 +579,46 @@ core::Status bindWin32DarwinMathSymbol(
         }
         if (symbol == "nanf") {
             setVectorFloat(frame, std::numeric_limits<float>::quiet_NaN());
+            return core::Status::ok();
+        }
+        if (symbol == "nan") {
+            setVectorDouble(frame, std::numeric_limits<double>::quiet_NaN());
+            return core::Status::ok();
+        }
+        if (symbol == "ceil" || symbol == "floor") {
+            const double x = vectorDouble(frame, 0);
+            setVectorDouble(frame, symbol == "ceil" ? std::ceil(x) : std::floor(x));
+            return core::Status::ok();
+        }
+        if (symbol == "j0" || symbol == "j1" || symbol == "y0" || symbol == "y1") {
+            const double x = vectorDouble(frame, 0);
+            double result = 0.0;
+            if (symbol == "j0") result = std::cyl_bessel_j(0.0, x);
+            else if (symbol == "j1") result = std::cyl_bessel_j(1.0, x);
+            else if (symbol == "y0") result = std::cyl_neumann(0.0, x);
+            else result = std::cyl_neumann(1.0, x);
+            setVectorDouble(frame, result);
+            return core::Status::ok();
+        }
+        if (symbol == "scalbn") {
+            const int exponent = static_cast<int>(frame.generalPurpose[0]);
+            setVectorDouble(frame, std::scalbn(vectorDouble(frame, 0), exponent));
+            return core::Status::ok();
+        }
+        if (symbol == "scalbnf" || symbol == "ldexpf") {
+            const int exponent = static_cast<int>(frame.generalPurpose[0]);
+            const float x = vectorFloat(frame, 0);
+            setVectorFloat(frame, symbol == "scalbnf"
+                ? std::scalbnf(x, exponent) : std::ldexpf(x, exponent));
+            return core::Status::ok();
+        }
+        if (symbol == "frexpf") {
+            const float x = vectorFloat(frame, 0);
+            int exponent = 0;
+            const float fraction = std::frexpf(x, &exponent);
+            auto status = writeGuestInt(frame, frame.generalPurpose[0], exponent);
+            if (!status) return status;
+            setVectorFloat(frame, fraction);
             return core::Status::ok();
         }
         if (symbol == "modf") {

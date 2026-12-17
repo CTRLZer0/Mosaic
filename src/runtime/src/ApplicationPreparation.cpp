@@ -277,13 +277,6 @@ std::optional<std::string> importAuditPath() {
     return std::string(value);
 }
 
-core::Status unsupportedSharedCacheImage(const std::string& path) {
-    return core::Status::error(
-        core::StatusCode::Unsupported,
-        "shared-cache-extracted Mach-O image requires dyld shared-cache "
-        "slide-info/fixup reconstruction for relocation or execution: " + path);
-}
-
 /// Audit mode never executes guest code. A missing import still needs a
 /// plausible non-zero target so signed chained-fixup addends cannot underflow
 /// when the audit walks the rest of the image.
@@ -1038,12 +1031,16 @@ loader::SymbolResolver ApplicationRuntime::makeSymbolResolver(
 core::Status ApplicationRuntime::applyImageFixups(
     const std::string& path, loader::MappedImage& image,
     const loader::SymbolResolver& resolver,
-    loader::ChainedFixupsInfo& fixups) const {
+    loader::ChainedFixupsInfo& fixups,
+    const loader::SharedCacheGuestImageResolver& sharedCacheGuestResolver) const {
     const bool sharedCache = image.info().sharedCacheExtracted;
+    const bool sharedCacheAudit = sharedCache && importAuditPath().has_value();
     const bool chained = image.info().chainedFixups.has_value();
-    emitInitializationTrace(
-        "fixup-enter", path,
-        sharedCache ? "shared-cache-imports" : (chained ? "chained" : "legacy-dyld"));
+    const std::string_view encodingName =
+        sharedCache ? (sharedCacheAudit ? "shared-cache-imports"
+                                        : "shared-cache-relocation")
+                    : (chained ? "chained" : "legacy-dyld");
+    emitInitializationTrace("fixup-enter", path, encodingName);
     // Without hardware PAC, translated ARM64e guests run with unsigned
     // pointers: authenticated fixups store the raw target, and the
     // translator treats signing/authentication as the identity.
@@ -1053,16 +1050,17 @@ core::Status ApplicationRuntime::applyImageFixups(
             return std::optional<uint64_t>{targetAddress};
         };
     }
-    const auto status = sharedCache
-        ? sharedCacheImports_.apply(path, image, resolver, fixups)
-        : (chained
-            ? chainedFixups_.apply(path, image, resolver, fixups, signer)
-            : legacyDyldFixups_.apply(path, image, resolver, fixups));
+    const auto status =
+        sharedCache
+            ? (sharedCacheAudit
+                   ? sharedCacheImports_.apply(path, image, resolver, fixups)
+                   : sharedCacheRelocation_.apply(path, image, resolver, fixups,
+                                                  signer, sharedCacheGuestResolver))
+            : (chained ? chainedFixups_.apply(path, image, resolver, fixups, signer)
+                       : legacyDyldFixups_.apply(path, image, resolver, fixups));
     if (status) {
-        emitInitializationTrace(
-            "fixup-complete", path,
-            sharedCache ? "shared-cache-imports" : (chained ? "chained" : "legacy-dyld"),
-            {}, fixups.fixups.size());
+        emitInitializationTrace("fixup-complete", path, encodingName, {},
+                                fixups.fixups.size());
     }
     return status;
 }
@@ -1077,18 +1075,6 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     auto status = preflightImpl(bundlePath, prepared.plan, allowUnverifiedSignatures);
     if (!status) {
         return status;
-    }
-    const bool auditMode = importAuditPath().has_value();
-    if (!auditMode) {
-        if (prepared.plan.mainImage.sharedCacheExtracted) {
-            return unsupportedSharedCacheImage(
-                prepared.plan.application.executablePath);
-        }
-        for (const auto& guestPlan : prepared.plan.guestImages) {
-            if (guestPlan.image.sharedCacheExtracted) {
-                return unsupportedSharedCacheImage(guestPlan.path);
-            }
-        }
     }
     if (!prepared.plan.mainImage.chainedFixups.has_value() &&
         !prepared.plan.mainImage.dyldInfo.has_value() &&
@@ -1163,13 +1149,38 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     status = populateGuestExports(prepared.guestImages, linkContext);
     if (!status) return status;
 
+    const loader::SharedCacheGuestImageResolver sharedCacheGuestResolver =
+        [&prepared](std::string_view library,
+                    uint64_t preferredAddress) -> std::optional<uint64_t> {
+        const auto lookup = [&](const loader::MappedImage& image,
+                                const loader::ImageInfo& imageInfo)
+            -> std::optional<uint64_t> {
+            if (!imageInfo.sharedCacheExtracted ||
+                imageInfo.installName != library) {
+                return std::nullopt;
+            }
+            if (preferredAddress < image.preferredBaseAddress() ||
+                !image.offsetForVMAddress(preferredAddress, 1U).has_value()) {
+                return std::nullopt;
+            }
+            return image.runtimeAddressForVMAddress(preferredAddress);
+        };
+        for (const auto& guest : prepared.guestImages) {
+            if (const auto address = lookup(guest.image, guest.plan.image)) {
+                return address;
+            }
+        }
+        return lookup(prepared.image, prepared.plan.mainImage);
+    };
+
     size_t auditFixupFailures = 0;
     for (auto& guest : prepared.guestImages) {
         const auto resolver = auditingResolver(
             guest.plan.path, guest.plan.dependencies,
             makeSymbolResolver(guest.plan.path, guest.plan.dependencies, linkContext),
             linkContext.bridgeFailure);
-        status = applyImageFixups(guest.plan.path, guest.image, resolver, guest.fixups);
+        status = applyImageFixups(guest.plan.path, guest.image, resolver, guest.fixups,
+                                  sharedCacheGuestResolver);
         if (!status) {
             // In audit mode one image's fixup problem must not end the survey:
             // the remaining roots are still worth inspecting, and the failure
@@ -1185,10 +1196,9 @@ core::Status ApplicationRuntime::prepareAtAddresses(
             if (linkContext.bridgeFailure.has_value()) return *linkContext.bridgeFailure;
             return status;
         }
-        if (guest.plan.image.sharedCacheExtracted) {
-            // Only the import table is provable from the extracted image;
-            // cache slide pointers and shared stub GOT slots are absent, so
-            // TLS/ObjC metadata preparation would read unrelocated encodings.
+        if (guest.plan.image.sharedCacheExtracted && !guest.fixups.applied) {
+            // Import-audit mode decodes only the image's provable import table;
+            // TLS/ObjC metadata reads slide pointers and would need relocation.
             emitInitializationTrace("shared-cache-import-audit", guest.plan.path);
             continue;
         }
@@ -1222,7 +1232,7 @@ core::Status ApplicationRuntime::prepareAtAddresses(
                            prepared.plan.dependencies, linkContext),
         linkContext.bridgeFailure);
     status = applyImageFixups(prepared.plan.application.executablePath, prepared.image,
-                         mainResolver, prepared.fixups);
+                              mainResolver, prepared.fixups, sharedCacheGuestResolver);
     if (!status) {
         if (importAuditPath().has_value()) {
             std::fprintf(stderr,
@@ -1233,7 +1243,7 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         if (linkContext.bridgeFailure.has_value()) return *linkContext.bridgeFailure;
         return status;
     }
-    if (prepared.image.info().sharedCacheExtracted) {
+    if (prepared.image.info().sharedCacheExtracted && !prepared.fixups.applied) {
         emitInitializationTrace("shared-cache-import-audit", "@main");
     } else {
         emitInitializationTrace("tls-prepare-enter", "@main");

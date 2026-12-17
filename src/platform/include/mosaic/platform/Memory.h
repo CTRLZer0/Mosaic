@@ -24,6 +24,11 @@ size_t pageSize();
 bool roundUpToPage(size_t value, size_t& result);
 
 void* allocateAnonymous(size_t size, MemoryProtect protect);
+// Reserve address space without committing backing pages. Sparse guest images
+// keep multi-gigabyte virtual gaps unmapped while materialized segments are
+// committed individually with commitAnonymous().
+void* reserveAnonymous(size_t size);
+bool commitAnonymous(void* address, size_t size, MemoryProtect protect);
 bool protectMemory(void* address, size_t size, MemoryProtect protect);
 void deallocateAnonymous(void* address, size_t size);
 void flushInstructionCache(void* address, size_t size);

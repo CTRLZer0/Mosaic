@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include <mosaic/loader/MachOLoader.h>
@@ -33,6 +35,21 @@ public:
     // offsets into this span; virtual addresses may be non-contiguous.
     std::span<const uint8_t> bytes() const { return bytes_; }
     std::span<uint8_t> mutableBytesForRelocation() { return bytes_; }
+
+    // Materialized segment layout in preferred virtual address order.
+    struct MaterializedSegmentRange {
+        uint64_t virtualAddress = 0;
+        uint64_t virtualSize = 0;
+        size_t storageOffset = 0;
+    };
+    std::vector<MaterializedSegmentRange> materializedSegmentRanges() const;
+
+    // Add a synthetic read-only data segment inside an unused virtual gap (or
+    // after the image when no gap fits), so loader-owned string/blob data gets
+    // a real guest address without altering the Mach-O file layout.
+    core::Status appendSyntheticSegment(std::string_view name,
+                                        std::span<const uint8_t> bytes,
+                                        uint64_t& virtualAddress);
 
     // Virtual-address extent from preferredBaseAddress() to the end of the
     // highest materialized segment. For dense images this equals bytes().size().

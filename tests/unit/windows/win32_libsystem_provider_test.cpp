@@ -1046,6 +1046,207 @@ int main() {
     require(invokeSurface(closeEntry, {descriptor}) == 0,
             "close releases the guest descriptor");
 
+    // ---- libSystem provider batch: sandbox data, math, strings, dyld ------
+    auto readProviderSlotString = [&](std::string_view symbol) {
+        handled = false;
+        guestAddress = 0;
+        status = runtime::bindWin32LibSystemProviderSymbol(
+            symbol, bridge, state, guestAddress, handled);
+        require(status && handled && guestAddress != 0,
+                "libSystem data symbol binds");
+        uint64_t textAddress = 0;
+        std::memcpy(&textAddress, reinterpret_cast<const void*>(guestAddress),
+                    sizeof(textAddress));
+        require(textAddress != 0, "sandbox string constant holds a text pointer");
+        return std::string(reinterpret_cast<const char*>(
+            static_cast<uintptr_t>(textAddress)));
+    };
+    require(readProviderSlotString("_APP_SANDBOX_READ") ==
+                "com.apple.app-sandbox.read",
+            "APP_SANDBOX_READ carries the documented extension class");
+    require(readProviderSlotString("_APP_SANDBOX_READ_WRITE") ==
+                "com.apple.app-sandbox.read-write",
+            "APP_SANDBOX_READ_WRITE carries the documented extension class");
+    require(readProviderSlotString("_APP_SANDBOX_MACH") ==
+                "com.apple.app-sandbox.mach",
+            "APP_SANDBOX_MACH carries the documented extension class");
+    require(readProviderSlotString("_IOS_SANDBOX_APPLICATION_GROUP") ==
+                "com.apple.sandbox.application-group",
+            "IOS_SANDBOX_APPLICATION_GROUP carries the documented class");
+
+    const auto bindService = [&](std::string_view symbol) {
+        handled = false;
+        guestAddress = 0;
+        const auto bindStatus = runtime::bindWin32LibSystemProviderSymbol(
+            symbol, bridge, state, guestAddress, handled);
+        require(bindStatus && handled && guestAddress != 0,
+                "libSystem trampoline binds");
+        return exec::AArch64HostCallBridge::kFirstService +
+               static_cast<uint32_t>(bridge.size() - 1);
+    };
+    {
+        const uint32_t floorService = bindService("_floor");
+        exec::AArch64GuestServiceCallFrame mathFrame;
+        const double input = 2.75;
+        std::memcpy(mathFrame.vectors[0].data(), &input, sizeof(input));
+        require(static_cast<bool>(bridge.dispatch(floorService, mathFrame)),
+                "floor trampoline dispatches");
+        double floorResult = 0.0;
+        std::memcpy(&floorResult, mathFrame.vectors[0].data(),
+                    sizeof(floorResult));
+        require(floorResult == 2.0, "floor returns the greatest integer <= x");
+
+        const uint32_t scalbnService = bindService("_scalbn");
+        mathFrame = {};
+        const double base = 1.5;
+        std::memcpy(mathFrame.vectors[0].data(), &base, sizeof(base));
+        mathFrame.generalPurpose[0] = 2;
+        require(static_cast<bool>(bridge.dispatch(scalbnService, mathFrame)),
+                "scalbn trampoline dispatches");
+        double scaled = 0.0;
+        std::memcpy(&scaled, mathFrame.vectors[0].data(), sizeof(scaled));
+        require(scaled == 6.0, "scalbn scales by a power of two");
+
+        const uint32_t nanService = bindService("_nan");
+        mathFrame = {};
+        require(static_cast<bool>(bridge.dispatch(nanService, mathFrame)),
+                "nan trampoline dispatches");
+        double nanValue = 0.0;
+        std::memcpy(&nanValue, mathFrame.vectors[0].data(), sizeof(nanValue));
+        require(std::isnan(nanValue), "nan returns a quiet NaN");
+    }
+    {
+        std::string sourceText = "hello world";
+        std::string otherText = "hello world";
+        std::vector<char> copyBuffer(32, '?');
+        const uint64_t sourceAddress =
+            reinterpret_cast<uint64_t>(sourceText.data());
+        const uint64_t otherAddress =
+            reinterpret_cast<uint64_t>(otherText.data());
+        const uint64_t copyAddress = reinterpret_cast<uint64_t>(copyBuffer.data());
+        std::vector<exec::AArch64GuestMemoryRegion> stringRegions{
+            {sourceAddress, reinterpret_cast<uint8_t*>(sourceText.data()),
+             sourceText.size() + 1,
+             exec::GuestMemoryAccess::Read},
+            {otherAddress, reinterpret_cast<uint8_t*>(otherText.data()),
+             otherText.size() + 1,
+             exec::GuestMemoryAccess::Read},
+            {copyAddress, reinterpret_cast<uint8_t*>(copyBuffer.data()),
+             copyBuffer.size(),
+             exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write}};
+        exec::AArch64GuestServiceCallFrame stringFrame;
+        stringFrame.memory = stringRegions;
+
+        const uint32_t indexService = bindService("_index");
+        stringFrame.generalPurpose[0] = sourceAddress;
+        stringFrame.generalPurpose[1] = 'w';
+        require(static_cast<bool>(bridge.dispatch(indexService, stringFrame)) &&
+                    stringFrame.generalPurpose[0] == sourceAddress + 6,
+                "index returns the matching character pointer");
+        const uint32_t bcmpService = bindService("_bcmp");
+        stringFrame.generalPurpose = {};
+        stringFrame.generalPurpose[0] = sourceAddress;
+        stringFrame.generalPurpose[1] = otherAddress;
+        stringFrame.generalPurpose[2] = sourceText.size();
+        require(static_cast<bool>(bridge.dispatch(bcmpService, stringFrame)) &&
+                    static_cast<int32_t>(stringFrame.generalPurpose[0]) == 0,
+                "bcmp reports equal byte ranges");
+        const uint32_t isxdigitService = bindService("_isxdigit");
+        stringFrame.generalPurpose = {};
+        stringFrame.generalPurpose[0] = 'F';
+        require(static_cast<bool>(bridge.dispatch(isxdigitService, stringFrame)) &&
+                    stringFrame.generalPurpose[0] != 0,
+                "isxdigit accepts ASCII hex digits");
+
+        std::string copySource = "abc";
+        const uint64_t copySourceAddress =
+            reinterpret_cast<uint64_t>(copySource.data());
+        stringRegions.push_back(
+            {copySourceAddress, reinterpret_cast<uint8_t*>(copySource.data()),
+             copySource.size() + 1, exec::GuestMemoryAccess::Read});
+        stringFrame.memory = stringRegions;
+        const uint32_t stpcpyService = bindService("_stpcpy");
+        stringFrame.generalPurpose = {};
+        stringFrame.generalPurpose[0] = copyAddress;
+        stringFrame.generalPurpose[1] = copySourceAddress;
+        require(static_cast<bool>(bridge.dispatch(stpcpyService, stringFrame)) &&
+                    stringFrame.generalPurpose[0] == copyAddress + 3 &&
+                    std::strcmp(copyBuffer.data(), "abc") == 0,
+                "stpcpy copies and returns the terminating NUL address");
+
+        std::string padSource = "hi";
+        const uint64_t padAddress =
+            reinterpret_cast<uint64_t>(padSource.data());
+        stringRegions.push_back(
+            {padAddress, reinterpret_cast<uint8_t*>(padSource.data()),
+             padSource.size() + 1, exec::GuestMemoryAccess::Read});
+        stringFrame.memory = stringRegions;
+        std::memset(copyBuffer.data(), '?', copyBuffer.size());
+        const uint32_t stpncpyService = bindService("_stpncpy");
+        stringFrame.generalPurpose = {};
+        stringFrame.generalPurpose[0] = copyAddress;
+        stringFrame.generalPurpose[1] = padAddress;
+        stringFrame.generalPurpose[2] = 5;
+        require(static_cast<bool>(bridge.dispatch(stpncpyService, stringFrame)) &&
+                    stringFrame.generalPurpose[0] == copyAddress + 2 &&
+                    copyBuffer[0] == 'h' && copyBuffer[1] == 'i' &&
+                    copyBuffer[2] == 0 && copyBuffer[4] == 0,
+                "stpncpy pads with NUL bytes through count");
+    }
+    {
+        std::string number = "4294967295";
+        const uint64_t numberAddress =
+            reinterpret_cast<uint64_t>(number.data());
+        std::array<uint64_t, 1> endSlot{0};
+        const uint64_t endAddress = reinterpret_cast<uint64_t>(endSlot.data());
+        exec::AArch64GuestServiceCallFrame parseFrame;
+        std::array<exec::AArch64GuestMemoryRegion, 2> parseRegions{{
+            {numberAddress, reinterpret_cast<uint8_t*>(number.data()),
+             number.size() + 1, exec::GuestMemoryAccess::Read},
+            {endAddress, reinterpret_cast<uint8_t*>(endSlot.data()),
+             sizeof(endSlot),
+             exec::GuestMemoryAccess::Read | exec::GuestMemoryAccess::Write}}};
+        parseFrame.memory = parseRegions;
+        const uint32_t strtoulService = bindService("_strtoul_l");
+        parseFrame.generalPurpose[0] = numberAddress;
+        parseFrame.generalPurpose[1] = endAddress;
+        parseFrame.generalPurpose[2] = 10;
+        parseFrame.generalPurpose[3] = 0;
+        require(static_cast<bool>(bridge.dispatch(strtoulService, parseFrame)) &&
+                    parseFrame.generalPurpose[0] == 4294967295ULL &&
+                    endSlot[0] == numberAddress + number.size(),
+                "strtoul_l parses unsigned values and ignores the locale argument");
+    }
+    {
+        const uint64_t allocated = invokeSurface(
+            bindSurface("_malloc_type_zone_calloc"), {0, 4, 8, 0});
+        require(allocated != 0, "malloc_type_zone_calloc allocates guest memory");
+        const auto* bytes = reinterpret_cast<const uint8_t*>(
+            static_cast<uintptr_t>(allocated));
+        bool zeroed = true;
+        for (size_t index = 0; index < 32; ++index) {
+            if (bytes[index] != 0) { zeroed = false; break; }
+        }
+        require(zeroed, "malloc_type_zone_calloc zeroes the allocation");
+    }
+    require(invokeSurface(bindSurface("_dyld_get_active_platform"), {}) == 1,
+            "dyld_get_active_platform reports PLATFORM_MACOS");
+    require(invokeSurface(bindSurface("_dyld_has_inserted_or_interposing_libraries"), {}) == 0,
+            "dyld has no inserted/interposing libraries");
+    require(invokeSurface(bindSurface("_dyld_shared_cache_some_image_overridden"), {}) == 0,
+            "dyld shared cache has no overridden images");
+    require(invokeSurface(bindSurface("__dyld_is_memory_immutable"), {0, 1}) == 0,
+            "relocated guest images are not reported as immutable shared cache memory");
+    require(invokeSurface(bindSurface("_qos_class_main"), {}) == 0x15,
+            "qos_class_main reports QOS_CLASS_DEFAULT");
+    require(invokeSurface(bindSurface("_pthread_is_threaded_np"), {}) == 1,
+            "pthread_is_threaded_np reports a multithreaded process");
+    require(invokeSurface(bindSurface("_asl_new"), {0}) == 0,
+            "asl_new fails closed with a NULL handle");
+    require(invokeSurface(bindSurface("_sandbox_check_by_audit_token"),
+                          {0, 0, 0}) == 0,
+            "sandbox_check_by_audit_token allows operations when unsandboxed");
+
     const auto requireABI = [](std::string_view symbol,
                                exec::TranslatedBridgeValueClass result,
                                size_t argumentCount) {
@@ -1086,6 +1287,14 @@ int main() {
                exec::TranslatedBridgeValueClass::GPR, 3);
     requireABI("_pthread_cond_timedwait",
                exec::TranslatedBridgeValueClass::GPR, 3);
+    requireABI("_ceil", exec::TranslatedBridgeValueClass::FPR64, 1);
+    requireABI("_scalbn", exec::TranslatedBridgeValueClass::FPR64, 2);
+    requireABI("_stpcpy", exec::TranslatedBridgeValueClass::GPR, 2);
+    requireABI("_strtoul_l", exec::TranslatedBridgeValueClass::GPR, 4);
+    requireABI("__dyld_get_image_uuid",
+               exec::TranslatedBridgeValueClass::GPR, 2);
+    requireABI("_os_activity_create",
+               exec::TranslatedBridgeValueClass::GPR, 4);
 
     for (const std::string_view symbol : {
              "_malloc", "_calloc", "_realloc", "_free", "_aligned_alloc",

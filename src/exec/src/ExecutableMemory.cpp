@@ -3,11 +3,13 @@
 #include <mosaic/exec/ScriptedRegions.h>
 #include <mosaic/platform/Memory.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <string>
+#include <vector>
 
 namespace mosaic::exec {
 
@@ -87,8 +89,11 @@ core::Status ExecutableMemory::allocate(size_t imageSize,
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "guest image allocation size overflows");
     }
-    void* allocation =
-        platform::allocateAnonymous(allocationSize_, platform::MemoryProtect::ReadWrite);
+    // Reserve the virtual span only. Guest images (especially shared-cache
+    // extractions) can span gigabytes of hole-punched address space; actual
+    // pages are committed and populated per materialized segment by
+    // installAndProtect().
+    void* allocation = platform::reserveAnonymous(allocationSize_);
     if (allocation == nullptr) {
         allocationSize_ = 0;
         return systemError("unable to allocate guest image memory");
@@ -130,18 +135,83 @@ core::Status ExecutableMemory::allocateFromFile(size_t imageSize, const char* fi
 }
 
 core::Status ExecutableMemory::installAndProtect(const loader::MappedImage& image) {
-    if (!image.isContiguous()) {
-        return core::Status::error(
-            core::StatusCode::Unsupported,
-            "sparse Mach-O segments require non-contiguous guest memory installation");
-    }
-    if (address_ == nullptr || image.bytes().size() != imageSize_ ||
-        image.loadAddress() != baseAddress()) {
+    if (address_ == nullptr || imageSize_ == 0 ||
+        image.loadAddress() != baseAddress() ||
+        image.virtualSpanSize() > imageSize_) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "materialized image does not match executable allocation");
     }
-    std::memcpy(address_, image.bytes().data(), image.bytes().size());
-    return applySegmentProtections(image.info(), image.preferredBaseAddress());
+    const size_t pageSize = platform::pageSize();
+    if (pageSize == 0) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "host page size is unavailable");
+    }
+    struct SegmentCopy {
+        size_t startPage = 0;
+        size_t endPage = 0;
+        size_t destinationOffset = 0;
+        size_t storageOffset = 0;
+        size_t size = 0;
+    };
+    std::vector<SegmentCopy> copies;
+    for (const auto& segment : image.materializedSegmentRanges()) {
+        if (segment.virtualAddress < image.preferredBaseAddress() ||
+            segment.virtualAddress >
+                std::numeric_limits<uint64_t>::max() - segment.virtualSize) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "materialized segment virtual range overflows");
+        }
+        const uint64_t segmentOffset =
+            segment.virtualAddress - image.preferredBaseAddress();
+        if (segmentOffset > imageSize_ ||
+            segment.virtualSize > imageSize_ - segmentOffset) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "materialized segment exceeds guest allocation");
+        }
+        if (segment.storageOffset > image.bytes().size() ||
+            segment.virtualSize > image.bytes().size() - segment.storageOffset) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "materialized segment storage is truncated");
+        }
+        if (segmentOffset > std::numeric_limits<size_t>::max() ||
+            segment.virtualSize > std::numeric_limits<size_t>::max()) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "materialized segment exceeds host limits");
+        }
+        const size_t start = static_cast<size_t>(segmentOffset) & ~(pageSize - 1);
+        size_t end = 0;
+        if (!roundUp(static_cast<size_t>(segmentOffset) +
+                         static_cast<size_t>(segment.virtualSize),
+                     pageSize, end) ||
+            end > allocationSize_ || start > end) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "materialized segment protection range overflows");
+        }
+        copies.push_back(SegmentCopy{
+            start, end, static_cast<size_t>(segmentOffset),
+            static_cast<size_t>(segment.storageOffset),
+            static_cast<size_t>(segment.virtualSize)});
+    }
+    std::sort(copies.begin(), copies.end(),
+              [](const SegmentCopy& left, const SegmentCopy& right) {
+                  return left.startPage < right.startPage;
+              });
+    size_t committedEnd = 0;
+    for (const auto& copy : copies) {
+        if (copy.endPage <= committedEnd) continue;
+        const size_t commitStart = std::max(copy.startPage, committedEnd);
+        auto* destinationBase = static_cast<uint8_t*>(address_) + commitStart;
+        if (!platform::commitAnonymous(destinationBase, copy.endPage - commitStart,
+                                       platform::MemoryProtect::ReadWrite)) {
+            return systemError("unable to commit guest image segment memory");
+        }
+        committedEnd = copy.endPage;
+    }
+    for (const auto& copy : copies) {
+        std::memcpy(static_cast<uint8_t*>(address_) + copy.destinationOffset,
+                    image.bytes().data() + copy.storageOffset, copy.size);
+    }
+    return applySegmentProtections(image.info(), image.preferredBaseAddress(), false);
 }
 
 core::Status ExecutableMemory::installAOTDataAndProtect(
@@ -196,16 +266,19 @@ core::Status ExecutableMemory::installAOTDataAndProtect(
         }
         std::memcpy(mapped, prepared, static_cast<size_t>(segment.virtualSize));
     }
-    return applySegmentProtections(image.info(), image.preferredBaseAddress());
+    return applySegmentProtections(image.info(), image.preferredBaseAddress(), true);
 }
 
 core::Status ExecutableMemory::applySegmentProtections(
-    const loader::ImageInfo& info, uint64_t preferredBaseAddress) {
+    const loader::ImageInfo& info, uint64_t preferredBaseAddress,
+    bool unprotectAllocation) {
     if (address_ == nullptr) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "no allocation to protect");
     }
-    if (!platform::protectMemory(address_, allocationSize_, platform::MemoryProtect::None)) {
+    if (unprotectAllocation &&
+        !platform::protectMemory(address_, allocationSize_,
+                                 platform::MemoryProtect::None)) {
         return systemError("unable to clear guest image protections");
     }
 

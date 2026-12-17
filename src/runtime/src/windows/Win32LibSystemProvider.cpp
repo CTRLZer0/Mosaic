@@ -348,6 +348,7 @@ struct Win32LibSystemProviderState {
         dispatchDataEmpty.value = {kTokenBase | 0x01, 1};
         dispatchDataDestructorFree.value = {kTokenBase | 0x02, 1};
         dispatchDataDestructorMunmap.value = {kTokenBase | 0x03, 1};
+        dispatchDataDestructorVmDeallocate.value = {kTokenBase | 0x05, 1};
         dispatchQueueAttrConcurrent.value = {kTokenBase | 0x04, 1};
         for (size_t index = 0; index < dispatchSourceTypes.size(); ++index) {
             dispatchSourceTypes[index].value = {kTokenBase | (0x10 + index), 1};
@@ -378,8 +379,9 @@ struct Win32LibSystemProviderState {
     DispatchToken dispatchDataEmpty{};
     DispatchToken dispatchDataDestructorFree{};
     DispatchToken dispatchDataDestructorMunmap{};
+    DispatchToken dispatchDataDestructorVmDeallocate{};
     DispatchToken dispatchQueueAttrConcurrent{};
-    std::array<DispatchToken, 13> dispatchSourceTypes{};
+    std::array<DispatchToken, 15> dispatchSourceTypes{};
     DispatchToken mallocDefaultZone{};
     DispatchToken mallocZoneAny{};
     uint64_t nextDispatchToken = 0x51510001ULL;
@@ -1157,6 +1159,7 @@ static bool isKnownDispatchObjectAddress(
            object == reinterpret_cast<uint64_t>(&state.dispatchDataEmpty) ||
            object == reinterpret_cast<uint64_t>(&state.dispatchDataDestructorFree) ||
            object == reinterpret_cast<uint64_t>(&state.dispatchDataDestructorMunmap) ||
+           object == reinterpret_cast<uint64_t>(&state.dispatchDataDestructorVmDeallocate) ||
            object == reinterpret_cast<uint64_t>(&state.dispatchQueueAttrConcurrent) ||
            object == reinterpret_cast<uint64_t>(&state.mallocDefaultZone) ||
            object == reinterpret_cast<uint64_t>(&state.mallocZoneAny) ||
@@ -1826,6 +1829,22 @@ Win32LibSystemProviderData win32LibSystemProviderData(
     return data;
 }
 
+std::vector<std::string> win32LibSystemImagePaths(
+    const std::shared_ptr<Win32LibSystemProviderState>& state) {
+    std::vector<std::string> paths;
+    if (!state) return paths;
+    Win32GuestDynamicLoader loader;
+    if (!state->dynamicLinker.snapshot(loader)) return paths;
+    if (!loader.imageCount || !loader.imagePath) return paths;
+    const size_t count = loader.imageCount();
+    paths.reserve(count);
+    for (size_t index = 0; index < count; ++index) {
+        std::string path;
+        if (loader.imagePath(index, path)) paths.push_back(std::move(path));
+    }
+    return paths;
+}
+
 void configureWin32LibSystemProcessInfo(
     const std::shared_ptr<Win32LibSystemProviderState>& state,
     int* argumentCount, const char*** argumentValues, char** environment,
@@ -2437,6 +2456,9 @@ core::Status bindPThreadAttr(
                 return core::Status::ok();
             }
             found->second.stackSize = static_cast<size_t>(requested);
+        } else if (symbol == "pthread_attr_setscope") {
+            // Only PTHREAD_SCOPE_SYSTEM is supported by Darwin; the Win32 host
+            // has no thread-scope distinction, so accept the attribute.
         } else if (symbol == "pthread_attr_set_qos_class_np") {
             // Darwin's QoS class is an advisory scheduling attribute. The value
             // is recorded so a later thread start can observe it; the host
@@ -2639,7 +2661,7 @@ core::Status bindStrtol(
     std::string_view identity, exec::AArch64HostCallBridge& bridge,
     const std::shared_ptr<Win32LibSystemProviderState>& state,
     uint64_t& guestAddress) {
-    const std::string symbol(identity);
+    const std::string symbol(bareSymbol(identity));
     return bindWin32ProviderCall("libSystem", identity, bridge,
         [state, symbol](auto& frame) {
             const uint64_t textAddress = frame.generalPurpose[0];
@@ -2656,6 +2678,11 @@ core::Status bindStrtol(
                 double narrowed = static_cast<double>(parsed);
                 std::memcpy(&frame.vectors[0][0], &narrowed, sizeof(narrowed));
                 frame.vectors[0][1] = 0;
+            } else if (symbol == "strtoul_l" || symbol == "strtoumax" ||
+                       symbol == "strtoull" || symbol == "strtoull_l") {
+                const unsigned long long value =
+                    std::strtoull(text.c_str(), &end, base);
+                frame.generalPurpose[0] = static_cast<uint64_t>(value);
             } else {
                 const long long value = std::strtoll(text.c_str(), &end, base);
                 frame.generalPurpose[0] = static_cast<uint64_t>(value);
@@ -9192,16 +9219,39 @@ core::Status bindDarwinClosureExtras(
         guestAddress = slot;
         return core::Status::ok();
     }
-    if (symbol == "APP_SANDBOX_READ") {
-        const uint64_t slot = providerGuestDataSlot(state, "APP_SANDBOX_READ", 8);
-        if (slot != 0) {
-            const uint64_t text = providerGuestString(
-                state, "APP_SANDBOX_READ_text",
-                "com.apple.security.app-sandbox.read");
-            std::memcpy(reinterpret_cast<void*>(slot), &text, sizeof(text));
+    if (symbol == "APP_SANDBOX_READ" || symbol == "APP_SANDBOX_READ_WRITE" ||
+        symbol == "APP_SANDBOX_MACH" || symbol == "APP_SANDBOX_IOKIT_CLIENT" ||
+        symbol == "IOS_SANDBOX_APPLICATION_GROUP" ||
+        symbol == "IOS_SANDBOX_CONTAINER") {
+        struct SandboxStringConstant {
+            std::string_view symbol;
+            std::string_view value;
+        };
+        static constexpr SandboxStringConstant kSandboxStringConstants[] = {
+            {"APP_SANDBOX_READ", "com.apple.app-sandbox.read"},
+            {"APP_SANDBOX_READ_WRITE", "com.apple.app-sandbox.read-write"},
+            {"APP_SANDBOX_MACH", "com.apple.app-sandbox.mach"},
+            {"APP_SANDBOX_IOKIT_CLIENT", "com.apple.app-sandbox.iokit-client"},
+            {"IOS_SANDBOX_APPLICATION_GROUP",
+             "com.apple.sandbox.application-group"},
+            {"IOS_SANDBOX_CONTAINER", "com.apple.sandbox.container"},
+        };
+        for (const auto& constant : kSandboxStringConstants) {
+            if (symbol != constant.symbol) continue;
+            uint64_t slot = 0;
+            {
+                const std::string key(constant.symbol);
+                const std::string textKey = key + "_text";
+                slot = providerGuestDataSlot(state, key, 8);
+                if (slot != 0) {
+                    const uint64_t text = providerGuestString(
+                        state, textKey, constant.value);
+                    std::memcpy(reinterpret_cast<void*>(slot), &text, sizeof(text));
+                }
+            }
+            guestAddress = slot;
+            return core::Status::ok();
         }
-        guestAddress = slot;
-        return core::Status::ok();
     }
     if (symbol == "SANDBOX_EXTENSION_DEFAULT" ||
         symbol == "SANDBOX_CHECK_NO_REPORT" ||
@@ -11488,6 +11538,836 @@ core::Status bindWin32LibSystemProviderSymbol(
         if (!primitiveStatus) return primitiveStatus;
         if (primitiveHandled) return core::Status::ok();
     }
+    if (symbol == "qos_class_main") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // Darwin's main thread runs at the default QoS class; matches
+                // the value published by qos_class_self().
+                frame.generalPurpose[0] = 0x15;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "pthread_is_threaded_np") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // Mosaic always owns at least the watchdog/worker threads.
+                frame.generalPurpose[0] = 1;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "pthread_atfork") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // fork() is unavailable on Win32, so the handlers registered by
+                // pthread_atfork are never invoked. Registration succeeds per
+                // POSIX while the actual fork calls fail closed.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "pthread_setschedparam") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // Scheduling priority is advisory on the Win32 host.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "pthread_kill") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                const int signal = static_cast<int>(frame.generalPurpose[1]);
+                // Signal 0 is a pure existence probe; real signal delivery is
+                // not implemented, so report ENOSYS instead of pretending to
+                // have delivered it.
+                frame.generalPurpose[0] =
+                    signal == 0 ? 0U : static_cast<uint64_t>(78U);
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "kdebug_is_enabled") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "os_retain") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // os_retain returns its argument unchanged; opaque os_* tokens
+                // live for the process lifetime in this runtime.
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "sys_dcache_flush") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // x86-64 has coherent instruction/data caches; no flush needed.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "getiopolicy_np" || symbol == "setiopolicy_np") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // IOPOL_DEFAULT == 0; setting a per-process I/O policy is
+                // advisory and unsupported by the Win32 host.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "NSVersionOfLinkTimeLibrary" ||
+        symbol == "NSVersionOfRunTimeLibrary") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // No Darwin library version table is present; 0 is the
+                // documented "library not found" result.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "bcmp") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                const size_t length = static_cast<size_t>(frame.generalPurpose[2]);
+                if (length == 0) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                const auto* left = readableGuestBytes(
+                    frame, frame.generalPurpose[0], length);
+                const auto* right = readableGuestBytes(
+                    frame, frame.generalPurpose[1], length);
+                if (left == nullptr || right == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "bcmp touches unmapped guest memory");
+                }
+                frame.generalPurpose[0] = static_cast<uint64_t>(
+                    static_cast<int64_t>(std::memcmp(left, right, length)));
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "index") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                const uint64_t address = frame.generalPurpose[0];
+                std::string text;
+                auto status = readGuestCString(frame, address, text, "index string");
+                if (!status) return status;
+                const int target = static_cast<int>(frame.generalPurpose[1]);
+                if (target == 0) {
+                    frame.generalPurpose[0] =
+                        address + static_cast<uint64_t>(text.size());
+                    return core::Status::ok();
+                }
+                if (target < 0 || target > 0xff) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                const auto found = text.find(static_cast<char>(target));
+                frame.generalPurpose[0] = found == std::string::npos
+                    ? 0 : address + static_cast<uint64_t>(found);
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "isxdigit") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                const int ch = static_cast<int>(frame.generalPurpose[0]);
+                const bool digit = (ch >= '0' && ch <= '9') ||
+                                   (ch >= 'a' && ch <= 'f') ||
+                                   (ch >= 'A' && ch <= 'F');
+                frame.generalPurpose[0] = digit ? 1U : 0U;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "stpcpy" || symbol == "__stpcpy_chk") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [symbol](auto& frame) -> core::Status {
+                const uint64_t destination = frame.generalPurpose[0];
+                std::string text;
+                auto status = readGuestCString(
+                    frame, frame.generalPurpose[1], text, "stpcpy source");
+                if (!status) return status;
+                if (symbol == "__stpcpy_chk" &&
+                    frame.generalPurpose[2] < text.size() + 1U) {
+                    return core::Status::error(
+                        core::StatusCode::IntegrityFailure,
+                        "__stpcpy_chk detected a guest buffer overflow");
+                }
+                auto* out = writableGuestBytes(frame, destination,
+                                               text.size() + 1U);
+                if (out == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "stpcpy destination is not writable");
+                }
+                std::memcpy(out, text.data(), text.size() + 1U);
+                frame.generalPurpose[0] =
+                    destination + static_cast<uint64_t>(text.size());
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "stpncpy") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                const uint64_t destination = frame.generalPurpose[0];
+                const uint64_t source = frame.generalPurpose[1];
+                const size_t count = static_cast<size_t>(frame.generalPurpose[2]);
+                if (count == 0) {
+                    frame.generalPurpose[0] = destination;
+                    return core::Status::ok();
+                }
+                // stpncpy pads with NUL bytes through the full count when the
+                // source is shorter and returns dst+count when no NUL exists
+                // in the first count source bytes.
+                auto* out = writableGuestBytes(frame, destination, count);
+                if (out == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "stpncpy destination is not writable");
+                }
+                size_t copied = 0;
+                bool terminated = false;
+                while (copied < count) {
+                    const auto* sourceByte = readableGuestBytes(
+                        frame, source + copied, 1);
+                    if (sourceByte == nullptr) {
+                        return core::Status::error(
+                            core::StatusCode::InvalidFormat,
+                            "stpncpy source is outside readable guest memory");
+                    }
+                    if (*sourceByte == 0) {
+                        terminated = true;
+                        break;
+                    }
+                    out[copied++] = *sourceByte;
+                }
+                if (terminated) {
+                    std::memset(out + copied, 0, count - copied);
+                    frame.generalPurpose[0] =
+                        destination + static_cast<uint64_t>(copied);
+                } else {
+                    frame.generalPurpose[0] = destination + count;
+                }
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "difftime") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                const double result =
+                    static_cast<double>(static_cast<int64_t>(frame.generalPurpose[0])) -
+                    static_cast<double>(static_cast<int64_t>(frame.generalPurpose[1]));
+                std::memcpy(frame.vectors[0].data(), &result, sizeof(result));
+                frame.vectors[0][1] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "strtol_l" || symbol == "strtoul_l" ||
+        symbol == "strtoimax_l") {
+        return bindStrtol(symbolName, bridge, state, guestAddress);
+    }
+    if (symbol == "malloc_type_zone_calloc") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state](auto& frame) {
+                // Signature: (zone, num_items, size, type_id). Zone and type
+                // are bookkeeping only for the single guest heap.
+                const uint64_t count = frame.generalPurpose[1];
+                const uint64_t size = frame.generalPurpose[2];
+                if (size != 0 &&
+                    count > std::numeric_limits<size_t>::max() / size) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                const size_t bytes = static_cast<size_t>(count * size);
+                const uint64_t address = state->primitives.allocateGuestMemory(
+                    bytes == 0 ? 1 : bytes);
+                if (address != 0 && bytes != 0) {
+                    std::memset(reinterpret_cast<void*>(address), 0, bytes);
+                }
+                frame.generalPurpose[0] = address;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "malloc_type_zone_memalign" ||
+        symbol == "malloc_zone_memalign") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state, symbol](auto& frame) {
+                const size_t alignment =
+                    static_cast<size_t>(frame.generalPurpose[1]);
+                const size_t size = static_cast<size_t>(frame.generalPurpose[2]);
+                if (alignment == 0 || (alignment & (alignment - 1U)) != 0) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                (void)symbol;
+                frame.generalPurpose[0] =
+                    state->primitives.allocateGuestMemory(
+                        size == 0 ? 1 : size, alignment);
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "malloc_type_posix_memalign") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state](auto& frame) {
+                // Signature: (void **memptr, size_t alignment, size_t size,
+                // malloc_type_id_t type_id); returns an errno value.
+                const uint64_t output = frame.generalPurpose[0];
+                const size_t alignment =
+                    static_cast<size_t>(frame.generalPurpose[1]);
+                const size_t size = static_cast<size_t>(frame.generalPurpose[2]);
+                if (output == 0 || alignment == 0 ||
+                    (alignment & (alignment - 1U)) != 0 ||
+                    alignment % sizeof(void*) != 0) {
+                    frame.generalPurpose[0] = 22;  // EINVAL
+                    return core::Status::ok();
+                }
+                auto* slot = writableGuestBytes(frame, output, sizeof(uint64_t));
+                if (slot == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "malloc_type_posix_memalign out-parameter is unmapped");
+                }
+                const uint64_t memory = state->primitives.allocateGuestMemory(
+                    size == 0 ? 1 : size, alignment);
+                if (memory == 0) {
+                    frame.generalPurpose[0] = 12;  // ENOMEM
+                    return core::Status::ok();
+                }
+                std::memcpy(slot, &memory, sizeof(memory));
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "malloc_zone_batch_malloc") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state](auto& frame) {
+                // Signature: (zone, size, void **results, unsigned count).
+                const size_t size = static_cast<size_t>(frame.generalPurpose[1]);
+                const uint64_t results = frame.generalPurpose[2];
+                const uint64_t count = frame.generalPurpose[3];
+                if (count == 0 || count > (1U << 20)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                auto* slots = writableGuestBytes(
+                    frame, results, static_cast<size_t>(count) * sizeof(uint64_t));
+                if (slots == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "malloc_zone_batch_malloc results are unmapped");
+                }
+                uint64_t allocated = 0;
+                for (uint64_t index = 0; index < count; ++index) {
+                    const uint64_t memory = state->primitives.allocateGuestMemory(
+                        size == 0 ? 1 : size);
+                    if (memory == 0) break;
+                    std::memcpy(slots + index * sizeof(uint64_t), &memory,
+                                sizeof(memory));
+                    ++allocated;
+                }
+                frame.generalPurpose[0] = allocated;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "malloc_zone_batch_free") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state](auto& frame) {
+                // Signature: (zone, void **to_be_freed, unsigned count).
+                const uint64_t pointers = frame.generalPurpose[1];
+                const uint64_t count = frame.generalPurpose[2];
+                if (count == 0) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                if (count > (1U << 20)) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidArgument,
+                        "malloc_zone_batch_free count exceeds the safety limit");
+                }
+                const auto* slots = readableGuestBytes(
+                    frame, pointers, static_cast<size_t>(count) * sizeof(uint64_t));
+                if (slots == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "malloc_zone_batch_free pointers are unmapped");
+                }
+                for (uint64_t index = 0; index < count; ++index) {
+                    uint64_t pointer = 0;
+                    std::memcpy(&pointer, slots + index * sizeof(uint64_t),
+                                sizeof(pointer));
+                    if (pointer != 0) {
+                        (void)state->primitives.releaseGuestMemory(pointer);
+                    }
+                }
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "malloc_default_purgeable_zone") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state](auto& frame) {
+                frame.generalPurpose[0] = reinterpret_cast<uint64_t>(
+                    &state->mallocDefaultZone);
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "dyld_get_active_platform") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // PLATFORM_MACOS from <mach-o/loader.h>.
+                frame.generalPurpose[0] = 1;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "dyld_image_path_containing_address" ||
+        symbol == "_dyld_image_path_containing_address" ||
+        symbol == "_dyld_get_image_header_containing_address" ||
+        symbol == "_dyld_get_image_vmaddr_slide" ||
+        symbol == "_dyld_is_memory_immutable" ||
+        symbol == "_dyld_shared_cache_contains_path" ||
+        symbol == "dyld_has_inserted_or_interposing_libraries" ||
+        symbol == "_dyld_has_inserted_or_interposing_libraries" ||
+        symbol == "dyld_shared_cache_some_image_overridden" ||
+        symbol == "_dyld_shared_cache_some_image_overridden") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state, symbol](auto& frame) -> core::Status {
+                if (symbol == "_dyld_is_memory_immutable") {
+                    // Extracted shared-cache images are materialized in
+                    // process-private, relocated memory, not in an immutable
+                    // shared cache mapping.
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                if (symbol == "dyld_has_inserted_or_interposing_libraries" ||
+                    symbol == "_dyld_has_inserted_or_interposing_libraries" ||
+                    symbol == "dyld_shared_cache_some_image_overridden" ||
+                    symbol == "_dyld_shared_cache_some_image_overridden" ||
+                    symbol == "_dyld_shared_cache_contains_path") {
+                    // No dyld shared cache or interposing libraries exist on
+                    // Win32.
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                Win32GuestDynamicLoader loader;
+                auto status = state->dynamicLinker.snapshot(loader);
+                if (!status) return status;
+                if (symbol == "_dyld_get_image_vmaddr_slide") {
+                    const size_t index = static_cast<size_t>(frame.generalPurpose[0]);
+                    frame.generalPurpose[0] =
+                        loader.imageSlide ? loader.imageSlide(index) : 0;
+                    return core::Status::ok();
+                }
+                Win32GuestAddressInfo info;
+                if (!loader.addressInfo ||
+                    !loader.addressInfo(frame.generalPurpose[0], info)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                if (symbol == "_dyld_get_image_header_containing_address") {
+                    frame.generalPurpose[0] = info.imageBase;
+                    return core::Status::ok();
+                }
+                if (info.imagePath.empty()) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                uint64_t address = 0;
+                status = state->returnArena.store(
+                    darwinAbsolutePathFromHost(info.imagePath), address);
+                if (!status) return status;
+                frame.generalPurpose[0] = address;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "_dyld_get_image_uuid") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                const uint64_t headerAddress = frame.generalPurpose[0];
+                const uint64_t uuidAddress = frame.generalPurpose[1];
+                if (headerAddress == 0 || uuidAddress == 0) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                const auto* header = readableGuestBytes(frame, headerAddress, 32);
+                if (header == nullptr) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                uint32_t magic = 0;
+                uint32_t commandCount = 0;
+                uint32_t commandsSize = 0;
+                std::memcpy(&magic, header, 4);
+                std::memcpy(&commandCount, header + 16, 4);
+                std::memcpy(&commandsSize, header + 20, 4);
+                if (magic != 0xfeedfacfU || commandsSize > (1U << 20)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                const auto* commands = readableGuestBytes(
+                    frame, headerAddress + 32, commandsSize);
+                if (commands == nullptr) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                size_t offset = 0;
+                for (uint32_t index = 0; index < commandCount; ++index) {
+                    if (offset + 8 > commandsSize) break;
+                    uint32_t cmd = 0;
+                    uint32_t cmdSize = 0;
+                    std::memcpy(&cmd, commands + offset, 4);
+                    std::memcpy(&cmdSize, commands + offset + 4, 4);
+                    if (cmdSize < 8 || offset + cmdSize > commandsSize) break;
+                    if (cmd == 0x1bU && cmdSize >= 24) {  // LC_UUID
+                        auto* uuid = writableGuestBytes(
+                            frame, uuidAddress, 16);
+                        if (uuid == nullptr) {
+                            return core::Status::error(
+                                core::StatusCode::InvalidFormat,
+                                "_dyld_get_image_uuid output is unmapped");
+                        }
+                        std::memcpy(uuid, commands + offset + 8, 16);
+                        frame.generalPurpose[0] = 1;
+                        return core::Status::ok();
+                    }
+                    offset += cmdSize;
+                }
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "NXFindBestFatArch") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                const int32_t requestedType =
+                    static_cast<int32_t>(frame.generalPurpose[0]);
+                const uint64_t architectures = frame.generalPurpose[2];
+                const uint32_t count =
+                    static_cast<uint32_t>(frame.generalPurpose[3]);
+                if (architectures == 0 || count == 0 || count > 64) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                // struct fat_arch is five 32-bit fields: cputype, cpusubtype,
+                // offset, size, align.
+                const auto* bytes = readableGuestBytes(
+                    frame, architectures, static_cast<size_t>(count) * 20U);
+                if (bytes == nullptr) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                for (uint32_t index = 0; index < count; ++index) {
+                    int32_t type = 0;
+                    std::memcpy(&type, bytes + index * 20U, sizeof(type));
+                    if (type == requestedType || requestedType == -1) {
+                        frame.generalPurpose[0] =
+                            architectures + static_cast<uint64_t>(index) * 20U;
+                        return core::Status::ok();
+                    }
+                }
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "fegetround" || symbol == "fesetround") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // FE_TONEAREST == 0 on Darwin; rounding-mode changes are
+                // accepted as a no-op on the x86-64 host FPU.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "getpwent") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // No passwd database enumeration exists on Win32.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "setpwent" || symbol == "endpwent") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "getgrnam" || symbol == "getgrgid") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "freehostent") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "getipnodebyname") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // getaddrinfo/getipnodebyname are fail-closed on Win32.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "inet_addr") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state](auto& frame) {
+                std::string text;
+                auto status = readGuestCString(frame, frame.generalPurpose[0],
+                                               text, "inet_addr input");
+                if (!status) return status;
+                unsigned int octets[4] = {0, 0, 0, 0};
+                size_t cursor = 0;
+                bool valid = true;
+                for (int part = 0; part < 4; ++part) {
+                    if (cursor >= text.size() || !std::isdigit(
+                            static_cast<unsigned char>(text[cursor]))) {
+                        valid = false;
+                        break;
+                    }
+                    unsigned int value = 0;
+                    int digits = 0;
+                    while (cursor < text.size() && digits < 3 &&
+                           std::isdigit(static_cast<unsigned char>(text[cursor]))) {
+                        value = value * 10U +
+                            static_cast<unsigned int>(text[cursor] - '0');
+                        ++cursor;
+                        ++digits;
+                    }
+                    if (value > 255U) { valid = false; break; }
+                    octets[part] = value;
+                    if (part < 3) {
+                        if (cursor >= text.size() || text[cursor] != '.') {
+                            valid = false;
+                            break;
+                        }
+                        ++cursor;
+                    }
+                }
+                if (cursor != text.size()) valid = false;
+                if (!valid) {
+                    // INADDR_NONE is the documented invalid-address result.
+                    setDarwinErrno(state, 22);  // EINVAL
+                    frame.generalPurpose[0] = ~uint64_t{0};
+                    return core::Status::ok();
+                }
+                const uint32_t address =
+                    (octets[0] << 24) | (octets[1] << 16) |
+                    (octets[2] << 8) | octets[3];
+                frame.generalPurpose[0] = address;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "killpg") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state](auto& frame) {
+                setDarwinErrno(state, 1);  // EPERM
+                frame.generalPurpose[0] = ~uint64_t{0};
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "mlock" || symbol == "munlock") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // Guest memory is already resident host memory; mlock/munlock
+                // are advisory success no-ops.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "mknod") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state](auto& frame) {
+                setDarwinErrno(state, 78);  // ENOSYS
+                frame.generalPurpose[0] = ~uint64_t{0};
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "malloc_zone_claimed_address") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state](auto& frame) {
+                const uint64_t base = state->primitives.heapAddress();
+                const uint64_t size = state->primitives.heapSize();
+                const uint64_t pointer = frame.generalPurpose[1];
+                frame.generalPurpose[0] =
+                    base != 0 && pointer >= base &&
+                    pointer - base < size ? 1U : 0U;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "malloc_zone_register") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // Custom malloc zones are not supported on Win32; registration
+                // is accepted but the zone is never selected.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "malloc_make_purgeable" ||
+        symbol == "malloc_make_nonpurgeable") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // Guest heap pages are never reclaimed under memory pressure;
+                // both transitions succeed as no-ops.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "sandbox_check_by_audit_token") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // The process is never sandboxed on Win32, so every operation
+                // is allowed (sandbox_check returns 0).
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "sandbox_extension_issue_file_to_self" ||
+        symbol == "sandbox_extension_issue_related_file_to_process") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // No sandbox daemon exists; NULL is the documented failure
+                // result for sandbox extension issuance.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "sandbox_extension_release_file") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state](auto& frame) {
+                // No extension token can ever be issued on this host.
+                setDarwinErrno(state, 1);  // EPERM
+                frame.generalPurpose[0] = ~uint64_t{0};
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "sandbox_free_error") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "sandbox_init_with_parameters") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state](auto& frame) {
+                const uint64_t errorOut = frame.generalPurpose[3];
+                if (errorOut != 0) {
+                    auto* slot = writableGuestBytes(frame, errorOut, sizeof(uint64_t));
+                    if (slot != nullptr) {
+                        const uint64_t zero = 0;
+                        std::memcpy(slot, &zero, sizeof(zero));
+                    }
+                }
+                // Applying a sandbox profile is unavailable on Win32; return
+                // -1 with EPERM so callers take their documented failure path.
+                setDarwinErrno(state, 1);  // EPERM
+                frame.generalPurpose[0] = ~uint64_t{0};
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "sandbox_note") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "sandbox_requests_integrity_protection_for_preference_domain") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "asl_new" || symbol == "asl_open") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                // Apple System Log is unavailable on Win32; NULL is the
+                // documented failure result for handle creation.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "asl_set" || symbol == "asl_send") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = ~uint64_t{0};
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "asl_close" || symbol == "asl_free") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "os_activity_create" ||
+        symbol == "_os_activity_create") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state](auto& frame) {
+                frame.generalPurpose[0] = allocateDispatchToken(state);
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "os_activity_scope_enter" ||
+        symbol == "_os_activity_scope_enter") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                const uint64_t stateAddress = frame.generalPurpose[1];
+                if (stateAddress != 0) {
+                    auto* stateBytes = writableGuestBytes(
+                        frame, stateAddress, 16);
+                    if (stateBytes == nullptr) {
+                        return core::Status::error(
+                            core::StatusCode::InvalidFormat,
+                            "os_activity_scope_enter state is unmapped");
+                    }
+                    std::memset(stateBytes, 0, 16);
+                }
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "os_activity_scope_leave" ||
+        symbol == "_os_activity_scope_leave") {
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [](auto& frame) {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
+    if (symbol == "OSSpinLockLock" || symbol == "OSSpinLockUnlock") {
+        const bool lockOperation = symbol == "OSSpinLockLock";
+        return bindWin32ProviderCall("libSystem", symbolName, bridge,
+            [state, lockOperation](auto& frame) {
+                const uint64_t address = frame.generalPurpose[0];
+                if (address != 0) {
+                    std::shared_ptr<std::mutex> mutex;
+                    {
+                        std::lock_guard guard(state->mutex);
+                        auto& slot = state->unfairLocks[address];
+                        if (!slot) slot = std::make_shared<std::mutex>();
+                        mutex = slot;
+                    }
+                    if (lockOperation) mutex->lock();
+                    else mutex->unlock();
+                }
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }, guestAddress);
+    }
     if (symbol == "vm_page_size") {
         guestAddress = reinterpret_cast<uint64_t>(&state->vmPageSizeValue);
         return core::Status::ok();
@@ -11716,7 +12596,10 @@ core::Status bindWin32LibSystemProviderSymbol(
             "vm_page_shift", "freeifaddrs", "gai_strerror", "getifaddrs",
             "kevent", "kqueue", "mach_msg", "mach_msg_destroy",
             "mach_port_extract_right", "mach_vm_region", "mach_vm_remap", "shm_unlink",
-            "task_for_pid", "APP_SANDBOX_READ", "SANDBOX_EXTENSION_DEFAULT", "_xpc_type_data",
+            "task_for_pid", "APP_SANDBOX_READ", "APP_SANDBOX_READ_WRITE",
+            "APP_SANDBOX_MACH", "APP_SANDBOX_IOKIT_CLIENT",
+            "IOS_SANDBOX_APPLICATION_GROUP", "IOS_SANDBOX_CONTAINER",
+            "SANDBOX_EXTENSION_DEFAULT", "_xpc_type_data",
             "host_processor_info", "memorystatus_control", "notify_cancel", "notify_post",
             "notify_register_check", "notify_register_dispatch", "CC_MD5_Final", "CC_MD5_Init",
             "CC_MD5_Update", "CC_SHA1_Final", "CC_SHA1_Init", "CC_SHA1_Update",
@@ -12273,6 +13156,7 @@ core::Status bindWin32LibSystemProviderSymbol(
         symbol == "pthread_attr_setdetachstate" || symbol == "pthread_attr_setstacksize" ||
         symbol == "pthread_attr_setinheritsched" || symbol == "pthread_attr_setschedpolicy" ||
         symbol == "pthread_attr_setschedparam" ||
+        symbol == "pthread_attr_setscope" ||
         symbol == "pthread_attr_set_qos_class_np") {
         return bindPThreadAttr(symbolName, bridge, state, guestAddress);
     }
@@ -12684,6 +13568,10 @@ core::Status bindWin32LibSystemProviderSymbol(
             return bindToken(
                 reinterpret_cast<uint64_t>(&state->dispatchDataDestructorMunmap));
         }
+        if (symbol == "_dispatch_data_destructor_vm_deallocate") {
+            return bindToken(reinterpret_cast<uint64_t>(
+                &state->dispatchDataDestructorVmDeallocate));
+        }
         if (symbol == "_dispatch_queue_attr_concurrent") {
             return bindToken(
                 reinterpret_cast<uint64_t>(&state->dispatchQueueAttrConcurrent));
@@ -12697,6 +13585,7 @@ core::Status bindWin32LibSystemProviderSymbol(
             "_dispatch_source_type_data_replace",
             "_dispatch_source_type_exclaves_notification",
             "_dispatch_source_type_memorypressure",
+            "_dispatch_source_type_interval", "_dispatch_source_type_vm",
         };
         for (size_t index = 0;
              index < std::size(kDispatchSourceTypeNames); ++index) {

@@ -199,3 +199,61 @@ Raw data (git-ignored): `_runtime-fixtures/xcode-27.3-windows-imports.tsv`.
 Working copies used for this report:
 `C:\Users\marco\AppData\Local\Temp\opencode\xcode-audit-all-11.tsv` (73,738 rows)
 and `xcode-audit-static-11.tsv` (0 rows).
+
+## SwiftUIProbe shared-cache runtime audit (2026-12-17)
+
+Guest: `_runtime-fixtures/swiftui-probe/SwiftUIProbe.app` with
+`--darwin-runtime-root _runtime-fixtures/mac-runtime-26.2`.
+The loader plans 66 guest images and links 153,499 fixups.
+
+Audit before provider batch: **4,166** unresolved strong imports across 19
+guest images:
+`@rpath/MJ` 534, `@rpath/MSys` 526, CoreGraphics guest 387, `@rpath/M1` 275,
+`@rpath/MI` 206, `<self>` 157, `@rpath/CFN` 141, AppKit guest 140, missing
+runtime-root images/routed libraries 1,285, guest image imports 808.
+
+After the Win32 provider batch: **3,582** rows.
+
+| Provider | Before | After | Delta |
+|---|---:|---:|---:|
+| `@rpath/MSys.framework/MSys` (libSystem) | 526 | 369 | -157 |
+| `@rpath/MJ.framework/MJ` (CoreServices) | 534 | 225 | -309 |
+| `@rpath/CFN.framework/CFN` (CFNetwork) | 141 | 61 | -80 |
+| `/usr/lib/libobjc.A.dylib` | 101 | 63 | -38 |
+| Total (all providers) | 4,166 | 3,582 | -584 |
+
+Batches added in `Win32LibSystemProvider.cpp`, `Win32DarwinMath.cpp`,
+`Win32CoreServicesProvider.cpp`, `Win32CFNetworkProvider.cpp`,
+`Win32LibObjCProvider.cpp`, `Win32LibSystemPrimitives.cpp` and the
+`DarwinBridgeABI.cpp` catalog:
+
+- Real sandbox extension class data (`APP_SANDBOX_READ/WRITE`, `MACH`,
+  `IOKIT_CLIENT`, `IOS_SANDBOX_*`); documented as `const char *const`.
+- libSystem/math/string/dyld/malloc/pthread helpers (`ceil`, `floor`,
+  `scalbn`, `frexpf`, `nan`, `j0/j1/y0/y1`, `bcmp`, `index`, `stpcpy`,
+  `stpncpy`, `strtol_l`/`strtoul_l`/`strtoimax_l`, zone allocation wrappers,
+  `dyld_get_active_platform`, dyld image slide/path/UUID, immutable/shared
+  cache probes, `qos_class_main`, `pthread_atfork`, `inet_addr`, OS activity/
+  sandbox/ASL fail-closed surface).
+- CoreServices: `NSMetadataItem*Key` -> documented `kMDItem*` values,
+  10 additional kMDItem attributes, deprecated `kUTType*` UTI strings,
+  `UTTypeEqual`/hash/OSType conversion, empty Spotlight query functions, and
+  fail-closed NULL slots for unpublished private LaunchServices keys.
+- CFNetwork: Objective-C class/metaclass identities for the Foundation
+  networking classes and fail-closed CFHTTPMessage/CFStream surface.
+- libobjc: `class_getVersion`/`setVersion`, `class_getProperty`,
+  `method_getDescription`/return/argument type accessors, selector lookup,
+  `object_getMethodImplementation`, `objc_copyImageNames`, weak-ref OrNil
+  variants and `objc_loadWeak`.
+
+Execution classification: **missing host-provider symbol** in CoreFoundation.
+First remaining blocker:
+`_SANDBOX_CHECK_ALLOW_APPROVAL` (CoreFoundation <- MSys). Its ABI is private
+`const sandbox_filter_type` data with no published Apple header value in the
+local SDK; it is deliberately left unbound rather than guessed. After the
+sandbox check/extension flag data are supplied from a verified source, the
+next barriers are the private `CoreServicesInternal` image's 67 strong imports
+and the `cache_*`/`filesec_*`/`vproc_*`/dispatch-4CF private libSystem surface.
+Guest-image self references (`<self>`, 157) and missing runtime-root guest
+images/routed libraries (1,285) require loader/export or extra runtime-root
+image work, not Win32 provider stubs.

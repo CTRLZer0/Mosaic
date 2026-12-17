@@ -30,6 +30,7 @@ enum class FixupEncoding {
     Chained,
     LegacyDyldInfo,
     SharedCacheImports,
+    SharedCacheRelocation,
 };
 
 struct FixupRecord {

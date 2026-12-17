@@ -12,6 +12,8 @@
 
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
+#include <mosaic/objc/RuntimeBridge.h>
+#include <mosaic/objc/WindowsHostRuntime.h>
 
 namespace {
 void require(bool condition, std::string_view message) {
@@ -67,7 +69,9 @@ int main() {
         uint64_t entry = 0;
         bool handled = false;
         auto status = binder(symbol, bridge, entry, handled);
-        require(status && handled && entry != 0, "provider symbol binds");
+        require(status && handled && entry != 0,
+                "provider symbol binds: " + std::string(symbol) + " (" +
+                    status.message + ")");
         memory[0] = bridge.memoryRegion();
         mosaic::exec::AArch64GuestCall call;
         call.entryPoint = entry;
@@ -93,6 +97,35 @@ int main() {
     require(invoke(runtime::bindWin32CFNetworkProviderSymbol,
                    "_CFNetworkExecuteProxyAutoConfigurationURL", {}) == 0,
             "PAC capability absence is reported as a null run-loop source");
+
+    {
+        uint64_t sessionClass = 0;
+        bool handled = false;
+        auto status = runtime::bindWin32CFNetworkProviderSymbol(
+            "_OBJC_CLASS_$_NSURLSession", bridge, sessionClass, handled);
+        require(status && handled && sessionClass != 0 &&
+                    sessionClass == reinterpret_cast<uint64_t>(
+                        mosaic::objc::nativeClass("NSURLSession")),
+                "CFNetwork ObjC class resolves to the libobjc2 class object");
+        uint64_t sessionMeta = 0;
+        handled = false;
+        status = runtime::bindWin32CFNetworkProviderSymbol(
+            "_OBJC_METACLASS_$_NSURLSession", bridge, sessionMeta, handled);
+        require(status && handled && sessionMeta != 0 &&
+                    sessionMeta != sessionClass,
+                "CFNetwork ObjC metaclass resolves distinctly");
+        const uint64_t missingRequest = invoke(
+            runtime::bindWin32CFNetworkProviderSymbol,
+            "_CFHTTPMessageCreateRequest", {0, 0, 0, 0});
+        require(missingRequest == 0,
+                "CFHTTPMessageCreateRequest fails closed without a backend");
+        require(invoke(runtime::bindWin32CFNetworkProviderSymbol,
+                       "_CFHTTPMessageGetResponseStatusCode", {0}) == 0,
+                "CFHTTPMessageGetResponseStatusCode returns zero without a message");
+        require(invoke(runtime::bindWin32CFNetworkProviderSymbol,
+                       "_CFHTTPMessageSetBody", {0, 0}) == 0,
+                "CFHTTPMessageSetBody preserves the void contract");
+    }
 
     uint64_t unknown = 0;
     bool handled = true;

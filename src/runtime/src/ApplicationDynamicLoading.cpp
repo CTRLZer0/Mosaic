@@ -223,12 +223,8 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
     newMemories.reserve(plans.size());
     for (const auto& plan : plans) {
         if (state.loadedPaths.contains(plan.path)) continue;
-        if (plan.image.sharedCacheExtracted) {
-            return dynamicError(
-                "dynamic guest dylib is shared-cache-extracted and requires dyld "
-                "shared-cache slide-info/fixup reconstruction: " + plan.path);
-        }
-        if (!plan.image.chainedFixups.has_value() && !plan.image.dyldInfo.has_value()) {
+        if (!plan.image.chainedFixups.has_value() && !plan.image.dyldInfo.has_value() &&
+            !plan.image.sharedCacheExtracted) {
             return dynamicError("dynamic guest dylib has no supported relocation metadata: " +
                                 plan.path);
         }
@@ -260,10 +256,39 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
     status = populateGuestExports(newImages, context);
     if (!status) return status;
 
+    const loader::SharedCacheGuestImageResolver sharedCacheGuestResolver =
+        [&state, &newImages](std::string_view library,
+                             uint64_t preferredAddress) -> std::optional<uint64_t> {
+        const auto lookup = [&](const loader::MappedImage& image,
+                                const loader::ImageInfo& imageInfo)
+            -> std::optional<uint64_t> {
+            if (!imageInfo.sharedCacheExtracted || imageInfo.installName != library) {
+                return std::nullopt;
+            }
+            if (preferredAddress < image.preferredBaseAddress() ||
+                !image.offsetForVMAddress(preferredAddress, 1U).has_value()) {
+                return std::nullopt;
+            }
+            return image.runtimeAddressForVMAddress(preferredAddress);
+        };
+        for (const auto& guest : newImages) {
+            if (const auto address = lookup(guest.image, guest.plan.image)) {
+                return address;
+            }
+        }
+        for (const auto& guest : state.images) {
+            if (const auto address = lookup(guest.image, guest.plan.image)) {
+                return address;
+            }
+        }
+        return std::nullopt;
+    };
+
     for (auto& guest : newImages) {
         const auto resolver = makeSymbolResolver(
             guest.plan.path, guest.plan.dependencies, context);
-        status = applyImageFixups(guest.plan.path, guest.image, resolver, guest.fixups);
+        status = applyImageFixups(guest.plan.path, guest.image, resolver, guest.fixups,
+                                  sharedCacheGuestResolver);
         if (!status) {
             if (context.bridgeFailure.has_value()) return *context.bridgeFailure;
             return status;

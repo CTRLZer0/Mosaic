@@ -33,7 +33,8 @@ public:
 
 private:
     core::Status applySegmentProtections(const loader::ImageInfo& info,
-                                         uint64_t preferredBaseAddress);
+                                         uint64_t preferredBaseAddress,
+                                         bool unprotectAllocation);
     void release();
 
     void* address_ = nullptr;

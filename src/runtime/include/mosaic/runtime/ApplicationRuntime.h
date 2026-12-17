@@ -23,6 +23,7 @@
 #include <mosaic/loader/LegacyDyldFixups.h>
 #include <mosaic/loader/MappedImage.h>
 #include <mosaic/loader/SharedCacheImports.h>
+#include <mosaic/loader/SharedCacheRelocation.h>
 #include <mosaic/objc/RuntimeBridge.h>
 #include <mosaic/process/ApplicationBundle.h>
 #include <mosaic/routing/FrameworkRouter.h>
@@ -228,7 +229,8 @@ private:
     core::Status applyImageFixups(
         const std::string& path, loader::MappedImage& image,
         const loader::SymbolResolver& resolver,
-        loader::ChainedFixupsInfo& fixups) const;
+        loader::ChainedFixupsInfo& fixups,
+        const loader::SharedCacheGuestImageResolver& sharedCacheGuestResolver) const;
     core::Status prepareAtAddresses(
         const std::string& bundlePath, uint64_t loadAddress,
         const std::unordered_map<std::string, uint64_t>& guestLoadAddresses,
@@ -266,6 +268,7 @@ private:
     loader::ChainedFixups chainedFixups_;
     loader::LegacyDyldFixups legacyDyldFixups_;
     loader::SharedCacheImports sharedCacheImports_;
+    loader::SharedCacheRelocation sharedCacheRelocation_;
 #if defined(_WIN32)
     compatibility::ShimRegistry shimRegistry_;
 #endif

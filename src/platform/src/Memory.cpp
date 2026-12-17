@@ -99,6 +99,31 @@ void* allocateAnonymous(size_t size, MemoryProtect protect) {
 #endif
 }
 
+void* reserveAnonymous(size_t size) {
+    if (size == 0) return nullptr;
+#if defined(_WIN32)
+    return VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS);
+#else
+#if defined(MAP_ANON)
+    constexpr int anonymousFlag = MAP_ANON;
+#else
+    constexpr int anonymousFlag = MAP_ANONYMOUS;
+#endif
+    void* address = mmap(nullptr, size, PROT_NONE,
+                         MAP_PRIVATE | anonymousFlag, -1, 0);
+    return address == MAP_FAILED ? nullptr : address;
+#endif
+}
+
+bool commitAnonymous(void* address, size_t size, MemoryProtect protect) {
+    if (address == nullptr || size == 0) return false;
+#if defined(_WIN32)
+    return VirtualAlloc(address, size, MEM_COMMIT, winProtect(protect)) != nullptr;
+#else
+    return mprotect(address, size, posixProtect(protect)) == 0;
+#endif
+}
+
 bool protectMemory(void* address, size_t size, MemoryProtect protect) {
     if (address == nullptr || size == 0) return false;
 #if defined(_WIN32)

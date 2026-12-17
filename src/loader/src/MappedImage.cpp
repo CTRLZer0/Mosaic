@@ -12,7 +12,10 @@
 #include <mosaic/loader/MappedImage.h>
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
+
+#include <mosaic/core/Status.h>
 
 namespace mosaic::loader {
 
@@ -185,6 +188,125 @@ std::optional<uint64_t> MappedImage::runtimeAddressForFileOffset(uint64_t fileOf
         return std::nullopt;
     }
     return runtimeAddressForVMAddress(segment->virtualAddress + fileDelta);
+}
+
+std::vector<MappedImage::MaterializedSegmentRange>
+MappedImage::materializedSegmentRanges() const {
+    std::vector<MaterializedSegmentRange> ranges;
+    ranges.reserve(materializedSegments_.size());
+    for (const auto& segment : materializedSegments_) {
+        ranges.push_back(MaterializedSegmentRange{
+            segment.virtualAddress, segment.virtualSize, segment.storageOffset});
+    }
+    return ranges;
+}
+
+core::Status MappedImage::appendSyntheticSegment(std::string_view name,
+                                                 std::span<const uint8_t> data,
+                                                 uint64_t& virtualAddress) {
+    constexpr uint64_t kSegmentPage = 0x4000ULL;
+    if (data.empty()) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "synthetic Mach-O segment has no data");
+    }
+    if (name.empty() || name.size() >= 16) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "synthetic Mach-O segment name is invalid");
+    }
+    if (data.size() > std::numeric_limits<uint64_t>::max() - (kSegmentPage - 1)) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "synthetic Mach-O segment size overflows");
+    }
+    const uint64_t paddedSize =
+        (static_cast<uint64_t>(data.size()) + (kSegmentPage - 1)) & ~(kSegmentPage - 1);
+    const uint64_t spanEnd = preferredBaseAddress_ + virtualSpanSize_;
+    if (spanEnd < preferredBaseAddress_) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "synthetic Mach-O segment base overflows");
+    }
+
+    uint64_t targetVA = 0;
+    bool placedInGap = false;
+    for (size_t index = 0; index < materializedSegments_.size(); ++index) {
+        const auto& current = materializedSegments_[index];
+        if (current.virtualAddress > std::numeric_limits<uint64_t>::max() -
+                                        current.virtualSize) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "Mach-O segment range overflows");
+        }
+        const uint64_t currentEnd = current.virtualAddress + current.virtualSize;
+        if (index + 1 < materializedSegments_.size()) {
+            const auto& next = materializedSegments_[index + 1];
+            if (next.virtualAddress <= currentEnd) continue;
+            const uint64_t candidateStart =
+                (currentEnd + (kSegmentPage - 1)) & ~(kSegmentPage - 1);
+            const uint64_t nextPageStart = next.virtualAddress & ~(kSegmentPage - 1);
+            if (candidateStart <= nextPageStart &&
+                paddedSize <= nextPageStart - candidateStart) {
+                targetVA = candidateStart;
+                placedInGap = true;
+                break;
+            }
+        }
+    }
+    if (!placedInGap) {
+        targetVA = (spanEnd + (kSegmentPage - 1)) & ~(kSegmentPage - 1);
+    }
+    if (targetVA > std::numeric_limits<uint64_t>::max() - paddedSize ||
+        targetVA < preferredBaseAddress_) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "synthetic Mach-O segment virtual range overflows");
+    }
+    const uint64_t newEnd = targetVA + paddedSize;
+    if (newEnd < preferredBaseAddress_) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "synthetic Mach-O segment virtual range overflows");
+    }
+    const uint64_t newSpan = newEnd - preferredBaseAddress_;
+    const uint64_t oldSpan = virtualSpanSize_;
+    const bool contiguous =
+        contiguous_ && !placedInGap && targetVA == spanEnd &&
+        bytes_.size() == oldSpan;
+
+    const size_t storageOffset = bytes_.size();
+    if (bytes_.size() > std::numeric_limits<size_t>::max() -
+                              static_cast<size_t>(paddedSize)) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "synthetic Mach-O segment exceeds host storage");
+    }
+    bytes_.resize(bytes_.size() + static_cast<size_t>(paddedSize), 0);
+    std::copy(data.begin(), data.end(),
+              bytes_.begin() + static_cast<std::ptrdiff_t>(storageOffset));
+
+    MaterializedSegment materialized;
+    materialized.virtualAddress = targetVA;
+    materialized.virtualSize = paddedSize;
+    materialized.fileOffset = 0;
+    materialized.fileSize = 0;
+    materialized.storageOffset = storageOffset;
+    const auto position = std::lower_bound(
+        materializedSegments_.begin(), materializedSegments_.end(), targetVA,
+        [](const MaterializedSegment& segment, uint64_t address) {
+            return segment.virtualAddress < address;
+        });
+    materializedSegments_.insert(position, materialized);
+
+    SegmentInfo segment;
+    segment.name.assign(name);
+    segment.virtualAddress = targetVA;
+    segment.virtualSize = paddedSize;
+    segment.fileOffset = 0;
+    segment.fileSize = 0;
+    segment.maximumProtection = 1;
+    segment.initialProtection = 1;
+    // Keep load-command order for image metadata consumers; materialized
+    // segments remain sorted by virtual address for translation lookups.
+    info_.segments.push_back(std::move(segment));
+
+    virtualSpanSize_ = std::max(virtualSpanSize_, newSpan);
+    contiguous_ = contiguous;
+    virtualAddress = targetVA;
+    return core::Status::ok();
 }
 
 }  // namespace mosaic::loader

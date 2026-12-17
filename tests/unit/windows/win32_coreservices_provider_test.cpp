@@ -49,7 +49,9 @@ int main() {
         bool handled = false;
         auto status = runtime::bindWin32CoreServicesProviderSymbol(
             symbol, bridge, entry, handled);
-        require(status && handled && entry != 0, "CoreServices symbol binds");
+        require(status && handled && entry != 0,
+                "CoreServices symbol binds: " + std::string(symbol) + " (" +
+                    status.message + ")");
         memory[0] = bridge.memoryRegion();
         mosaic::exec::AArch64GuestCall call;
         call.entryPoint = entry;
@@ -171,6 +173,18 @@ int main() {
     invoke("_MDQueryStop", {query});
     invoke("_MDQueryEnableUpdates", {query});
     invoke("_MDQueryDisableUpdates", {query});
+    require(invoke("_MDItemCopyAttributeNames", {0}) != 0,
+            "MDItemCopyAttributeNames returns an empty CFArray");
+    require(invoke("_MDQueryGetIndexOfResult", {query, 0}) == ~uint64_t{0},
+            "MDQueryGetIndexOfResult reports kCFNotFound in the empty store");
+    require(invoke("_MDQueryGetCountOfResultsWithAttributeValue",
+                   {query, 0, 0}) == 0,
+            "MDQuery result counts stay zero in the empty store");
+    invoke("__MDItemMarkAsUsedWithURL", {0, 0});
+    require(invoke("_UTTypeCreateAllIdentifiersForTag", {0, 0, 0}) != 0,
+            "UTTypeCreateAllIdentifiersForTag returns an empty CFArray");
+    require(invoke("__UTTypeCopyPedigree", {0}) == 0,
+            "UTTypeCopyPedigree returns NULL without a type database");
 
     uint64_t pathSlot = 0;
     bool dataHandled = false;

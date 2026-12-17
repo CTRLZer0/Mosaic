@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -713,6 +714,33 @@ bool spotlightDataSymbol(std::string_view symbol, uint64_t& address) {
         address = allocateSpotlightSlot(symbol, string);
         return address != 0;
     }
+    static constexpr std::array<std::string_view, 10> kAdditionalMDItemAttributes{{
+        "kMDItemContentCreationDate", "kMDItemContentModificationDate",
+        "kMDItemContentTypeTree", "kMDItemDisplayName",
+        "kMDItemFSContentChangeDate", "kMDItemFSCreationDate",
+        "kMDItemFSName", "kMDItemFSOwnerGroupID", "kMDItemFSOwnerUserID",
+        "kMDItemFSSize"}};
+    for (const auto attribute : kAdditionalMDItemAttributes) {
+        if (symbol != attribute) continue;
+        // Spotlight attribute identifiers are CFString constants whose values
+        // are the attribute names accepted by MDQuery (CoreServices/MDItem.h).
+        const uint64_t string = win32CoreFoundationCreateString(symbol);
+        if (string == 0) return false;
+        address = allocateSpotlightSlot(symbol, string);
+        return address != 0;
+    }
+    if (symbol.starts_with("NSMetadataItem") && symbol.ends_with("Key")) {
+        // Foundation/NSMetadataAttributes.h documents that these constants are
+        // equal to the corresponding CoreServices/MDItem.h attribute keys.
+        std::string attribute("kMDItem");
+        attribute.append(symbol.substr(
+            std::string_view("NSMetadataItem").size(),
+            symbol.size() - std::string_view("NSMetadataItem").size() - 3U));
+        const uint64_t string = win32CoreFoundationCreateString(attribute);
+        if (string == 0) return false;
+        address = allocateSpotlightSlot(symbol, string);
+        return address != 0;
+    }
     // MDItem.h publishes these metadata attribute keys; Spotlight attribute
     // names (the CFString values) are the same ASCII names printed by mdls and
     // accepted in the query language.
@@ -742,6 +770,57 @@ bool spotlightDataSymbol(std::string_view symbol, uint64_t& address) {
         address = allocateSpotlightSlot(symbol, string);
         return address != 0;
     }
+    // CoreServices/UTType.h deprecated kUTType* aliases with the same UTI
+    // values as UniformTypeIdentifiers/UTCoreTypes.h.
+    static constexpr std::pair<std::string_view, std::string_view>
+        kUTTypeStringConstants[] = {
+            {"kUTTagClassNSPboardType", "com.apple.nspboard-type"},
+            {"kUTTagClassOSType", "com.apple.ostype"},
+            {"kUTTypeAppleProtectedMPEG4Audio",
+             "com.apple.protected-mpeg-4-audio"},
+            {"kUTTypeApplication", "com.apple.application"},
+            {"kUTTypeAudiovisualContent", "public.audiovisual-content"},
+            {"kUTTypeBMP", "com.microsoft.bmp"},
+            {"kUTTypeContent", "public.content"},
+            {"kUTTypeDirectory", "public.directory"},
+            {"kUTTypeDiskImage", "public.disk-image"},
+            {"kUTTypeFileURL", "public.file-url"},
+            {"kUTTypeFlatRTFD", "com.apple.flat-rtfd"},
+            {"kUTTypeFolder", "public.folder"},
+            {"kUTTypeItem", "public.item"},
+            {"kUTTypeJPEG2000", "public.jpeg-2000"},
+            {"kUTTypeMessage", "public.message"},
+            {"kUTTypeMP3", "public.mp3"},
+            {"kUTTypeMPEG4Audio", "public.mpeg-4-audio"},
+            {"kUTTypePackage", "com.apple.package"},
+            {"kUTTypePDF", "com.adobe.pdf"},
+            {"kUTTypePICT", "com.apple.pict"},
+            {"kUTTypePresentation", "public.presentation"},
+            {"kUTTypeRTF", "public.rtf"},
+            {"kUTTypeRTFD", "com.apple.rtfd"},
+            {"kUTTypeSourceCode", "public.source-code"},
+            {"kUTTypeSpreadsheet", "public.spreadsheet"},
+            {"kUTTypeSymLink", "public.symlink"},
+            {"kUTTypeText", "public.text"},
+            {"kUTTypeTraditionalMacPlainText",
+             "public.traditional-mac-plain-text"},
+            {"kUTTypeUnixExecutable", "public.unix-executable"},
+            {"kUTTypeURL", "public.url"},
+            {"kUTTypeUTF16ExternalPlainText",
+             "public.utf16-external-plain-text"},
+            {"kUTTypeUTF16PlainText", "public.utf16-plain-text"},
+            {"kUTTypeUTF8PlainText", "public.utf8-plain-text"},
+            {"kUTTypeVideo", "public.video"},
+            {"kUTTypeWebArchive", "com.apple.webarchive"},
+            {"kUTTypeXML", "public.xml"},
+        };
+    for (const auto& [name, value] : kUTTypeStringConstants) {
+        if (symbol != name) continue;
+        const uint64_t string = win32CoreFoundationCreateString(value);
+        if (string == 0) return false;
+        address = allocateSpotlightSlot(symbol, string);
+        return address != 0;
+    }
     // Apple does not publish the CFString values of the MDQuery notification
     // and update keys, and Mosaic never posts an MDQuery notification, so these
     // slots exist only to keep the importing image linkable. A NULL slot follows
@@ -749,9 +828,18 @@ bool spotlightDataSymbol(std::string_view symbol, uint64_t& address) {
     constexpr std::string_view kUnverifiedValues[] = {
         "kMDQueryDidFinishNotification", "kMDQueryDidUpdateNotification",
         "kMDQueryUpdateAddedItems", "kMDQueryUpdateChangedItems",
-        "kMDQueryUpdateRemovedItems"};
+        "kMDQueryUpdateRemovedItems", "kMDQueryHasUpdateNotification",
+        "kMDQueryProgressNotification", "kMDQueryResultContentRelevance"};
     if (std::find(std::begin(kUnverifiedValues), std::end(kUnverifiedValues),
                   symbol) == std::end(kUnverifiedValues)) {
+        if (symbol.starts_with("_kLS") || symbol.starts_with("kLS")) {
+            // Private LaunchServices CFString keys do not have published
+            // literal values. Mosaic has no LaunchServices application
+            // database, so these constants stay fail-closed NULL slots rather
+            // than name-derived guesses.
+            address = allocateSpotlightSlot(symbol, 0);
+            return address != 0;
+        }
         return false;
     }
     address = allocateSpotlightSlot(symbol, 0);
@@ -768,9 +856,33 @@ core::Status bindSpotlightMetadata(
                 symbol == "MDItemCopyAttributes" ||
                 symbol == "MDItemCopyAttributesBulk" ||
                 symbol == "MDItemCreateWithURL" ||
+                symbol == "MDItemCreate" ||
                 symbol == "MDQueryGetResultAtIndex" ||
                 symbol == "MDQueryGetAttributeValueOfResultAtIndex") {
                 // No item or result exists in an empty store.
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "MDItemCopyAttributeNames") {
+                const std::array<uint64_t, 0> none{};
+                frame.generalPurpose[0] = win32CoreFoundationCreateArray(none);
+                return core::Status::ok();
+            }
+            if (symbol == "_MDItemMarkAsCreated" ||
+                symbol == "_MDItemMarkAsModified" ||
+                symbol == "_MDItemMarkAsPrinted" ||
+                symbol == "_MDItemMarkAsUsedWithURL" ||
+                symbol == "_MDQueryProcessUpdates" ||
+                symbol == "_MDQuerySetHasUpdateNotification" ||
+                symbol == "_MDQuerySetBatchingParameters" ||
+                symbol == "_MDQuerySetCreateResultFunction" ||
+                symbol == "_MDQuerySetCreateValueFunction" ||
+                symbol == "_MDQuerySetDispatchQueue" ||
+                symbol == "_MDQuerySetSearchScope" ||
+                symbol == "_MDQuerySetSortComparator") {
+                // The Spotlight store is empty/disabled; these private
+                // metadata/query mutators have no state to update and the
+                // item-marking SPIs are void.
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
@@ -778,7 +890,9 @@ core::Status bindSpotlightMetadata(
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
-            if (symbol == "MDQueryCreate") {
+            if (symbol == "MDQueryCreate" ||
+                symbol == "_MDQueryCreateExpr" ||
+                symbol == "_MDQueryCreateForItems") {
                 // MDQueryRef is a CF object; reusing one immortal CFString
                 // keeps CFRetain/CFRelease balanced and the token stable.
                 static const uint64_t queryToken =
@@ -793,7 +907,77 @@ core::Status bindSpotlightMetadata(
                 frame.generalPurpose[0] = 1;
                 return core::Status::ok();
             }
+            if (symbol == "MDQueryCopyValuesOfAttribute") {
+                const std::array<uint64_t, 0> none{};
+                frame.generalPurpose[0] = win32CoreFoundationCreateArray(none);
+                return core::Status::ok();
+            }
+            if (symbol == "MDQueryGetCountOfResultsWithAttributeValue") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "MDQueryGetIndexOfResult") {
+                // kCFNotFound: no query result exists in an empty store.
+                frame.generalPurpose[0] = ~uint64_t{0};
+                return core::Status::ok();
+            }
             // MDQueryStop, MDQueryEnableUpdates, MDQueryDisableUpdates are void.
+            frame.generalPurpose[0] = 0;
+            return core::Status::ok();
+        }, guestAddress);
+}
+
+core::Status bindLegacyUniformTypeIdentifiers(
+    std::string_view identity, exec::AArch64HostCallBridge& bridge,
+    uint64_t& guestAddress) {
+    const std::string symbol(bareSymbol(identity));
+    return bindWin32ProviderCall("CoreServices", identity, bridge,
+        [symbol](auto& frame) -> core::Status {
+            if (symbol == "UTTypeEqual") {
+                std::string left;
+                std::string right;
+                const bool both =
+                    win32CoreFoundationStringValue(
+                        frame, frame.generalPurpose[0], left) &&
+                    win32CoreFoundationStringValue(
+                        frame, frame.generalPurpose[1], right);
+                frame.generalPurpose[0] = both && left == right ? 1U : 0U;
+                return core::Status::ok();
+            }
+            if (symbol == "_UTTypeHash") {
+                std::string identifier;
+                if (!win32CoreFoundationStringValue(
+                        frame, frame.generalPurpose[0], identifier)) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                frame.generalPurpose[0] =
+                    static_cast<uint64_t>(std::hash<std::string>{}(identifier));
+                return core::Status::ok();
+            }
+            if (symbol == "UTGetOSTypeFromString") {
+                std::string text;
+                uint32_t value = 0;
+                if (win32CoreFoundationStringValue(
+                        frame, frame.generalPurpose[0], text) &&
+                    text.size() == 4) {
+                    value = (static_cast<uint32_t>(static_cast<uint8_t>(text[0])) << 24) |
+                            (static_cast<uint32_t>(static_cast<uint8_t>(text[1])) << 16) |
+                            (static_cast<uint32_t>(static_cast<uint8_t>(text[2])) << 8) |
+                            static_cast<uint32_t>(static_cast<uint8_t>(text[3]));
+                }
+                frame.generalPurpose[0] = value;
+                return core::Status::ok();
+            }
+            if (symbol == "UTTypeCreateAllIdentifiersForTag") {
+                const std::array<uint64_t, 0> none{};
+                frame.generalPurpose[0] = win32CoreFoundationCreateArray(none);
+                return core::Status::ok();
+            }
+            if (symbol == "_UTTypeCopyPedigree") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
             frame.generalPurpose[0] = 0;
             return core::Status::ok();
         }, guestAddress);
@@ -891,13 +1075,36 @@ core::Status bindWin32CoreServicesProviderSymbol(
         return bindFSEventStream(symbolName, bridge, guestAddress);
     if (symbol == "MDItemCopyAttribute" || symbol == "MDItemCopyAttributes" ||
         symbol == "MDItemCopyAttributesBulk" ||
-        symbol == "MDItemCreateWithURL" ||
+        symbol == "MDItemCreate" || symbol == "MDItemCreateWithURL" ||
+        symbol == "MDItemCopyAttributeNames" ||
+        symbol == "_MDItemMarkAsCreated" || symbol == "_MDItemMarkAsModified" ||
+        symbol == "_MDItemMarkAsPrinted" || symbol == "_MDItemMarkAsUsedWithURL" ||
         symbol == "MDQueryCreate" || symbol == "MDQueryExecute" ||
         symbol == "MDQueryStop" || symbol == "MDQueryEnableUpdates" ||
-        symbol == "MDQueryDisableUpdates" || symbol == "MDQueryGetResultCount" ||
+        symbol == "MDQueryDisableUpdates" ||
+        symbol == "MDQueryGetResultCount" ||
         symbol == "MDQueryGetResultAtIndex" ||
-        symbol == "MDQueryGetAttributeValueOfResultAtIndex")
+        symbol == "MDQueryGetAttributeValueOfResultAtIndex" ||
+        symbol == "_MDQueryCreateExpr" || symbol == "_MDQueryCreateForItems" ||
+        symbol == "MDQueryCopyValuesOfAttribute" ||
+        symbol == "MDQueryGetCountOfResultsWithAttributeValue" ||
+        symbol == "MDQueryGetIndexOfResult" ||
+        symbol == "_MDQueryProcessUpdates" ||
+        symbol == "_MDQuerySetHasUpdateNotification" ||
+        symbol == "_MDQuerySetBatchingParameters" ||
+        symbol == "_MDQuerySetCreateResultFunction" ||
+        symbol == "_MDQuerySetCreateValueFunction" ||
+        symbol == "_MDQuerySetDispatchQueue" ||
+        symbol == "_MDQuerySetSearchScope" ||
+        symbol == "_MDQuerySetSortComparator") {
         return bindSpotlightMetadata(symbolName, bridge, guestAddress);
+    }
+    if (symbol == "UTTypeEqual" || symbol == "_UTTypeHash" ||
+        symbol == "UTGetOSTypeFromString" ||
+        symbol == "UTTypeCreateAllIdentifiersForTag" ||
+        symbol == "_UTTypeCopyPedigree") {
+        return bindLegacyUniformTypeIdentifiers(symbolName, bridge, guestAddress);
+    }
 
     handled = false;
     guestAddress = 0;

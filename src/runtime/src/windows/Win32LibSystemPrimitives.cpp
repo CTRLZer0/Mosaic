@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -291,7 +292,9 @@ core::Status bindLock(std::string_view identity,
             } else if (symbol == "pthread_mutex_lock" || symbol == "pthread_rwlock_rdlock" ||
                        symbol == "pthread_rwlock_wrlock") {
                 status = state.synchronization.mutexLock(address, false, result);
-            } else if (symbol == "pthread_mutex_trylock") {
+            } else if (symbol == "pthread_mutex_trylock" ||
+                       symbol == "pthread_rwlock_tryrdlock" ||
+                       symbol == "pthread_rwlock_trywrlock") {
                 status = state.synchronization.mutexLock(address, true, result);
             } else if (symbol == "pthread_mutex_unlock" || symbol == "pthread_rwlock_unlock") {
                 status = state.synchronization.mutexUnlock(address, result);
@@ -350,7 +353,8 @@ core::Status bindThreadPrimitive(std::string_view identity, exec::AArch64HostCal
             frame.generalPurpose[0] = static_cast<uint64_t>(result);
             return core::Status::ok();
         }
-        if (symbol == "pthread_cond_timedwait") {
+        if (symbol == "pthread_cond_timedwait" ||
+            symbol == "pthread_cond_timedwait_relative_np") {
             const uint64_t condition = frame.generalPurpose[0];
             const uint64_t mutex = frame.generalPurpose[1];
             const uint64_t deadlineAddress = frame.generalPurpose[2];
@@ -367,6 +371,25 @@ core::Status bindThreadPrimitive(std::string_view identity, exec::AArch64HostCal
             int64_t nanoseconds = 0;
             std::memcpy(&seconds, bytes, sizeof(seconds));
             std::memcpy(&nanoseconds, bytes + sizeof(seconds), sizeof(nanoseconds));
+            if (symbol == "pthread_cond_timedwait_relative_np") {
+                if (seconds < 0 || nanoseconds < 0 ||
+                    nanoseconds >= 1000000000LL) {
+                    frame.generalPurpose[0] = kEINVAL;
+                    return core::Status::ok();
+                }
+                const auto now = std::chrono::system_clock::now().time_since_epoch();
+                const int64_t nowSeconds =
+                    std::chrono::duration_cast<std::chrono::seconds>(now).count();
+                const int64_t nowNanos =
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        now - std::chrono::seconds(nowSeconds)).count();
+                seconds = nowSeconds + seconds;
+                nanoseconds = nowNanos + nanoseconds;
+                if (nanoseconds >= 1000000000LL) {
+                    nanoseconds -= 1000000000LL;
+                    ++seconds;
+                }
+            }
             auto status = state.synchronization.conditionTimedWait(
                 condition, mutex, seconds, nanoseconds, result);
             if (!status) return status;
@@ -536,7 +559,8 @@ core::Status Win32LibSystemPrimitives::bind(
     if (symbol == "pthread_self" || symbol == "pthread_mach_thread_np" ||
         symbol == "pthread_cond_broadcast" || symbol == "pthread_cond_signal" ||
         symbol == "pthread_cond_destroy" || symbol == "pthread_cond_wait" ||
-        symbol == "pthread_cond_timedwait")
+        symbol == "pthread_cond_timedwait" ||
+        symbol == "pthread_cond_timedwait_relative_np")
         return bindThreadPrimitive(symbolName, bridge, *impl_, guestAddress);
     if (symbol == "malloc" || symbol == "calloc" || symbol == "realloc" ||
         symbol == "free" || symbol == "aligned_alloc" || symbol == "malloc_size") {
@@ -579,7 +603,8 @@ core::Status Win32LibSystemPrimitives::bind(
         symbol == "pthread_mutex_lock" || symbol == "pthread_mutex_trylock" ||
         symbol == "pthread_mutex_unlock" || symbol == "pthread_rwlock_init" ||
         symbol == "pthread_rwlock_destroy" || symbol == "pthread_rwlock_rdlock" ||
-        symbol == "pthread_rwlock_wrlock" || symbol == "pthread_rwlock_unlock") {
+        symbol == "pthread_rwlock_wrlock" || symbol == "pthread_rwlock_unlock" ||
+        symbol == "pthread_rwlock_tryrdlock" || symbol == "pthread_rwlock_trywrlock") {
         return bindLock(symbolName, bridge, *impl_, guestAddress);
     }
     if (symbol == "dirname" || symbol == "basename")
