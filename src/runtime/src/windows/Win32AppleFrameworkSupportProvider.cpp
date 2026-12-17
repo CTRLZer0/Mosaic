@@ -81,6 +81,31 @@ std::string_view baseInstallName(std::string_view installName) {
         ? installName : installName.substr(slash + 1);
 }
 
+core::Status allocateAppleSupportSlot(size_t size, size_t alignment,
+                                      std::string_view label,
+                                      uint64_t& guestAddress) {
+    std::lock_guard lock(state().mutex);
+    guestAddress = state().allocate(size, alignment);
+    if (guestAddress == 0) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   std::string(label) + " data arena is full");
+    }
+    return core::Status::ok();
+}
+
+core::Status allocateAppleSupportStringSlot(std::string_view symbol,
+                                            std::string_view value,
+                                            uint64_t& guestAddress) {
+    std::lock_guard lock(state().mutex);
+    guestAddress = state().stringConstantSlot(symbol, value);
+    if (guestAddress == 0) {
+        return core::Status::error(
+            core::StatusCode::ResourceExhausted,
+            "apple-support string data arena is full");
+    }
+    return core::Status::ok();
+}
+
 }  // namespace
 
 bool isWin32AppleFrameworkSupportInstallName(
@@ -330,6 +355,14 @@ core::Status bindWin32AppleFrameworkSupportSymbol(
         return core::Status::ok();
     }
     if (framework == "CoreImage") {
+        // CoreImage attribute/option constants are data exports, not callable
+        // entry points. Their literal values are not published in the SDK
+        // headers, so expose fail-closed NULL data slots rather than a
+        // trampoline address. Non-constant CoreImage symbols keep the existing
+        // conservative zero-return service binding.
+        if (symbol.starts_with("kCI") || symbol.starts_with("CIDetector")) {
+            return allocateAppleSupportSlot(8, 8, "CoreImage", guestAddress);
+        }
         return bindWin32ProviderCall("apple-support", symbolName, bridge,
             [](auto& frame) {
                 frame.generalPurpose[0] = 0;
@@ -543,10 +576,21 @@ core::Status bindWin32AppleFrameworkSupportSymbol(
                     return core::Status::ok();
                 }, guestAddress);
         }
+        if (symbol == "nw_path_get_status") {
+            // Network.framework path monitoring is not modeled on Win32;
+            // nw_path_status_invalid (0) is the documented status for an
+            // unrecognized/NULL path object.
+            return bindWin32ProviderCall("apple-support", symbolName, bridge,
+                [](auto& frame) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }, guestAddress);
+        }
     }
     if (framework == "MCAN" || framework == "CoreAnalytics") {
         if (symbol == "AnalyticsSendEvent" ||
-            symbol == "AnalyticsSendEventLazy") {
+            symbol == "AnalyticsSendEventLazy" ||
+            symbol == "analytics_send_event_lazy") {
             return bindWin32ProviderCall("apple-support", symbolName, bridge,
                 [](auto& frame) {
                     frame.generalPurpose[0] = 0;
@@ -639,6 +683,47 @@ core::Status bindWin32AppleFrameworkSupportSymbol(
             return core::Status::ok();
         }
     }
+    if (framework == "CoreLocation" || framework == "NX") {
+        if (symbol == "kCLErrorDomain") {
+            return allocateAppleSupportStringSlot(symbol, "kCLErrorDomain",
+                                                  guestAddress);
+        }
+        if (symbol == "kCLLocationAccuracyBestForNavigation") {
+            // CoreLocation.h: kCLLocationAccuracyBestForNavigation is -2.
+            constexpr double kBestForNavigation = -2.0;
+            std::lock_guard lock(state().mutex);
+            const uint64_t slot = state().allocate(sizeof(double), 8);
+            if (slot == 0) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "CoreLocation data arena is full");
+            }
+            std::memcpy(reinterpret_cast<void*>(slot), &kBestForNavigation,
+                        sizeof(kBestForNavigation));
+            guestAddress = slot;
+            return core::Status::ok();
+        }
+    }
+    if (framework == "CoreData") {
+        // These CoreData metadata/option constants have no published literal
+        // values in the SDK headers; keep the symbols linkable with NULL slots.
+        if (symbol == "NSDeletedObjectsKey" ||
+            symbol == "NSReadOnlyPersistentStoreOption" ||
+            symbol == "NSXMLStoreType") {
+            return allocateAppleSupportSlot(8, 8, "CoreData", guestAddress);
+        }
+    }
+    if (framework == "IconServices" || framework == "MIS") {
+        if (symbol == "kISPrimaryResourceKey") {
+            return allocateAppleSupportSlot(8, 8, "IconServices",
+                                            guestAddress);
+        }
+    }
+    if (framework == "AuthKit") {
+        if (symbol == "AKAppleIDAuthenticationErrorDomain") {
+            return allocateAppleSupportSlot(8, 8, "AuthKit", guestAddress);
+        }
+    }
     if (framework == "CoreML") {
         static constexpr std::pair<std::string_view, std::string_view>
             kCoreMLConstants[] = {
@@ -658,29 +743,46 @@ core::Status bindWin32AppleFrameworkSupportSymbol(
             return core::Status::ok();
         }
     }
+    if (framework == "MLAssetIO") {
+        // MLAssetIO metadata keys are private constants without published
+        // literal values in the SDK headers; keep them linkable with NULL
+        // slots (they are not callable entry points).
+        if (symbol == "MIOModelAuthorKey" ||
+            symbol == "MIOModelCreatorDefinedKey" ||
+            symbol == "MIOModelDescriptionKey" ||
+            symbol == "MIOModelLicenseKey" ||
+            symbol == "MIOModelVersionStringKey") {
+            return allocateAppleSupportSlot(8, 8, "MLAssetIO", guestAddress);
+        }
+    }
     if (framework == "AVFAudio") {
-        if (symbol == "AVAudioSessionCategoryAmbient" ||
-            symbol == "AVSpeechSynthesisVoiceIdentifierAlex") {
-            std::lock_guard lock(state().mutex);
-            guestAddress = state().allocate(8, 8);
-            if (guestAddress == 0) {
-                return core::Status::error(
-                    core::StatusCode::ResourceExhausted,
-                    "AVFAudio data arena is full");
-            }
-            if (symbol == "AVAudioSessionCategoryAmbient") {
-                const uint64_t value =
-                    win32CoreFoundationCreateString("AVAudioSessionCategoryAmbient",
-                                                    true);
-                if (value == 0) {
-                    return core::Status::error(
-                        core::StatusCode::ResourceExhausted,
-                        "AVFAudio string allocation failed");
-                }
-                std::memcpy(reinterpret_cast<void*>(guestAddress), &value,
-                            sizeof(value));
-            }
-            return core::Status::ok();
+        static constexpr std::pair<std::string_view, std::string_view>
+            kAVFAudioStringConstants[] = {
+                {"AVAudioSessionCategoryAmbient",
+                 "AVAudioSessionCategoryAmbient"},
+                {"AVAudioSessionCategoryPlayAndRecord",
+                 "AVAudioSessionCategoryPlayAndRecord"},
+                {"AVAudioSessionCategoryPlayback",
+                 "AVAudioSessionCategoryPlayback"},
+                {"AVAudioSessionInterruptionNotification",
+                 "AVAudioSessionInterruptionNotification"},
+                {"AVAudioSessionInterruptionTypeKey",
+                 "AVAudioSessionInterruptionTypeKey"},
+                {"AVAudioSessionMediaServicesWereResetNotification",
+                 "AVAudioSessionMediaServicesWereResetNotification"},
+                {"AVAudioSessionModeDefault", "AVAudioSessionModeDefault"},
+                {"AVAudioSessionModeVideoChat",
+                 "AVAudioSessionModeVideoChat"},
+            };
+        for (const auto& [name, value] : kAVFAudioStringConstants) {
+            if (symbol != name) continue;
+            return allocateAppleSupportStringSlot(symbol, value,
+                                                  guestAddress);
+        }
+        if (symbol == "AVSpeechSynthesisVoiceIdentifierAlex") {
+            // The actual voice identifier is system-configured; keep the
+            // existing fail-closed NULL slot rather than fabricating one.
+            return allocateAppleSupportSlot(8, 8, "AVFAudio", guestAddress);
         }
     }
     if (framework == "DiskArbitration" || framework == "M4") {
@@ -741,6 +843,9 @@ core::Status bindWin32AppleFrameworkSupportSymbol(
         }
     }
     if (framework == "Carbon" || framework == "M2") {
+        if (symbol == "kHIToolboxVersionNumber") {
+            return allocateAppleSupportSlot(8, 8, "Carbon", guestAddress);
+        }
         if (symbol == "GetEventParameter" ||
             symbol == "GetMenuTrackingData") {
             handled = true;
@@ -785,6 +890,46 @@ core::Status bindWin32AppleFrameworkSupportSymbol(
             }, guestAddress);
     }
     if (framework == "CoreMedia") {
+        if (symbol == "kCMTimeZero" || symbol == "kCMTimeInvalid" ||
+            symbol == "kCMTimeIndefinite" ||
+            symbol == "kCMTimePositiveInfinity" ||
+            symbol == "kCMTimeNegativeInfinity") {
+            // CMTime is { int64_t value; int32_t timescale; uint32_t flags;
+            // int64_t epoch; } (CoreMedia/CMTime.h). The sentinel values use
+            // the documented kCMTimeFlags_* bits.
+            struct RawCMTime {
+                int64_t value;
+                int32_t timescale;
+                uint32_t flags;
+                int64_t epoch;
+            };
+            static_assert(sizeof(RawCMTime) == 24);
+            constexpr uint32_t kValid = 1U << 0;
+            constexpr uint32_t kPositiveInfinity = 1U << 2;
+            constexpr uint32_t kNegativeInfinity = 1U << 3;
+            constexpr uint32_t kIndefinite = 1U << 4;
+            RawCMTime time{0, 0, 0, 0};
+            if (symbol == "kCMTimeZero") {
+                time.timescale = 1;
+                time.flags = kValid;
+            } else if (symbol == "kCMTimeIndefinite") {
+                time.flags = kValid | kIndefinite;
+            } else if (symbol == "kCMTimePositiveInfinity") {
+                time.flags = kValid | kPositiveInfinity;
+            } else if (symbol == "kCMTimeNegativeInfinity") {
+                time.flags = kValid | kNegativeInfinity;
+            }
+            std::lock_guard lock(state().mutex);
+            const uint64_t slot = state().allocate(sizeof(RawCMTime), 8);
+            if (slot == 0) {
+                return core::Status::error(
+                    core::StatusCode::ResourceExhausted,
+                    "CoreMedia data arena is full");
+            }
+            std::memcpy(reinterpret_cast<void*>(slot), &time, sizeof(time));
+            guestAddress = slot;
+            return core::Status::ok();
+        }
         if (symbol.starts_with("k")) {
             std::lock_guard lock(state().mutex);
             guestAddress = state().allocate(64, 16);

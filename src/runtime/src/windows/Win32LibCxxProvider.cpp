@@ -38,7 +38,8 @@ constexpr size_t kStringBytes = 24;
 constexpr size_t kShortCapacity = 23;
 constexpr size_t kNewAlignment = 16;
 constexpr size_t kMaximumGuestString = 1U << 20;
-constexpr uint64_t kContinueUnwind = 6;
+// _URC_CONTINUE_UNWIND (Itanium unwind.h); 6 is _URC_HANDLER_FOUND.
+constexpr uint64_t kContinueUnwind = 8;
 
 std::string_view bareSymbol(std::string_view symbol) noexcept {
     if (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);

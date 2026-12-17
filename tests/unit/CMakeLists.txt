@@ -714,6 +714,30 @@ if(WIN32)
     set_tests_properties(win32_coregraphics_provider_contracts PROPERTIES
         LABELS "runtime;coregraphics;compatibility;provider;unit;host")
 
+    add_executable(mosaic_win32_coretext_provider_test
+        windows/win32_coretext_provider_test.cpp)
+    target_link_libraries(mosaic_win32_coretext_provider_test PRIVATE
+        mosaic::runtime mosaic::exec)
+    target_include_directories(mosaic_win32_coretext_provider_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/runtime/src")
+    mosaic_enable_warnings(mosaic_win32_coretext_provider_test)
+    add_test(NAME win32_coretext_provider_contracts
+        COMMAND mosaic_win32_coretext_provider_test)
+    set_tests_properties(win32_coretext_provider_contracts PROPERTIES
+        LABELS "runtime;coretext;compatibility;provider;unit;host")
+
+    add_executable(mosaic_win32_launchservices_provider_test
+        windows/win32_launchservices_provider_test.cpp)
+    target_link_libraries(mosaic_win32_launchservices_provider_test PRIVATE
+        mosaic::runtime mosaic::exec mosaic::objc)
+    target_include_directories(mosaic_win32_launchservices_provider_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/runtime/src")
+    mosaic_enable_warnings(mosaic_win32_launchservices_provider_test)
+    add_test(NAME win32_launchservices_provider_contracts
+        COMMAND mosaic_win32_launchservices_provider_test)
+    set_tests_properties(win32_launchservices_provider_contracts PROPERTIES
+        LABELS "runtime;coreservices;launchservices;uti;compatibility;provider;unit;host")
+
     add_executable(mosaic_win32_opengl_provider_test windows/win32_opengl_provider_test.cpp)
     target_link_libraries(mosaic_win32_opengl_provider_test PRIVATE mosaic::runtime mosaic::exec)
     target_include_directories(mosaic_win32_opengl_provider_test PRIVATE

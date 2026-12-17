@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
@@ -104,25 +105,74 @@ core::Status ensureRuntime() {
 }
 
 std::string identifierForTypeSymbol(std::string_view symbol) {
-    if (symbol == "UTTypeData") return "public.data";
-    if (symbol == "UTTypeDirectory") return "public.directory";
-    if (symbol == "UTTypeFolder") return "public.folder";
-    if (symbol == "UTTypeItem") return "public.item";
-    if (symbol == "UTTypeSymbolicLink") return "public.symlink";
-    if (symbol == "UTTypeUnixExecutable") return "public.unix-executable";
-    if (symbol == "UTTypeCHeader") return "sourcecode.c.h";
-    if (symbol == "UTTypeCPlusPlusHeader") return "sourcecode.cpp.h";
-    if (symbol == "UTTypeCPlusPlusSource") return "sourcecode.cpp.cpp";
-    if (symbol == "UTTypeObjectiveCPlusPlusSource") return "sourcecode.cpp.objcpp";
-    if (symbol == "UTTypePlainText") return "public.plain-text";
-    if (symbol == "UTTypeSwiftSource") return "sourcecode.swift";
-    if (symbol == "UTTypeApplication") return "com.apple.application";
-    if (symbol == "UTTypeExecutable") return "public.executable";
-    if (symbol == "UTTypeXPCService") return "com.apple.xpc-service";
-    if (symbol == "UTTypePNG") return "public.png";
-    if (symbol == "UTTypeBundle") return "com.apple.bundle";
-    if (symbol == "UTTypeTIFF") return "public.tiff";
-    if (symbol == "UTTypeRTF") return "public.rtf";
+    // UniformTypeIdentifiers/UTCoreTypes.h documents each UTType identifier in
+    // a "UTI:" comment immediately above its declaration.
+    static constexpr std::pair<std::string_view, std::string_view>
+        kTypeIdentifiers[] = {
+            {"UTTypeItem", "public.item"},
+            {"UTTypeContent", "public.content"},
+            {"UTTypeCompositeContent", "public.composite-content"},
+            {"UTTypeDiskImage", "public.disk-image"},
+            {"UTTypeData", "public.data"},
+            {"UTTypeDirectory", "public.directory"},
+            {"UTTypeResolvable", "com.apple.resolvable"},
+            {"UTTypeSymbolicLink", "public.symlink"},
+            {"UTTypeExecutable", "public.executable"},
+            {"UTTypeURLBookmarkData", "com.apple.bookmark"},
+            {"UTTypeURL", "public.url"},
+            {"UTTypeFileURL", "public.file-url"},
+            {"UTTypeText", "public.text"},
+            {"UTTypePlainText", "public.plain-text"},
+            {"UTTypeUTF8PlainText", "public.utf8-plain-text"},
+            {"UTTypeRTF", "public.rtf"},
+            {"UTTypeHTML", "public.html"},
+            {"UTTypeXML", "public.xml"},
+            {"UTTypeYAML", "public.yaml"},
+            {"UTTypeSourceCode", "public.source-code"},
+            {"UTTypeCSource", "public.c-source"},
+            {"UTTypeObjectiveCSource", "public.objective-c-source"},
+            {"UTTypeSwiftSource", "public.swift-source"},
+            {"UTTypeCPlusPlusSource", "public.c-plus-plus-source"},
+            {"UTTypeObjectiveCPlusPlusSource",
+             "public.objective-c-plus-plus-source"},
+            {"UTTypeCHeader", "public.c-header"},
+            {"UTTypeCPlusPlusHeader", "public.c-plus-plus-header"},
+            {"UTTypePropertyList", "com.apple.property-list"},
+            {"UTTypeXMLPropertyList", "com.apple.xml-property-list"},
+            {"UTTypePDF", "com.adobe.pdf"},
+            {"UTTypeRTFD", "com.apple.rtfd"},
+            {"UTTypeWebArchive", "com.apple.webarchive"},
+            {"UTTypeImage", "public.image"},
+            {"UTTypeJPEG", "public.jpeg"},
+            {"UTTypeTIFF", "public.tiff"},
+            {"UTTypeGIF", "com.compuserve.gif"},
+            {"UTTypePNG", "public.png"},
+            {"UTTypeICNS", "com.apple.icns"},
+            {"UTTypeFolder", "public.folder"},
+            {"UTTypePackage", "com.apple.package"},
+            {"UTTypeBundle", "com.apple.bundle"},
+            {"UTTypePluginBundle", "com.apple.plugin"},
+            {"UTTypeXPCService", "com.apple.xpc-service"},
+            {"UTTypeFramework", "com.apple.framework"},
+            {"UTTypeApplication", "com.apple.application"},
+            {"UTTypeApplicationBundle", "com.apple.application-bundle"},
+            {"UTTypeUnixExecutable", "public.unix-executable"},
+            {"UTTypeArchive", "public.archive"},
+            {"UTTypeGZIP", "org.gnu.gnu-zip-archive"},
+            {"UTTypeZIP", "public.zip-archive"},
+            {"UTTypeAudiovisualContent", "public.audiovisual-content"},
+            {"UTTypeMovie", "public.movie"},
+            {"UTTypeVideo", "public.video"},
+            {"UTTypeAudio", "public.audio"},
+            {"UTTypeQuickTimeMovie", "com.apple.quicktime-movie"},
+            {"UTTypeMPEG4Movie", "public.mpeg-4"},
+            {"UTTypeMPEG4Audio", "public.mpeg-4-audio"},
+            {"UTTypeMP3", "public.mp3"},
+            {"UTTypeJSON", "public.json"},
+        };
+    for (const auto& [name, identifier] : kTypeIdentifiers) {
+        if (symbol == name) return std::string(identifier);
+    }
     std::string identifier(symbol);
     if (identifier.starts_with("UTType")) identifier.erase(0, 6);
     std::transform(identifier.begin(), identifier.end(), identifier.begin(),
@@ -241,6 +291,29 @@ core::Status resolveWin32UniformTypeIdentifiersSymbol(
     }
     if (symbol == "UTTypeRTF") {
         guestAddress = reinterpret_cast<uint64_t>(&state().exportSlots[2]);
+        return core::Status::ok();
+    }
+    // Private exported constants in UniformTypeIdentifiers.tbd have no public
+    // SDK header value. Keep them linkable with a fail-closed NULL data slot
+    // instead of guessing their identifiers or tag-class string.
+    if (symbol == "_UTTypeDevice" ||
+        symbol == "_UTTagClassDeviceModelCode") {
+        std::lock_guard lock(state().mutex);
+        const std::string key(symbol);
+        if (const auto found = state().namedTypeObjects.find(key);
+            found != state().namedTypeObjects.end()) {
+            guestAddress = found->second;
+            return core::Status::ok();
+        }
+        if (state().nextExportSlot >= state().exportSlots.size()) {
+            return core::Status::error(
+                core::StatusCode::ResourceExhausted,
+                "UniformTypeIdentifiers data arena is full");
+        }
+        const size_t slot = state().nextExportSlot++;
+        state().exportSlots[slot] = 0;
+        guestAddress = reinterpret_cast<uint64_t>(&state().exportSlots[slot]);
+        state().namedTypeObjects.emplace(key, guestAddress);
         return core::Status::ok();
     }
     if (symbol.starts_with("UTType") || symbol.starts_with("UTTagClass")) {

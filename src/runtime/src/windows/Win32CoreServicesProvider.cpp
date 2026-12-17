@@ -72,10 +72,10 @@ State& state() {
     return value;
 }
 
-constexpr std::array<std::string_view, 6> kLaunchServicesClasses{{
+constexpr std::array<std::string_view, 7> kLaunchServicesClasses{{
     "LSApplicationRecord", "LSApplicationWorkspace",
     "LSApplicationExtensionRecord", "LSBundleProxy", "LSBundleRecord",
-    "LSApplicationProxy"}};
+    "LSApplicationProxy", "LSDatabaseContext"}};
 
 struct LaunchServicesState {
     std::mutex mutex;
@@ -424,6 +424,12 @@ core::Status bindLaunchServicesCalls(
                 // falling back to their platform-independent path.
                 return nullResult();
             }
+            if (symbol == "LSFindApplicationForInfo") {
+                // Deprecated LaunchServices lookup: kLSApplicationNotFoundErr.
+                // LSInfoDeprecated.h leaves outAppRef/outAppURL optional and
+                // only fills them on success.
+                return statusResult(-10814);
+            }
             if (symbol == "_LSCopyRunningApplicationArray") {
                 const std::array<uint64_t, 0> none{};
                 frame.generalPurpose[0] = win32CoreFoundationCreateArray(none);
@@ -586,7 +592,8 @@ core::Status bindFSEventStream(
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
-            if (symbol == "FSEventStreamFlushSync") {
+            if (symbol == "FSEventStreamFlushSync" ||
+                symbol == "FSEventStreamFlushAsync") {
                 if (stream.started && stream.valid) stream.latestEventId = state().currentEventId;
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
@@ -706,6 +713,23 @@ bool spotlightDataSymbol(std::string_view symbol, uint64_t& address) {
         address = allocateSpotlightSlot(symbol, string);
         return address != 0;
     }
+    // MDItem.h publishes these metadata attribute keys; Spotlight attribute
+    // names (the CFString values) are the same ASCII names printed by mdls and
+    // accepted in the query language.
+    static constexpr std::array<std::string_view, 17> kMDItemAttributes{{
+        "kMDItemAudioChannelCount", "kMDItemAuthors", "kMDItemCodecs",
+        "kMDItemColorSpace", "kMDItemDescription", "kMDItemDurationSeconds",
+        "kMDItemHasAlphaChannel", "kMDItemKeywords", "kMDItemNumberOfPages",
+        "kMDItemPageHeight", "kMDItemPageWidth", "kMDItemPixelHeight",
+        "kMDItemPixelWidth", "kMDItemResolutionHeightDPI",
+        "kMDItemResolutionWidthDPI", "kMDItemSubject", "kMDItemTitle"}};
+    for (const auto attribute : kMDItemAttributes) {
+        if (symbol != attribute) continue;
+        const uint64_t string = win32CoreFoundationCreateString(attribute);
+        if (string == 0) return false;
+        address = allocateSpotlightSlot(symbol, string);
+        return address != 0;
+    }
     if (symbol == "UCKeyboardLayoutStringMax") {
         address = allocateSpotlightSlot(symbol, 0);
         return address != 0;
@@ -820,6 +844,8 @@ core::Status bindWin32CoreServicesProviderSymbol(
         return bindUCKeyTranslate(symbolName, bridge, guestAddress);
     if (symbol == "LSCopyDefaultApplicationURLForURL")
         return bindCopyDefaultApplicationURL(symbolName, bridge, guestAddress);
+    if (symbol == "LSFindApplicationForInfo")
+        return bindLaunchServicesCalls(symbolName, bridge, guestAddress);
     if (symbol == "_LSCopyApplicationInformation" ||
         symbol == "_LSCopyApplicationInformationItem" ||
         symbol == "_LSCopyMatchingApplicationsWithItems" ||
@@ -856,7 +882,8 @@ core::Status bindWin32CoreServicesProviderSymbol(
     if (symbol == "FSEventStreamCreate" || symbol == "FSEventStreamStart" ||
         symbol == "FSEventStreamStop" || symbol == "FSEventStreamInvalidate" ||
         symbol == "FSEventStreamRelease" || symbol == "FSEventStreamSetDispatchQueue" ||
-        symbol == "FSEventStreamFlushSync" || symbol == "FSEventStreamGetLatestEventId" ||
+        symbol == "FSEventStreamFlushSync" || symbol == "FSEventStreamFlushAsync" ||
+        symbol == "FSEventStreamGetLatestEventId" ||
         symbol == "FSEventStreamCopyPathsBeingWatched" ||
         symbol == "FSEventStreamScheduleWithRunLoop" ||
         symbol == "FSEventStreamUnscheduleFromRunLoop" ||
