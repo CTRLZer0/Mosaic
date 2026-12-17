@@ -12,6 +12,13 @@ add_executable(mosaic_presentation_backend_test
 target_link_libraries(mosaic_presentation_backend_test PRIVATE mosaic::graphics)
 add_test(NAME presentation_backend_contracts COMMAND mosaic_presentation_backend_test)
 
+add_executable(mosaic_software_scene_test
+    "${CMAKE_CURRENT_LIST_DIR}/software_scene_renderer_test.cpp")
+target_link_libraries(mosaic_software_scene_test PRIVATE mosaic::graphics)
+add_test(NAME software_scene_renderer_contracts COMMAND mosaic_software_scene_test)
+set_tests_properties(software_scene_renderer_contracts PROPERTIES
+    LABELS "graphics;ui;unit;host")
+
 add_executable(mosaic_graphics_routing_test
     "${CMAKE_CURRENT_LIST_DIR}/graphics_routing_test.cpp")
 target_link_libraries(mosaic_graphics_routing_test PRIVATE mosaic::compatibility)

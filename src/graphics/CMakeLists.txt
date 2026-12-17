@@ -26,4 +26,7 @@ if(WIN32)
     target_sources(mosaic_graphics PRIVATE
         "${PROJECT_SOURCE_DIR}/src/platform/windows/graphics/Win32GraphicsProviders.cpp"
         "${PROJECT_SOURCE_DIR}/src/platform/windows/graphics/Win32DesktopOpenGLContext.cpp")
+    # DirectWrite supplies hinted anti-aliased glyphs for the shared scene
+    # renderer's text rasterizer; the renderer itself stays platform-neutral.
+    target_link_libraries(mosaic_graphics PUBLIC dwrite)
 endif()
