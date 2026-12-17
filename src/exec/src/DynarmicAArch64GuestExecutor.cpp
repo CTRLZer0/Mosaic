@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -55,10 +56,16 @@ bool rangeContains(const AArch64GuestMemoryRegion& region, uint64_t address,
 [[maybe_unused]] const AArch64GuestMemoryRegion* findRegion(
     const std::vector<AArch64GuestMemoryRegion>& regions, uint64_t address,
     size_t size, GuestMemoryAccess required) {
-    const auto found = std::find_if(regions.begin(), regions.end(), [&](const auto& region) {
-        return rangeContains(region, address, size, required);
-    });
-    return found == regions.end() ? nullptr : &*found;
+    // Callers keep `regions` sorted by guestBase (see sortRegions()).
+    const auto next = std::upper_bound(
+        regions.begin(), regions.end(), address,
+        [](uint64_t value, const AArch64GuestMemoryRegion& region) {
+            return value < region.guestBase;
+        });
+    if (next == regions.begin()) return nullptr;
+    const auto& candidate = *(next - 1);
+    return rangeContains(candidate, address, size, required)
+        ? &candidate : nullptr;
 }
 
 [[maybe_unused]] uint8_t* hostAddress(const AArch64GuestMemoryRegion& region,
@@ -66,14 +73,41 @@ bool rangeContains(const AArch64GuestMemoryRegion& region, uint64_t address,
     return region.hostBase + static_cast<size_t>(address - region.guestBase);
 }
 
-struct HostReadableRange {
-    uint64_t address = 0;
-    size_t size = 0;
-};
+// Sorted, merged [start, end) intervals. Host objects are registered as
+// individual ranges when allocated; keeping a linear vector made every
+// registration and lookup O(number of host objects), which dominated startup.
+using HostRangeMap = std::map<uint64_t, uint64_t>;
 std::mutex gHostReadableRangeMutex;
-std::vector<HostReadableRange> gHostReadableRanges;
+HostRangeMap gHostReadableRanges;
 std::mutex gHostWritableRangeMutex;
-std::vector<HostReadableRange> gHostWritableRanges;
+HostRangeMap gHostWritableRanges;
+bool rangeListContainsLocked(const HostRangeMap& ranges, uint64_t address,
+                             size_t size) {
+    if (address > (std::numeric_limits<uint64_t>::max)() - size) return false;
+    const uint64_t end = address + size;
+    const auto next = ranges.upper_bound(address);
+    if (next == ranges.begin()) return false;
+    return std::prev(next)->second >= end;
+}
+void registerHostRangeLocked(HostRangeMap& ranges, uint64_t address,
+                             size_t size) {
+    uint64_t start = address;
+    uint64_t end = address + size;
+    auto it = ranges.lower_bound(start);
+    if (it != ranges.begin()) {
+        const auto previous = std::prev(it);
+        if (previous->second >= start) {
+            start = previous->first;
+            end = (std::max)(end, previous->second);
+            it = ranges.erase(previous);
+        }
+    }
+    while (it != ranges.end() && it->first <= end) {
+        end = (std::max)(end, it->second);
+        it = ranges.erase(it);
+    }
+    ranges.emplace(start, end);
+}
 
 struct GuestThreadLocalBlock {
     alignas(16) std::array<uint8_t, 0x1000> bytes{};
@@ -93,25 +127,13 @@ uint64_t guestThreadLocalBase() {
     return reinterpret_cast<uint64_t>(block.bytes.data());
 }
 
-bool rangeListContains(const std::vector<HostReadableRange>& ranges,
-                       uint64_t address, size_t size) {
-    for (const auto& range : ranges) {
-        if (address < range.address || address - range.address > range.size) continue;
-        const uint64_t offset = address - range.address;
-        if (offset <= range.size && size <= range.size - static_cast<size_t>(offset)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool copyFromHostReadableRange(uint64_t address, void* destination, size_t size) {
     if (address == 0 || destination == nullptr || size == 0 ||
         address > (std::numeric_limits<uint64_t>::max)() - size) {
         return false;
     }
     std::lock_guard lock(gHostReadableRangeMutex);
-    if (!rangeListContains(gHostReadableRanges, address, size)) return false;
+    if (!rangeListContainsLocked(gHostReadableRanges, address, size)) return false;
     std::memcpy(destination, reinterpret_cast<const void*>(address), size);
     return true;
 }
@@ -122,7 +144,7 @@ bool copyToHostWritableRange(uint64_t address, const void* source, size_t size) 
         return false;
     }
     std::lock_guard lock(gHostWritableRangeMutex);
-    if (!rangeListContains(gHostWritableRanges, address, size)) return false;
+    if (!rangeListContainsLocked(gHostWritableRanges, address, size)) return false;
     std::memcpy(reinterpret_cast<void*>(address), source, size);
     return true;
 }
@@ -165,9 +187,97 @@ public:
         : regions_(regions), dispatcher_(dispatcher),
           invocationReturnAddress_(invocationReturnAddress) {}
 
+    void prepare(AArch64GuestServiceDispatcher* dispatcher,
+                 uint64_t invocationReturnAddress) noexcept {
+        dispatcher_ = dispatcher;
+        invocationReturnAddress_ = invocationReturnAddress;
+        returned_ = false;
+        fault_.clear();
+        jit_ = nullptr;
+    }
+
     void attach(Dynarmic::A64::Jit* jit) noexcept { jit_ = jit; }
     bool returned() const noexcept { return returned_; }
     const std::string& fault() const noexcept { return fault_; }
+
+    void sortRegions() {
+        std::sort(regions_.begin(), regions_.end(),
+                  [](const AArch64GuestMemoryRegion& left,
+                     const AArch64GuestMemoryRegion& right) {
+                      return left.guestBase < right.guestBase;
+                  });
+        regionsDisjoint_ = true;
+        for (size_t index = 1; index < regions_.size(); ++index) {
+            const auto& previous = regions_[index - 1];
+            const auto& current = regions_[index];
+            if (previous.size != 0 &&
+                current.guestBase - previous.guestBase < previous.size) {
+                regionsDisjoint_ = false;
+                break;
+            }
+        }
+        // Validating host backing with VirtualQuery on every guest load/store
+        // is prohibitively expensive (several hundred regions, millions of
+        // accesses). Region sets are stable across calls, so validate them
+        // once per distinct layout and remember whether all backings are
+        // accessible. Unusual/inaccessible mappings fall back to the
+        // per-access checks.
+        uint64_t fingerprint = 1469598103934665603ULL;
+        const auto mix = [&fingerprint](uint64_t value) {
+            fingerprint ^= value;
+            fingerprint *= 1099511628211ULL;
+        };
+        for (const auto& region : regions_) {
+            mix(region.guestBase);
+            mix(reinterpret_cast<uint64_t>(region.hostBase));
+            mix(region.size);
+            mix(static_cast<uint64_t>(region.access));
+        }
+        if (!regionsDisjoint_ && std::getenv("MOSAIC_TRACE_MEM") != nullptr) {
+            static bool reportedOverlap = false;
+            if (!reportedOverlap) {
+                reportedOverlap = true;
+                for (size_t index = 1; index < regions_.size(); ++index) {
+                    const auto& previous = regions_[index - 1];
+                    const auto& current = regions_[index];
+                    if (previous.size != 0 &&
+                        current.guestBase - previous.guestBase < previous.size) {
+                        std::fprintf(stderr,
+                                     "[MosaicMemMap] overlap prev=0x%llx+0x%zx host=%p next=0x%llx+0x%zx host=%p\n",
+                                     static_cast<unsigned long long>(previous.guestBase),
+                                     previous.size, static_cast<void*>(previous.hostBase),
+                                     static_cast<unsigned long long>(current.guestBase),
+                                     current.size, static_cast<void*>(current.hostBase));
+                        break;
+                    }
+                }
+                std::fflush(stderr);
+            }
+        }
+        if (fingerprint != validatedRegionFingerprint_) {
+            bool allValid = true;
+            for (const auto& region : regions_) {
+                if (region.hostBase == nullptr || region.size == 0) continue;
+                const bool needsWrite =
+                    hasAccess(region.access, GuestMemoryAccess::Write);
+                if (!hostBackingAccessible(region.hostBase, region.size,
+                                           false) ||
+                    (needsWrite &&
+                     !hostBackingAccessible(region.hostBase, region.size,
+                                            true))) {
+                    allValid = false;
+                    break;
+                }
+            }
+            allRegionBackingsValid_ = allValid;
+            validatedRegionFingerprint_ = fingerprint;
+        }
+    }
+    bool hostBackingUsable(const uint8_t* backing, size_t size,
+                           bool write) const {
+        return allRegionBackingsValid_ ||
+               hostBackingAccessible(backing, size, write);
+    }
 
     core::Status mapRegions(std::span<const AArch64GuestMemoryRegion> regions) override {
         return publishRegions(regions, false);
@@ -233,6 +343,7 @@ private:
             return core::Status::error(core::StatusCode::ResourceExhausted,
                                        "dynamic guest mapping count exceeds host limits");
         }
+        bool added = false;
         for (size_t index = 0; index < regions.size(); ++index) {
             const auto& region = regions[index];
             bool alreadyMapped = false;
@@ -242,8 +353,12 @@ private:
                     break;
                 }
             }
-            if (!alreadyMapped) regions_.push_back(region);
+            if (!alreadyMapped) {
+                regions_.push_back(region);
+                added = true;
+            }
         }
+        if (added) sortRegions();
         return core::Status::ok();
     }
 
@@ -257,10 +372,30 @@ public:
             return std::nullopt;
         }
         const auto* backing = hostAddress(*region, address);
-        if (!hostBackingAccessible(backing, sizeof(uint32_t), false)) {
+        if (!hostBackingUsable(backing, sizeof(uint32_t), false)) {
             fail("execute from inaccessible host backing 0x" + hex(address) +
                  guestRegisterContext(), 0);
             return std::nullopt;
+        }
+        if (std::getenv("MOSAIC_TRACE_MEM") != nullptr) {
+            MEMORY_BASIC_INFORMATION info{};
+            const SIZE_T queried = VirtualQuery(backing, &info, sizeof(info));
+            if (queried == 0 || info.State != MEM_COMMIT ||
+                (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
+                std::fprintf(stderr,
+                             "[MosaicMemCode] addr=0x%llx gbase=0x%llx host=%p size=0x%zx access=0x%x backing=%p q=%llu base=%p rsize=0x%llx state=0x%lx protect=0x%lx type=0x%lx\n",
+                             static_cast<unsigned long long>(address),
+                             static_cast<unsigned long long>(region->guestBase),
+                             const_cast<void*>(static_cast<const void*>(region->hostBase)), region->size,
+                             static_cast<unsigned>(region->access),
+                             const_cast<void*>(static_cast<const void*>(backing)),
+                             static_cast<unsigned long long>(queried),
+                             info.BaseAddress, static_cast<unsigned long long>(info.RegionSize),
+                             static_cast<unsigned long>(info.State),
+                             static_cast<unsigned long>(info.Protect),
+                             static_cast<unsigned long>(info.Type));
+                std::fflush(stderr);
+            }
         }
         uint32_t value = 0;
         std::memcpy(&value, backing, sizeof(value));
@@ -480,6 +615,7 @@ public:
             frame.memory = std::span<const AArch64GuestMemoryRegion>(
                 regions_.data(), regions_.size());
             frame.memoryMapper = this;
+            frame.memorySortedDisjoint = regionsDisjoint_;
             const auto status = dispatcher_->dispatch(swi, frame);
             if (!status) {
                 fail("guest service dispatch failed: " + status.message, 0);
@@ -525,8 +661,11 @@ public:
         DynarmicCallbacks& owner_;
     };
 
-    void ExceptionRaised(uint64_t pc, Dynarmic::A64::Exception) override {
-        fail("AArch64 guest exception at PC", pc);
+    void ExceptionRaised(uint64_t pc, Dynarmic::A64::Exception exception) override {
+        fail("AArch64 guest exception (kind=" +
+                 std::to_string(static_cast<int>(exception)) + ")" +
+                 guestRegisterContext(),
+             pc);
     }
     void AddTicks(uint64_t) override {}
     uint64_t GetTicksRemaining() override { return std::numeric_limits<uint64_t>::max(); }
@@ -539,6 +678,10 @@ private:
             " LR=0x" + hex(jit_->GetRegister(30)) +
             " SP=0x" + hex(jit_->GetSP());
         for (uint32_t index = 0; index < 8; ++index) {
+            context += " x" + std::to_string(index) + "=0x" +
+                hex(jit_->GetRegister(index));
+        }
+        for (uint32_t index = 19; index <= 28; ++index) {
             context += " x" + std::to_string(index) + "=0x" +
                 hex(jit_->GetRegister(index));
         }
@@ -558,7 +701,7 @@ private:
             return {};
         }
         const auto* backing = hostAddress(*region, address);
-        if (!hostBackingAccessible(backing, sizeof(T), false)) {
+        if (!hostBackingUsable(backing, sizeof(T), false)) {
             fail("read from inaccessible host backing guest address 0x" + hex(address) +
                  guestRegisterContext(), 0);
             return {};
@@ -599,7 +742,7 @@ private:
             return;
         }
         auto* backing = hostAddress(*region, address);
-        if (!hostBackingAccessible(backing, sizeof(T), true)) {
+        if (!hostBackingUsable(backing, sizeof(T), true)) {
             fail("write to inaccessible host backing guest address 0x" + hex(address) +
                  guestRegisterContext(), 0);
             return;
@@ -611,7 +754,7 @@ private:
                                         GuestMemoryAccess::Read);
         if (region == nullptr) return false;
         const auto* backing = hostAddress(*region, address);
-        if (!hostBackingAccessible(backing, sizeof(uint64_t), false)) return false;
+        if (!hostBackingUsable(backing, sizeof(uint64_t), false)) return false;
         std::memcpy(&value, backing, sizeof(value));
         return true;
     }
@@ -680,6 +823,9 @@ private:
     uint64_t invocationReturnAddress_ = 0;
     Dynarmic::A64::Jit* jit_ = nullptr;
     bool returned_ = false;
+    bool regionsDisjoint_ = true;
+    uint64_t validatedRegionFingerprint_ = 0;
+    bool allRegionBackingsValid_ = false;
     std::string fault_;
 };
 
@@ -689,7 +835,19 @@ public:
                         const std::vector<AArch64GuestMemoryRegion>& memory,
                         AArch64GuestCallResult& out) override;
 private:
+    struct Frame {
+        std::vector<AArch64GuestMemoryRegion> regions;
+        DynarmicCallbacks callbacks;
+        std::unique_ptr<Dynarmic::A64::Jit> jit;
+        uint64_t tpidrEl0 = 0;
+        uint64_t tpidrroEl0 = 0;
+
+        Frame() : callbacks(regions, nullptr, 0) {}
+    };
+
     alignas(uint32_t) std::array<uint32_t, 1> returnTrampoline_{kReturnInstruction};
+    std::vector<std::unique_ptr<Frame>> frames_;
+    size_t activeDepth_ = 0;
 };
 
 core::Status DynarmicAArch64GuestExecutor::invoke(
@@ -709,24 +867,50 @@ core::Status DynarmicAArch64GuestExecutor::invoke(
         return invalid("AArch64 guest stack pointer is not 16-byte aligned");
     }
 
-    std::vector<AArch64GuestMemoryRegion> regions = memory;
-    const uint64_t returnAddress = reinterpret_cast<uint64_t>(returnTrampoline_.data());
-    regions.push_back({returnAddress,
-                       reinterpret_cast<uint8_t*>(returnTrampoline_.data()),
-                       sizeof(returnTrampoline_),
-                       GuestMemoryAccess::Read | GuestMemoryAccess::Execute});
-    DynarmicCallbacks callbacks(regions, call.serviceDispatcher, returnAddress);
-    Dynarmic::A64::UserConfig config{.callbacks = &callbacks};
-    uint64_t tpidrEl0 = guestThreadLocalBase();
-    const uint64_t tpidrroEl0 = tpidrEl0;
-    config.tpidr_el0 = &tpidrEl0;
-    config.tpidrro_el0 = &tpidrroEl0;
-    config.enable_cycle_counting = false;
-    config.check_halt_on_memory_access = true;
-    config.code_cache_size = 32U * 1024U * 1024U;
+    // A guest call can re-enter the same executor (for example a dlopen
+    // initializer runs while the caller is still executing on this instance),
+    // so each active nesting depth gets its own JIT and callback frame.
+    struct DepthGuard {
+        size_t& depth;
+        ~DepthGuard() { --depth; }
+    } depthGuard{activeDepth_};
+    const size_t depth = activeDepth_++;
+    if (frames_.size() <= depth) {
+        frames_.push_back(std::make_unique<Frame>());
+    }
+    Frame& frame = *frames_[depth];
 
-    Dynarmic::A64::Jit cpu(config);
-    callbacks.attach(&cpu);
+    const uint64_t returnAddress = reinterpret_cast<uint64_t>(returnTrampoline_.data());
+    frame.regions.clear();
+    frame.regions.reserve(memory.size() + 256);
+    frame.regions.insert(frame.regions.end(), memory.begin(), memory.end());
+    frame.regions.push_back({returnAddress,
+                             reinterpret_cast<uint8_t*>(returnTrampoline_.data()),
+                             sizeof(returnTrampoline_),
+                             GuestMemoryAccess::Read | GuestMemoryAccess::Execute});
+    frame.callbacks.sortRegions();
+    frame.callbacks.prepare(call.serviceDispatcher, returnAddress);
+    frame.tpidrEl0 = guestThreadLocalBase();
+    frame.tpidrroEl0 = frame.tpidrEl0;
+    if (!frame.jit) {
+        Dynarmic::A64::UserConfig config{.callbacks = &frame.callbacks};
+        config.tpidr_el0 = &frame.tpidrEl0;
+        config.tpidrro_el0 = &frame.tpidrroEl0;
+        config.enable_cycle_counting = false;
+        config.check_halt_on_memory_access = true;
+        config.code_cache_size = 32U * 1024U * 1024U;
+        frame.jit = std::make_unique<Dynarmic::A64::Jit>(config);
+    }
+
+    auto& cpu = *frame.jit;
+    frame.callbacks.attach(&cpu);
+    for (uint32_t index = 0; index < 31; ++index) {
+        cpu.SetRegister(index, 0);
+    }
+    const AArch64GuestVector zeroVector{};
+    for (uint32_t index = 0; index < 32; ++index) {
+        cpu.SetVector(index, zeroVector);
+    }
     cpu.SetPC(call.entryPoint);
     cpu.SetSP(call.stackPointer);
     for (size_t index = 0; index < call.argumentCount; ++index) {
@@ -739,10 +923,11 @@ core::Status DynarmicAArch64GuestExecutor::invoke(
     cpu.SetRegister(30, returnAddress);
     (void)cpu.Run();
 
-    if (!callbacks.fault().empty()) {
-        return core::Status::error(core::StatusCode::Unsupported, callbacks.fault());
+    if (!frame.callbacks.fault().empty()) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   frame.callbacks.fault());
     }
-    if (!callbacks.returned()) {
+    if (!frame.callbacks.returned()) {
         return core::Status::error(core::StatusCode::InternalError,
                                    "Dynarmic guest call halted without returning");
     }
@@ -760,12 +945,7 @@ void registerHostReadableRange(uint64_t address, size_t size) {
         return;
     }
     std::lock_guard lock(gHostReadableRangeMutex);
-    const uint64_t end = address + size;
-    for (const auto& range : gHostReadableRanges) {
-        const uint64_t rangeEnd = range.address + range.size;
-        if (range.address <= address && end <= rangeEnd) return;
-    }
-    gHostReadableRanges.push_back({address, size});
+    registerHostRangeLocked(gHostReadableRanges, address, size);
 }
 
 void registerHostWritableRange(uint64_t address, size_t size) {
@@ -774,12 +954,7 @@ void registerHostWritableRange(uint64_t address, size_t size) {
         return;
     }
     std::lock_guard lock(gHostWritableRangeMutex);
-    const uint64_t end = address + size;
-    for (const auto& range : gHostWritableRanges) {
-        const uint64_t rangeEnd = range.address + range.size;
-        if (range.address <= address && end <= rangeEnd) return;
-    }
-    gHostWritableRanges.push_back({address, size});
+    registerHostRangeLocked(gHostWritableRanges, address, size);
 }
 
 bool isHostReadableRange(uint64_t address, size_t size) {
@@ -788,7 +963,7 @@ bool isHostReadableRange(uint64_t address, size_t size) {
         return false;
     }
     std::lock_guard lock(gHostReadableRangeMutex);
-    return rangeListContains(gHostReadableRanges, address, size);
+    return rangeListContainsLocked(gHostReadableRanges, address, size);
 }
 
 bool isHostWritableRange(uint64_t address, size_t size) {
@@ -797,7 +972,7 @@ bool isHostWritableRange(uint64_t address, size_t size) {
         return false;
     }
     std::lock_guard lock(gHostWritableRangeMutex);
-    return rangeListContains(gHostWritableRanges, address, size);
+    return rangeListContainsLocked(gHostWritableRanges, address, size);
 }
 
 std::unique_ptr<AArch64GuestExecutor> makeDynarmicAArch64GuestExecutor() {

@@ -21,8 +21,20 @@ namespace mosaic::objc {
 core::Status ensureWindowsHostClass(std::string_view className,
                                     std::string_view superclassName,
                                     void*& outClass);
-void* createWindowsHostObject(void* hostClass);
+// Declares that a host compatibility class conforms to a protocol by name.
+// If the protocol is not registered yet, the conformance is applied when the
+// protocol is registered from a guest image.
+core::Status ensureWindowsHostClassConformsToProtocol(
+    void* hostClass, std::string_view protocolName);
+void* createWindowsHostObject(void* hostClass, size_t extraBytes = 0);
 void* createWindowsGuestObject(uint64_t guestClass);
+void* createWindowsGuestObjectWithExtraBytes(uint64_t guestClass,
+                                             size_t extraBytes);
+using WindowsGuestMemoryAllocator = uint64_t (*)(size_t size,
+                                                 size_t alignment);
+using WindowsGuestMemoryReleaser = bool (*)(uint64_t address);
+void setWindowsGuestObjectMemoryHooks(WindowsGuestMemoryAllocator allocate,
+                                      WindowsGuestMemoryReleaser release);
 core::Status allocateWindowsHostClass(void* superclass, std::string_view className,
                                       size_t extraBytes, void*& outClass);
 void registerWindowsHostClass(void* hostClass);
@@ -39,6 +51,10 @@ core::Status addWindowsHostMethodStub(void* hostClass, bool classMethod,
                                       bool returnSelf);
 bool isWindowsHostClass(void* hostClass);
 bool isWindowsHostSubclassOf(void* hostClass, void* superclass);
+// Marks a host compatibility class from a macOS-only framework as a
+// conservative stub: unknown selectors fall back to zero instead of failing.
+void markWindowsHostCompatibilityStubClass(void* hostClass);
+bool isWindowsHostCompatibilityStubClass(uint64_t classOrObjectToken);
 uint64_t retainAutoreleaseReturnWindowsObject(uint64_t object);
 bool storeWindowsStrongObject(uint64_t location, uint64_t object);
 bool storeWindowsWeakObject(uint64_t location, uint64_t object, uint64_t& result);
@@ -79,12 +95,25 @@ bool autoreleaseReturnWindowsHostObject(uint64_t object, uint64_t& result);
 uint64_t pushWindowsAutoreleasePool();
 void popWindowsAutoreleasePool(uint64_t pool);
 bool setWindowsAssociatedObject(uint64_t object, uint64_t key, uint64_t value, uint64_t policy);
+uint64_t getWindowsAssociatedObject(uint64_t object, uint64_t key);
+void removeWindowsAssociatedObjects(uint64_t object);
 bool windowsHostObjectClass(uint64_t object, uint64_t& result);
 bool windowsObjectClassToken(uint64_t object, uint64_t& result);
 bool windowsObjectOptClassToken(uint64_t object, uint64_t& result);
+// Resolves a class object, shadow class pointer, or host object to its guest
+// class token and stable runtime identity under one bridge lock, without
+// allocating class-name strings. Returns false when the receiver is a plain
+// guest object (caller reads its isa and calls again with that class token).
+bool windowsResolveRuntimeClassForReceiver(uint64_t receiver,
+                                           uint64_t& guestClassToken,
+                                           uint64_t& canonicalClass);
 bool windowsHostObjectIsKindOfClass(uint64_t object, uint64_t cls);
 bool windowsHostClassSuperclass(uint64_t cls, uint64_t& result);
 bool windowsRuntimeClassName(uint64_t cls, std::string& result);
+// Maps a guest class metadata token to the stable host shadow class pointer
+// used as the isa of host-created guest instances; host classes and shadow
+// pointers are returned unchanged.
+uint64_t windowsRuntimeClassIdentity(uint64_t cls);
 bool windowsClassImagePath(uint64_t cls, std::string& result);
 // Guest-visible class tokens known to the bridge: host-created classes plus
 // guest classes backed by a libobjc2 shadow class.
@@ -103,6 +132,8 @@ std::vector<uint64_t> windowsLoadImageFunctions();
 bool windowsObjectRespondsToSelector(uint64_t object, uint64_t selector);
 bool windowsClassInstancesRespondToSelector(uint64_t clsToken, uint64_t selector);
 uint64_t windowsClassGetInstanceVariable(uint64_t cls, std::string_view name);
+bool windowsGuestIvarOffset(uint64_t ivar, uint64_t& offset);
+std::vector<uint64_t> windowsClassCopyIvarList(uint64_t cls);
 std::string windowsIvarGetName(uint64_t ivar);
 std::string windowsIvarGetTypeEncoding(uint64_t ivar);
 std::vector<uint64_t> windowsClassCopyMethodList(uint64_t cls);
@@ -140,6 +171,7 @@ uint64_t windowsObjectGetIndexedIvars(uint64_t object);
 uint64_t windowsObjectGetIvar(uint64_t object, uint64_t ivar);
 void windowsObjectSetIvar(uint64_t object, uint64_t ivar, uint64_t value);
 uint64_t windowsImpImplementationWithBlock(uint64_t block);
+uint64_t windowsGuestClassToken(uint64_t clsToken);
 
 }  // namespace mosaic::objc
 

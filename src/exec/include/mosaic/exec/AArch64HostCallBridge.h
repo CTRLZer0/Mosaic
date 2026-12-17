@@ -21,6 +21,8 @@
 
 namespace mosaic::exec {
 
+void dumpRecentHostCallServices();
+
 using AArch64HostCallHandler =
     std::function<core::Status(std::array<uint64_t, 8>& registers)>;
 using AArch64TypedHostCallHandler =

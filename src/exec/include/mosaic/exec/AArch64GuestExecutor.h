@@ -68,6 +68,10 @@ struct AArch64GuestServiceCallFrame {
     uint64_t stackPointer = 0;
     std::span<const AArch64GuestMemoryRegion> memory{};
     AArch64GuestMemoryMapper* memoryMapper = nullptr;
+    // True when `memory` is sorted by guestBase and regions do not overlap.
+    // Providers use this to binary-search the region list instead of scanning
+    // hundreds of image segments on every guest pointer access.
+    bool memorySortedDisjoint = false;
 };
 
 class AArch64GuestServiceDispatcher {

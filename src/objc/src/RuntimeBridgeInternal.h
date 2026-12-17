@@ -36,16 +36,28 @@ struct MethodDescriptor {
     uint64_t implementation = 0;
 };
 
+struct IvarLayoutDescriptor {
+    uint64_t offsetAddress = 0;
+    uint32_t alignment = 1;
+    uint32_t offset = 0;
+    uint32_t size = 0;
+    std::string name;
+    std::string type;
+};
+
 struct ClassDescriptor {
     uint64_t address = 0;
     uint64_t metaClassAddress = 0;
     uint64_t superclass = 0;
+    uint64_t classROAddress = 0;
     std::string name;
     std::vector<uint64_t> protocols;
     std::vector<MethodDescriptor> instanceMethods;
     std::vector<MethodDescriptor> classMethods;
+    std::vector<IvarLayoutDescriptor> ivarLayout;
     size_t methodCount = 0;
     size_t ivarCount = 0;
+    uint32_t instanceStart = 0;
     uint32_t instanceSize = 0;
     uint64_t loadImplementation = 0;
 };
@@ -61,6 +73,7 @@ struct CategoryDescriptor {
 };
 
 SEL registerSelectorName(std::string_view name);
+void rememberSelector(SEL selector);
 bool isRegisteredSelector(SEL selector);
 const char* selectorName(SEL selector);
 
@@ -75,6 +88,7 @@ struct ProtocolDescriptor {
     std::vector<MethodDescriptor> optionalClassMethods;
 };
 
+uint32_t readLittle32(std::span<const uint8_t> bytes, size_t offset);
 uint64_t readLittle64(std::span<const uint8_t> bytes, size_t offset);
 void writeLittle64(std::span<uint8_t> bytes, size_t offset, uint64_t value);
 core::Status runtimeOffset(const loader::MappedImage& image, uint64_t address, uint64_t size,

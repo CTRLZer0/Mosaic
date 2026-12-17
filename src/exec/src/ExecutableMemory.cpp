@@ -3,6 +3,8 @@
 #include <mosaic/exec/ScriptedRegions.h>
 #include <mosaic/platform/Memory.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -245,6 +247,13 @@ core::Status ExecutableMemory::applySegmentProtections(
 }
 
 void ExecutableMemory::release() {
+    if (address_ != nullptr && std::getenv("MOSAIC_TRACE_MEM") != nullptr) {
+        std::fprintf(stderr,
+                     "[MosaicExecRelease] addr=%p alloc=0x%zx image=0x%zx fileBacked=%d\n",
+                     address_, allocationSize_, imageSize_,
+                     fileBacked_ ? 1 : 0);
+        std::fflush(stderr);
+    }
     if (address_ != nullptr) {
         if (fileBacked_) {
             platform::unmapFile(address_, allocationSize_);

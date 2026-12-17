@@ -6,16 +6,32 @@
 
 #include <mosaic/codegen/AArch64Encoder.h>
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <new>
 #include <shared_mutex>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace mosaic::exec {
 namespace {
+
+constexpr size_t kRecentServiceCapacity = 2048;
+std::array<std::atomic<const char*>, kRecentServiceCapacity>
+    gRecentServiceNames{};
+std::array<std::atomic<uint64_t>, kRecentServiceCapacity>
+    gRecentServiceX0{};
+std::array<std::atomic<uint64_t>, kRecentServiceCapacity>
+    gRecentServiceX1{};
+std::array<std::atomic<uint64_t>, kRecentServiceCapacity>
+    gRecentServiceX2{};
+std::atomic<uint64_t> gRecentServiceCursor{0};
 
 core::Status invalid(std::string message) {
     return core::Status::error(core::StatusCode::InvalidFormat, std::move(message));
@@ -143,24 +159,46 @@ core::Status AArch64HostCallBridge::dispatch(
         return invalid("AArch64 host-call service is outside Mosaic bridge range");
     }
     const size_t index = static_cast<size_t>(service - kFirstService);
-    const char* trace = std::getenv("MOSAIC_TRACE_SERVICES");
-    const bool tracing = trace != nullptr && *trace != '\0';
+    static const bool tracing = [] {
+        const char* trace = std::getenv("MOSAIC_TRACE_SERVICES");
+        return trace != nullptr && *trace != '\0';
+    }();
+    static const bool recentTrace =
+        std::getenv("MOSAIC_TRACE_SERVICES_RECENT") != nullptr;
     AArch64TypedHostCallHandler handler;
     std::string identity;
+    const char* recentIdentity = nullptr;
     try {
         std::shared_lock lock(mutex_);
         if (index >= handlers_.size() || !handlers_[index]) {
             return invalid("AArch64 host-call service is not registered");
         }
         handler = handlers_[index];
-        if (tracing) {
+        if (tracing || recentTrace) {
             for (const auto& [name, slot] : identities_) {
-                if (slot == index) { identity = name; break; }
+                if (slot == index) {
+                    if (tracing) identity = name;
+                    if (recentTrace) recentIdentity = name.c_str();
+                    break;
+                }
             }
         }
     } catch (const std::bad_alloc&) {
         return core::Status::error(core::StatusCode::ResourceExhausted,
                                    "unable to snapshot AArch64 host-call handler");
+    }
+    if (recentTrace) {
+        const uint64_t cursor =
+            gRecentServiceCursor.fetch_add(1, std::memory_order_relaxed);
+        const size_t slot = cursor & (kRecentServiceCapacity - 1);
+        gRecentServiceNames[slot].store(recentIdentity,
+                                        std::memory_order_relaxed);
+        gRecentServiceX0[slot].store(frame.generalPurpose[0],
+                                     std::memory_order_relaxed);
+        gRecentServiceX1[slot].store(frame.generalPurpose[1],
+                                     std::memory_order_relaxed);
+        gRecentServiceX2[slot].store(frame.generalPurpose[2],
+                                     std::memory_order_relaxed);
     }
     if (tracing) {
         std::fprintf(stderr,
@@ -181,6 +219,37 @@ core::Status AArch64HostCallBridge::dispatch(
         std::fflush(stderr);
     }
     return status;
+}
+
+void dumpRecentHostCallServices() {
+    const uint64_t cursor =
+        gRecentServiceCursor.load(std::memory_order_relaxed);
+    std::fprintf(stderr, "[MosaicSvcRecent] cursor=%llu\n",
+                 static_cast<unsigned long long>(cursor));
+    const uint64_t count = std::min<uint64_t>(cursor, 120);
+    std::unordered_map<const char*, unsigned> counts;
+    for (uint64_t i = 0; i < count; ++i) {
+        const uint64_t index = cursor - count + i;
+        const size_t slot = index & (kRecentServiceCapacity - 1);
+        const char* name =
+            gRecentServiceNames[slot].load(std::memory_order_relaxed);
+        if (name == nullptr) continue;
+        ++counts[name];
+        std::fprintf(stderr, "  %s(0x%llx,0x%llx,0x%llx)\n",
+                     name,
+                     static_cast<unsigned long long>(
+                         gRecentServiceX0[slot].load(std::memory_order_relaxed)),
+                     static_cast<unsigned long long>(
+                         gRecentServiceX1[slot].load(std::memory_order_relaxed)),
+                     static_cast<unsigned long long>(
+                         gRecentServiceX2[slot].load(std::memory_order_relaxed)));
+    }
+    std::fprintf(stderr, "[MosaicSvcRecent] counts:");
+    for (const auto& [name, occurrences] : counts) {
+        std::fprintf(stderr, " %s=%u", name, occurrences);
+    }
+    std::fprintf(stderr, "\n");
+    std::fflush(stderr);
 }
 
 }  // namespace mosaic::exec

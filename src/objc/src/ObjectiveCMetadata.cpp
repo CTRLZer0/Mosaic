@@ -52,6 +52,16 @@ SEL registerSelectorName(std::string_view value) {
 #endif
 }
 
+void rememberSelector(SEL selector) {
+    if (selector == nullptr) return;
+#if defined(_WIN32) && defined(MOSAIC_USE_LIBOBJC2)
+    std::lock_guard lock(selectorRegistryMutex());
+    selectorRegistry().insert(selector);
+#else
+    (void)selector;
+#endif
+}
+
 bool isRegisteredSelector(SEL selector) {
     if (selector == nullptr) return false;
 #if defined(_WIN32) && defined(MOSAIC_USE_LIBOBJC2)
@@ -340,7 +350,63 @@ core::Status parseClass(const loader::MappedImage& image, uint64_t classAddress,
     if (!status) {
         return status;
     }
+    descriptor.classROAddress = classData;
+    descriptor.instanceStart = readLittle32(image.bytes(), classROOffset + 4);
     descriptor.instanceSize = readLittle32(image.bytes(), classROOffset + 8);
+    const uint64_t ivarsAddress =
+        readLittle64(image.bytes(), classROOffset + kClassROIvarsOffset);
+    if (ivarsAddress != 0) {
+        size_t ivarHeaderOffset = 0;
+        status = runtimeOffset(image, ivarsAddress, 8, ivarHeaderOffset,
+                               "Objective-C ivar list");
+        if (!status) return status;
+        const uint32_t ivarEntrySize = readLittle32(image.bytes(), ivarHeaderOffset);
+        const uint32_t ivarCount = readLittle32(image.bytes(), ivarHeaderOffset + 4);
+        if (ivarEntrySize < 32 || ivarCount > 0x10000U) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "Objective-C ivar list has an invalid size");
+        }
+        const uint64_t ivarBytes = 8ULL + static_cast<uint64_t>(ivarCount) * ivarEntrySize;
+        size_t ignoredIvarOffset = 0;
+        status = runtimeOffset(image, ivarsAddress, ivarBytes, ignoredIvarOffset,
+                               "Objective-C ivar list");
+        if (!status) return status;
+        descriptor.ivarLayout.reserve(ivarCount);
+        for (uint32_t index = 0; index < ivarCount; ++index) {
+            const size_t entryOffset =
+                ivarHeaderOffset + 8U + static_cast<size_t>(index) * ivarEntrySize;
+            const uint64_t offsetAddress = readLittle64(image.bytes(), entryOffset);
+            if (offsetAddress == 0) continue;
+            const uint32_t alignmentRaw = readLittle32(image.bytes(), entryOffset + 24);
+            uint32_t alignment = 8U;
+            if (alignmentRaw != 0xffffffffU && alignmentRaw < 16U) {
+                alignment = 1U << alignmentRaw;
+            }
+            if (alignment == 0) alignment = 1;
+            IvarLayoutDescriptor ivar;
+            ivar.offsetAddress = offsetAddress;
+            ivar.alignment = alignment;
+            ivar.size = readLittle32(image.bytes(), entryOffset + 28);
+            if (const auto offsetField =
+                    image.offsetForRuntimeAddress(offsetAddress, sizeof(uint32_t));
+                offsetField.has_value()) {
+                ivar.offset = readLittle32(image.bytes(), *offsetField);
+            }
+            const uint64_t nameAddress = readLittle64(image.bytes(), entryOffset + 8);
+            if (nameAddress != 0) {
+                status = guestString(image, nameAddress, ivar.name,
+                                     "Objective-C ivar name");
+                if (!status) return status;
+            }
+            const uint64_t typeAddress = readLittle64(image.bytes(), entryOffset + 16);
+            if (typeAddress != 0) {
+                status = guestString(image, typeAddress, ivar.type,
+                                     "Objective-C ivar type encoding");
+                if (!status) return status;
+            }
+            descriptor.ivarLayout.push_back(std::move(ivar));
+        }
+    }
     status = parseMethodList(
         image, readLittle64(image.bytes(), classROOffset + kClassROMethodsOffset),
         descriptor.instanceMethods);

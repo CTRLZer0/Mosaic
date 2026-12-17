@@ -16,6 +16,21 @@ struct ObjectiveCMethodResolution {
     uint64_t ownerClass = 0;
     std::string typeEncoding;
     bool classMethod = false;
+    // Nonzero when the implementation came from imp_implementationWithBlock.
+    // Guest code cannot execute the host libobjc2 block trampoline directly,
+    // so dispatch invokes the copied guest block through the translated bridge.
+    uint64_t blockImplementation = 0;
+    // True when this method is a synthetic handle for a selector serviced by
+    // the Windows Foundation/AppKit compatibility dispatch rather than a
+    // compiled guest method. dispatchSelector names the selector whose native
+    // behavior the synthetic method represents, so method swizzling can move
+    // that behavior to another selector.
+    bool hostDispatch = false;
+    uint64_t dispatchSelector = 0;
+    // True for the published return-zero/return-self placeholder stubs added
+    // by win32FoundationPrepareHostClass (manual dispatch owns those selectors).
+    bool hostStub = false;
+    uint64_t hostFallbackImplementation = 0;
 };
 
 struct ObjectiveCImageInfo {
