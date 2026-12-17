@@ -25,6 +25,7 @@ size_t alignUp(size_t value, size_t alignment) {
 }
 
 }  // namespace
+
 struct Win32GuestHeap::Impl {
     struct Block {
         size_t offset = 0;
@@ -35,11 +36,12 @@ struct Win32GuestHeap::Impl {
     uint8_t* base = nullptr;
     size_t capacity = 0;
     size_t pageSize = 4096;
+    bool fullyCommitted = false;
     mutable std::mutex mutex;
     std::vector<Block> blocks;
 
     bool commit(size_t offset, size_t size) {
-        if (size == 0) return true;
+        if (size == 0 || fullyCommitted) return true;
         const size_t first = offset & ~(pageSize - 1U);
         if (offset > (std::numeric_limits<size_t>::max)() - size) return false;
         const size_t end = alignUp(offset + size, pageSize);
@@ -67,7 +69,17 @@ core::Status Win32GuestHeap::initialize(size_t capacity) {
                                    "invalid Win32 page size or heap capacity");
     }
     capacity = alignUp(capacity, pageSize);
-    void* mapping = VirtualAlloc(nullptr, capacity, MEM_RESERVE, PAGE_NOACCESS);
+    // Commit the whole reservation up front. The guest heap is included as a
+    // translated memory region; leaving most of it PAGE_NOACCESS makes every
+    // guest memory access fail the all-regions-backed fast-path validation and
+    // forces a VirtualQuery on each load/store. Windows commits zero pages
+    // lazily, so this costs virtual commit charge rather than physical RAM.
+    void* mapping = VirtualAlloc(nullptr, capacity,
+                                 MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    bool fullyCommitted = mapping != nullptr;
+    if (mapping == nullptr) {
+        mapping = VirtualAlloc(nullptr, capacity, MEM_RESERVE, PAGE_NOACCESS);
+    }
     if (!mapping) {
         return core::Status::error(core::StatusCode::InternalError,
                                    "unable to reserve translated guest heap");
@@ -76,6 +88,7 @@ core::Status Win32GuestHeap::initialize(size_t capacity) {
     state->base = static_cast<uint8_t*>(mapping);
     state->capacity = capacity;
     state->pageSize = pageSize;
+    state->fullyCommitted = fullyCommitted;
     state->blocks.push_back({0, capacity, true});
     impl_ = std::move(state);
     return core::Status::ok();
@@ -91,7 +104,7 @@ uint64_t Win32GuestHeap::allocate(size_t size, size_t alignment) {
         if (aligned < block.offset || aligned - block.offset > block.size) continue;
         const size_t prefix = aligned - block.offset;
         if (size > block.size - prefix) continue;
-        if (!impl_->commit(aligned, size)) return 0;
+        if (!impl_->commit(aligned, size)) continue;
 
         std::vector<Impl::Block> replacement;
         if (prefix != 0) replacement.push_back({block.offset, prefix, true});

@@ -121,6 +121,14 @@ makeWin32LibSystemProviderState();
 std::shared_ptr<Win32LibSystemProviderState>
 win32LibSystemActiveProviderState();
 
+// True for the opaque libdispatch object handles (main/global queues, dispatch
+// tokens created by dispatch_queue_create/group/semaphore). Guests compiled
+// with OS_OBJECT_USE_OBJC retain and release these handles through the ObjC ARC
+// entry points even though Mosaic represents them as plain host tokens.
+bool win32LibSystemIsDispatchObject(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t object) noexcept;
+
 Win32LibSystemProviderData win32LibSystemProviderData(
     const std::shared_ptr<Win32LibSystemProviderState>& state) noexcept;
 
@@ -134,7 +142,8 @@ core::Status configureWin32LibSystemDynamicLoader(
 void configureWin32LibSystemProcessInfo(
     const std::shared_ptr<Win32LibSystemProviderState>& state,
     int* argumentCount, const char*** argumentValues, char** environment,
-    const char* programName, const void* machHeader) noexcept;
+    const char* programName, const char* executablePath,
+    const void* machHeader) noexcept;
 
 bool isWin32LibSystemInstallName(std::string_view installName) noexcept;
 
@@ -146,6 +155,14 @@ uint64_t win32LibSystemAllocateGuestMemory(
     size_t alignment = alignof(std::max_align_t));
 bool win32LibSystemReleaseGuestMemory(
     const std::shared_ptr<Win32LibSystemProviderState>& state, uint64_t address);
+
+// Opens/faults in a guest image through the configured dynamic guest loader.
+// Used by Foundation's NSBundle -load implementation so plug-in frameworks
+// actually register their Objective-C classes and run initializers.
+core::Status win32LibSystemOpenGuestImage(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t callerAddress,
+    std::string_view path, uint64_t mode, uint64_t& handle);
 
 // Blocks copied by guest code must live in guest-visible memory so the
 // translated block boundary and invoke pointer remain readable to the guest.

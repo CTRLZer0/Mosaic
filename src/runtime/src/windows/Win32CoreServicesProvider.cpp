@@ -627,6 +627,8 @@ uint64_t allocateSpotlightSlot(std::string_view symbol, uint64_t value) {
     auto* slot = new (std::nothrow) uint64_t(value);
     if (slot == nullptr) return 0;
     const auto address = reinterpret_cast<uint64_t>(slot);
+    mosaic::exec::registerHostReadableRange(address, sizeof(uint64_t));
+    mosaic::exec::registerHostWritableRange(address, sizeof(uint64_t));
     slots.emplace(std::string(symbol), address);
     return address;
 }

@@ -60,6 +60,8 @@ bool dataSlot(std::string_view symbol, uint64_t value, uint64_t& address) {
     auto* slot = new (std::nothrow) uint64_t(value);
     if (slot == nullptr) return false;
     address = reinterpret_cast<uint64_t>(slot);
+    mosaic::exec::registerHostReadableRange(address, sizeof(uint64_t));
+    mosaic::exec::registerHostWritableRange(address, sizeof(uint64_t));
     state.slotAddresses.emplace(key, address);
     return true;
 }
@@ -86,6 +88,8 @@ uint64_t swiftDataSymbol(std::string_view symbol) {
     auto* block = new (std::nothrow) uint8_t[kDescriptorSize]();
     if (block == nullptr) return 0;
     const uint64_t address = reinterpret_cast<uint64_t>(block);
+    mosaic::exec::registerHostReadableRange(address, kDescriptorSize);
+    mosaic::exec::registerHostWritableRange(address, kDescriptorSize);
     state.swiftDataSymbols.emplace(key, address);
     return address;
 }

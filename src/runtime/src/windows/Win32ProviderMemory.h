@@ -20,18 +20,43 @@
 
 namespace mosaic::runtime::detail {
 
+inline const exec::AArch64GuestMemoryRegion* findGuestRegion(
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t address,
+    size_t length, exec::GuestMemoryAccess required) noexcept {
+    const auto& regions = frame.memory;
+    const auto matches = [&](const exec::AArch64GuestMemoryRegion& region) {
+        if (region.hostBase == nullptr ||
+            !exec::hasAccess(region.access, required) ||
+            address < region.guestBase) {
+            return false;
+        }
+        const uint64_t offset = address - region.guestBase;
+        return offset <= region.size &&
+               length <= region.size - static_cast<size_t>(offset);
+    };
+    if (frame.memorySortedDisjoint && regions.size() > 8) {
+        const auto next = std::upper_bound(
+            regions.begin(), regions.end(), address,
+            [](uint64_t value, const exec::AArch64GuestMemoryRegion& region) {
+                return value < region.guestBase;
+            });
+        if (next == regions.begin()) return nullptr;
+        const auto& candidate = *(next - 1);
+        return matches(candidate) ? &candidate : nullptr;
+    }
+    for (const auto& region : regions) {
+        if (matches(region)) return &region;
+    }
+    return nullptr;
+}
+
 inline const uint8_t* readableGuestBytes(
     const exec::AArch64GuestServiceCallFrame& frame,
     uint64_t address, size_t length) noexcept {
-    for (const auto& region : frame.memory) {
-        if (region.hostBase == nullptr ||
-            !exec::hasAccess(region.access, exec::GuestMemoryAccess::Read) ||
-            address < region.guestBase) continue;
-        const uint64_t offset = address - region.guestBase;
-        if (offset > region.size || length > region.size - static_cast<size_t>(offset)) {
-            continue;
-        }
-        return region.hostBase + static_cast<size_t>(offset);
+    if (const auto* region = findGuestRegion(
+            frame, address, length, exec::GuestMemoryAccess::Read);
+        region != nullptr) {
+        return region->hostBase + static_cast<size_t>(address - region->guestBase);
     }
     if (exec::isHostReadableRange(address, length)) {
         return reinterpret_cast<const uint8_t*>(address);
@@ -42,20 +67,41 @@ inline const uint8_t* readableGuestBytes(
 inline uint8_t* writableGuestBytes(
     const exec::AArch64GuestServiceCallFrame& frame,
     uint64_t address, size_t length) noexcept {
-    for (const auto& region : frame.memory) {
-        if (region.hostBase == nullptr ||
-            !exec::hasAccess(region.access, exec::GuestMemoryAccess::Write) ||
-            address < region.guestBase) continue;
-        const uint64_t offset = address - region.guestBase;
-        if (offset > region.size || length > region.size - static_cast<size_t>(offset)) {
-            continue;
-        }
-        return region.hostBase + static_cast<size_t>(offset);
+    if (const auto* region = findGuestRegion(
+            frame, address, length, exec::GuestMemoryAccess::Write);
+        region != nullptr) {
+        return region->hostBase + static_cast<size_t>(address - region->guestBase);
     }
     if (exec::isHostWritableRange(address, length)) {
         return reinterpret_cast<uint8_t*>(address);
     }
     return nullptr;
+}
+
+inline std::string translateGuestHostPath(std::string path) {
+    // Foundation exposes POSIX-looking absolute paths for host drives
+    // (/C:/...), so translated Darwin guests satisfy DVTFilePath and other
+    // isAbsolutePath checks. Host Win32 file APIs consume the drive form.
+    if (path.size() >= 3 && path[0] == '/' &&
+        ((path[1] >= 'A' && path[1] <= 'Z') ||
+         (path[1] >= 'a' && path[1] <= 'z')) &&
+        path[2] == ':') {
+        path.erase(0, 1);
+    }
+    return path;
+}
+
+inline bool guestCStringLabelIsPath(std::string_view label) {
+    if (label.find("path") != std::string_view::npos) return true;
+    constexpr std::string_view kPathLabels[] = {
+        "rename source", "rename destination", "renameat source",
+        "renameat destination", "link source", "link destination",
+        "symlink target", "copyfile source", "copyfile destination",
+        "mktemp template", "glob pattern", "mkdirat"};
+    for (const auto candidate : kPathLabels) {
+        if (label == candidate) return true;
+    }
+    return false;
 }
 
 inline core::Status readGuestCString(
@@ -66,20 +112,25 @@ inline core::Status readGuestCString(
         return core::Status::error(core::StatusCode::InvalidArgument,
                                    std::string(label) + " is null");
     }
-    for (const auto& region : frame.memory) {
-        if (region.hostBase == nullptr ||
-            !exec::hasAccess(region.access, exec::GuestMemoryAccess::Read) ||
-            address < region.guestBase) continue;
-        const uint64_t offset = address - region.guestBase;
-        if (offset >= region.size) continue;
-        const size_t available = region.size - static_cast<size_t>(offset);
-        const size_t limit = std::min(available, maximumLength);
-        const auto* start = reinterpret_cast<const char*>(
-            region.hostBase + static_cast<size_t>(offset));
-        const void* end = std::memchr(start, '\0', limit);
-        if (end == nullptr) break;
-        out.assign(start, static_cast<const char*>(end));
-        return core::Status::ok();
+    const auto* region = findGuestRegion(
+        frame, address, 1, exec::GuestMemoryAccess::Read);
+    if (region != nullptr) {
+        const uint64_t offset = address - region->guestBase;
+        if (offset < region->size) {
+            const size_t available =
+                region->size - static_cast<size_t>(offset);
+            const size_t limit = std::min(available, maximumLength);
+            const auto* start = reinterpret_cast<const char*>(
+                region->hostBase + static_cast<size_t>(offset));
+            if (const void* end = std::memchr(start, '\0', limit);
+                end != nullptr) {
+                out.assign(start, static_cast<const char*>(end));
+                if (guestCStringLabelIsPath(label)) {
+                    out = translateGuestHostPath(std::move(out));
+                }
+                return core::Status::ok();
+            }
+        }
     }
     return core::Status::error(core::StatusCode::InvalidFormat,
                                std::string(label) + " is outside readable guest memory");
@@ -90,22 +141,16 @@ inline bool nextReadableGuestChunk(const exec::AArch64GuestServiceCallFrame& fra
                                    size_t& length) noexcept {
     bytes = nullptr;
     length = 0;
-    for (const auto& region : frame.memory) {
-        if (region.hostBase == nullptr ||
-            !exec::hasAccess(region.access, exec::GuestMemoryAccess::Read) ||
-            address < region.guestBase)
-            continue;
-        const uint64_t offset64 = address - region.guestBase;
-        if (offset64 >= region.size)
-            continue;
-        const size_t offset = static_cast<size_t>(offset64);
-        length = std::min(maximumLength, region.size - offset);
-        if (length == 0)
-            return false;
-        bytes = region.hostBase + offset;
-        return true;
-    }
-    return false;
+    const auto* region = findGuestRegion(
+        frame, address, 1, exec::GuestMemoryAccess::Read);
+    if (region == nullptr) return false;
+    const uint64_t offset64 = address - region->guestBase;
+    if (offset64 >= region->size) return false;
+    const size_t offset = static_cast<size_t>(offset64);
+    length = std::min(maximumLength, region->size - offset);
+    if (length == 0) return false;
+    bytes = region->hostBase + offset;
+    return true;
 }
 
 inline bool checkedGuestRelativeAddress(uint64_t base, size_t fieldOffset, int64_t delta,

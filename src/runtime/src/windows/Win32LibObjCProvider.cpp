@@ -10,6 +10,7 @@
 #include <Windows.h>
 
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -131,6 +132,49 @@ uint64_t variantObjectArgument(
     return 0;
 }
 
+bool readGuestPropertySlot(
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t object,
+    intptr_t offset, bool atomic, uint64_t& result) {
+    if (offset < 0) return false;
+    const uint64_t address =
+        object + static_cast<uint64_t>(offset);
+    if (address < object || address > UINT64_MAX - sizeof(uint64_t)) {
+        return false;
+    }
+    const auto* bytes =
+        readableGuestBytes(frame, address, sizeof(uint64_t));
+    if (bytes == nullptr) return false;
+    if (atomic && (address & (alignof(uint64_t) - 1U)) == 0) {
+        result = std::atomic_ref<uint64_t>(
+            *reinterpret_cast<uint64_t*>(const_cast<uint8_t*>(bytes)))
+            .load(std::memory_order_acquire);
+    } else {
+        std::memcpy(&result, bytes, sizeof(result));
+    }
+    return true;
+}
+
+bool writeGuestPropertySlot(
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t object,
+    intptr_t offset, uint64_t value) {
+    if (offset < 0) return false;
+    const uint64_t address =
+        object + static_cast<uint64_t>(offset);
+    if (address < object || address > UINT64_MAX - sizeof(uint64_t)) {
+        return false;
+    }
+    auto* bytes = writableGuestBytes(frame, address, sizeof(uint64_t));
+    if (bytes == nullptr) return false;
+    if ((address & (alignof(uint64_t) - 1U)) == 0) {
+        std::atomic_ref<uint64_t>(
+            *reinterpret_cast<uint64_t*>(bytes))
+            .store(value, std::memory_order_release);
+    } else {
+        std::memcpy(bytes, &value, sizeof(value));
+    }
+    return true;
+}
+
 uint64_t allocateProviderObject(const appkit::AppKitCompat& appKit,
                                 uint64_t classToken) {
     uint64_t object = 0;
@@ -161,6 +205,24 @@ core::Status dispatchInitializer(exec::AArch64GuestServiceCallFrame& frame,
             method.has_value()) {
             frame.scratch16 = method->implementation;
             return core::Status::ok();
+        }
+        // Guest-class instances now live in translated guest memory. Resolve
+        // their -init override through the guest class metadata so tail-calling
+        // objc_alloc_init/objc_opt_new still invokes the guest initializer.
+        if (const auto* bytes = readableGuestBytes(
+                frame, frame.generalPurpose[0], sizeof(uint64_t));
+            bytes != nullptr) {
+            uint64_t cls = 0;
+            std::memcpy(&cls, bytes, sizeof(cls));
+            if (cls != 0) {
+                if (const auto method = objc::resolveMethod(
+                        cls, frame.generalPurpose[1], false);
+                    method.has_value() && method->implementation != 0 &&
+                    method->blockImplementation == 0) {
+                    frame.scratch16 = method->implementation;
+                    return core::Status::ok();
+                }
+            }
         }
     }
     frame.scratch16 = frame.linkRegister;
@@ -239,6 +301,17 @@ core::Status bindWin32LibObjCProviderCall(
             status = objc::addWindowsGuestMethod(
                 reinterpret_cast<void*>(frame.generalPurpose[0]),
                 frame.generalPurpose[1], frame.generalPurpose[2], types, added);
+            if (!status) {
+                char extra[128]{};
+                std::snprintf(
+                    extra, sizeof(extra), " [lr=0x%llx cls=0x%llx sel=0x%llx imp=0x%llx]",
+                    static_cast<unsigned long long>(frame.linkRegister),
+                    static_cast<unsigned long long>(frame.generalPurpose[0]),
+                    static_cast<unsigned long long>(frame.generalPurpose[1]),
+                    static_cast<unsigned long long>(frame.generalPurpose[2]));
+                return core::Status::error(status.code,
+                                           status.message + extra);
+            }
             frame.generalPurpose[0] = added ? 1U : 0U;
             return status;
         }, guestAddress);
@@ -275,14 +348,34 @@ core::Status bindWin32LibObjCProviderCall(
     if (symbol == "objc_alloc_init" || symbol == "objc_opt_new") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [&appKit](auto& frame) {
             const uint64_t classToken = frame.generalPurpose[0];
+            if (classToken == 0) {
+                // Apple's objc_alloc_init/objc_opt_new return nil for a nil
+                // class argument instead of trapping.
+                // This binding is a tail-call trampoline (svc + br x16), so
+                // every return path must point x16 at the guest return address.
+                frame.generalPurpose[0] = 0;
+                frame.scratch16 = frame.linkRegister;
+                return core::Status::ok();
+            }
             const uint64_t object = allocateProviderObject(appKit, classToken);
             if (object == 0) {
                 std::string className;
                 (void)objc::windowsRuntimeClassName(classToken, className);
+                std::string imagePath;
+                const bool haveImagePath =
+                    objc::windowsClassImagePath(classToken, imagePath);
+                char extra[256]{};
+                std::snprintf(
+                    extra, sizeof(extra),
+                    " [cls=0x%llx lr=0x%llx image=%s]",
+                    static_cast<unsigned long long>(classToken),
+                    static_cast<unsigned long long>(frame.linkRegister),
+                    haveImagePath ? imagePath.c_str() : "?");
                 return core::Status::error(
                     core::StatusCode::Unsupported,
                     "objc_alloc_init class is not allocatable on Win32: " +
-                    (className.empty() ? std::string("<unknown>") : className));
+                    (className.empty() ? std::string("<unknown>") : className) +
+                    extra);
             }
             frame.generalPurpose[0] = object;
             return dispatchInitializer(frame, appKit);
@@ -339,12 +432,14 @@ core::Status bindWin32LibObjCProviderCall(
         }, guestAddress);
     }
     if (symbol == "objc_retainAutoreleaseReturnValue") {
-        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [systemState](auto& frame) {
             const uint64_t object = frame.generalPurpose[0];
             const uint64_t result =
                 objc::retainAutoreleaseReturnWindowsObject(object);
             frame.generalPurpose[0] =
-                (result == 0 && isReadableGuestObject(frame, object))
+                (result == 0 &&
+                 (isReadableGuestObject(frame, object) ||
+                  win32LibSystemIsDispatchObject(systemState, object)))
                     ? object
                     : result;
             return core::Status::ok();
@@ -353,36 +448,75 @@ core::Status bindWin32LibObjCProviderCall(
     if (symbol == "objc_storeStrong") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
             const uint64_t location = frame.generalPurpose[0];
-            if (location != 0 && writableGuestBytes(frame, location, sizeof(uint64_t)) == nullptr) {
-                return core::Status::error(core::StatusCode::InvalidFormat,
-                                           "objc_storeStrong location is unmapped");
+            uint64_t oldValue = 0;
+            if (location != 0) {
+                auto* slot = writableGuestBytes(frame, location, sizeof(uint64_t));
+                if (slot == nullptr) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "objc_storeStrong location is unmapped");
+                }
+                std::memcpy(&oldValue, slot, sizeof(oldValue));
             }
-            objc::storeWindowsStrongObject(location, frame.generalPurpose[1]);
+            uint64_t newValue = frame.generalPurpose[1];
+            uint64_t retained = 0;
+            if (newValue != 0 &&
+                objc::retainWindowsHostObject(newValue, retained)) {
+                newValue = retained;
+            }
+            if (location != 0) {
+                auto* slot = writableGuestBytes(frame, location, sizeof(uint64_t));
+                if (slot == nullptr) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "objc_storeStrong location is unmapped");
+                }
+                std::memcpy(slot, &newValue, sizeof(newValue));
+            }
+            if (oldValue != 0 && oldValue != newValue) {
+                (void)objc::releaseWindowsHostObject(oldValue);
+            }
             return core::Status::ok();
         }, guestAddress);
     }
-    if (symbol == "objc_storeWeak") {
-        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+    if (symbol == "objc_storeWeak" || symbol == "objc_initWeak") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [symbol](auto& frame) {
             const uint64_t location = frame.generalPurpose[0];
-            if (location != 0 && writableGuestBytes(frame, location, sizeof(uint64_t)) == nullptr) {
-                return core::Status::error(core::StatusCode::InvalidFormat,
-                                           "objc_storeWeak location is unmapped");
+            const uint64_t object = frame.generalPurpose[1];
+            if (location != 0) {
+                auto* slot = writableGuestBytes(frame, location,
+                                                sizeof(uint64_t));
+                if (slot == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "objc_storeWeak location is unmapped");
+                }
+                std::memcpy(slot, &object, sizeof(object));
             }
-            uint64_t result = 0;
-            objc::storeWindowsWeakObject(location, frame.generalPurpose[1], result);
-            frame.generalPurpose[0] = result;
+            frame.generalPurpose[0] =
+                symbol == "objc_initWeak" ? location : object;
             return core::Status::ok();
         }, guestAddress);
     }
     if (symbol == "objc_loadWeakRetained") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
             const uint64_t location = frame.generalPurpose[0];
-            if (location != 0 && readableGuestBytes(frame, location, sizeof(uint64_t)) == nullptr) {
-                return core::Status::error(core::StatusCode::InvalidFormat,
-                                           "objc_loadWeakRetained location is unmapped");
-            }
             uint64_t result = 0;
-            objc::loadWindowsWeakObject(location, result);
+            if (location != 0) {
+                const auto* slot = readableGuestBytes(
+                    frame, location, sizeof(uint64_t));
+                if (slot == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "objc_loadWeakRetained location is unmapped");
+                }
+                std::memcpy(&result, slot, sizeof(result));
+            }
+            if (result != 0) {
+                uint64_t retained = 0;
+                if (objc::retainWindowsHostObject(result, retained)) {
+                    result = retained;
+                }
+            }
             frame.generalPurpose[0] = result;
             return core::Status::ok();
         }, guestAddress);
@@ -390,20 +524,63 @@ core::Status bindWin32LibObjCProviderCall(
     if (symbol == "objc_destroyWeak") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
             const uint64_t location = frame.generalPurpose[0];
-            if (location != 0 && writableGuestBytes(frame, location, sizeof(uint64_t)) == nullptr) {
-                return core::Status::error(core::StatusCode::InvalidFormat,
-                                           "objc_destroyWeak location is unmapped");
+            if (location != 0) {
+                auto* slot = writableGuestBytes(frame, location,
+                                                sizeof(uint64_t));
+                if (slot == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "objc_destroyWeak location is unmapped");
+                }
+                const uint64_t zero = 0;
+                std::memcpy(slot, &zero, sizeof(zero));
             }
-            objc::destroyWindowsWeakObject(location);
+            return core::Status::ok();
+        }, guestAddress);
+    }
+    if (symbol == "objc_copyWeak" || symbol == "objc_moveWeak") {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge,
+            [symbol](auto& frame) {
+            const uint64_t destination = frame.generalPurpose[0];
+            const uint64_t source = frame.generalPurpose[1];
+            if (destination != 0 && source != 0) {
+                const auto* sourceSlot = readableGuestBytes(
+                    frame, source, sizeof(uint64_t));
+                auto* destinationSlot = writableGuestBytes(
+                    frame, destination, sizeof(uint64_t));
+                if (sourceSlot == nullptr || destinationSlot == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "objc weak reference copy location is unmapped");
+                }
+                uint64_t value = 0;
+                std::memcpy(&value, sourceSlot, sizeof(value));
+                std::memcpy(destinationSlot, &value, sizeof(value));
+                if (symbol == "objc_moveWeak") {
+                    const uint64_t zero = 0;
+                    auto* sourceWritable = writableGuestBytes(
+                        frame, source, sizeof(uint64_t));
+                    if (sourceWritable != nullptr) {
+                        std::memcpy(sourceWritable, &zero, sizeof(zero));
+                    }
+                }
+            }
+            frame.generalPurpose[0] = 0;
             return core::Status::ok();
         }, guestAddress);
     }
     if (symbol == "objc_setProperty_nonatomic_copy") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            const uint64_t object = frame.generalPurpose[0];
+            const uint64_t value = frame.generalPurpose[2];
+            const auto offset =
+                static_cast<intptr_t>(static_cast<int64_t>(frame.generalPurpose[3]));
             if (!objc::setWindowsHostPropertyNonatomicCopy(
-                    frame.generalPurpose[0], frame.generalPurpose[1],
-                    frame.generalPurpose[2], static_cast<ptrdiff_t>(frame.generalPurpose[3]))) {
-                return unsupportedObject("objc_setProperty_nonatomic_copy");
+                    object, frame.generalPurpose[1], value, offset)) {
+                if (object != 0 &&
+                    !writeGuestPropertySlot(frame, object, offset, value)) {
+                    return unsupportedObject("objc_setProperty_nonatomic_copy");
+                }
             }
             return core::Status::ok();
         }, guestAddress);
@@ -475,17 +652,20 @@ core::Status bindWin32LibObjCProviderCall(
         symbol == "objc_setProperty_nonatomic") {
         const bool atomic = symbol == "objc_setProperty_atomic";
         return bindWin32ProviderCall("libobjc", symbolName, bridge,
-            [atomic](auto& frame) {
+            [atomic, symbol](auto& frame) {
+                const uint64_t object = frame.generalPurpose[0];
+                const uint64_t value = frame.generalPurpose[2];
+                const auto offset = static_cast<intptr_t>(
+                    static_cast<int64_t>(frame.generalPurpose[3]));
                 const bool stored = atomic
                     ? objc::setWindowsHostPropertyAtomicCopy(
-                          frame.generalPurpose[0], frame.generalPurpose[1],
-                          frame.generalPurpose[2],
-                          static_cast<ptrdiff_t>(frame.generalPurpose[3]))
+                          object, frame.generalPurpose[1], value, offset)
                     : objc::setWindowsHostPropertyNonatomicCopy(
-                          frame.generalPurpose[0], frame.generalPurpose[1],
-                          frame.generalPurpose[2],
-                          static_cast<ptrdiff_t>(frame.generalPurpose[3]));
-                (void)stored;
+                          object, frame.generalPurpose[1], value, offset);
+                if (!stored && object != 0 &&
+                    !writeGuestPropertySlot(frame, object, offset, value)) {
+                    return unsupportedObject(symbol);
+                }
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }, guestAddress);
@@ -557,6 +737,7 @@ core::Status bindWin32LibObjCProviderCall(
             }, guestAddress);
     }
     if (symbol == "class_copyMethodList" ||
+        symbol == "class_copyIvarList" ||
         symbol == "class_copyPropertyList" ||
         symbol == "class_copyProtocolList") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge,
@@ -564,6 +745,8 @@ core::Status bindWin32LibObjCProviderCall(
                 std::vector<uint64_t> items;
                 if (symbol == "class_copyMethodList")
                     items = objc::windowsClassCopyMethodList(frame.generalPurpose[0]);
+                else if (symbol == "class_copyIvarList")
+                    items = objc::windowsClassCopyIvarList(frame.generalPurpose[0]);
                 else if (symbol == "class_copyPropertyList")
                     items = objc::windowsClassCopyPropertyList(frame.generalPurpose[0]);
                 else
@@ -807,26 +990,69 @@ core::Status bindWin32LibObjCProviderCall(
     if (symbol == "object_getIvar") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge,
             [](auto& frame) {
-                frame.generalPurpose[0] = objc::windowsObjectGetIvar(
-                    frame.generalPurpose[0], frame.generalPurpose[1]);
+                const uint64_t object = frame.generalPurpose[0];
+                const uint64_t ivar = frame.generalPurpose[1];
+                uint64_t offset = 0;
+                if (objc::windowsGuestIvarOffset(ivar, offset)) {
+                    uint64_t value = 0;
+                    if (const auto* bytes = readableGuestBytes(
+                            frame, object + offset, sizeof(value));
+                        bytes != nullptr) {
+                        std::memcpy(&value, bytes, sizeof(value));
+                    }
+                    frame.generalPurpose[0] = value;
+                    return core::Status::ok();
+                }
+                frame.generalPurpose[0] = objc::windowsObjectGetIvar(object, ivar);
                 return core::Status::ok();
             }, guestAddress);
     }
     if (symbol == "object_setIvar") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge,
             [](auto& frame) {
-                objc::windowsObjectSetIvar(frame.generalPurpose[0],
-                                           frame.generalPurpose[1],
-                                           frame.generalPurpose[2]);
+                const uint64_t object = frame.generalPurpose[0];
+                const uint64_t ivar = frame.generalPurpose[1];
+                uint64_t offset = 0;
+                if (objc::windowsGuestIvarOffset(ivar, offset)) {
+                    auto* bytes = writableGuestBytes(
+                        frame, object + offset, sizeof(uint64_t));
+                    if (bytes == nullptr) {
+                        return core::Status::error(
+                            core::StatusCode::InvalidFormat,
+                            "object_setIvar target is outside writable memory");
+                    }
+                    const uint64_t value = frame.generalPurpose[2];
+                    std::memcpy(bytes, &value, sizeof(value));
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                objc::windowsObjectSetIvar(
+                    object, ivar, frame.generalPurpose[2]);
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }, guestAddress);
     }
     if (symbol == "imp_implementationWithBlock") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge,
-            [](auto& frame) {
+            [systemState](auto& frame) {
+                const uint64_t block = frame.generalPurpose[0];
+                if (block == 0) {
+                    frame.generalPurpose[0] = 0;
+                    return core::Status::ok();
+                }
+                uint64_t retained = block;
+                if (systemState &&
+                    readableGuestBytes(frame, block, 32) != nullptr) {
+                    const auto status = win32LibSystemCopyGuestBlock(
+                        systemState, frame, block, retained);
+                    if (!status) return status;
+                } else {
+                    retained = reinterpret_cast<uint64_t>(
+                        objc::copyWindowsBlock(
+                            reinterpret_cast<const void*>(block)));
+                }
                 frame.generalPurpose[0] =
-                    objc::windowsImpImplementationWithBlock(frame.generalPurpose[0]);
+                    objc::windowsImpImplementationWithBlock(retained);
                 return core::Status::ok();
             }, guestAddress);
     }
@@ -890,11 +1116,12 @@ core::Status bindWin32LibObjCProviderCall(
         }, guestAddress);
     }
     if (symbol == "objc_autorelease") {
-        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [systemState](auto& frame) {
             const uint64_t object = frame.generalPurpose[0];
             uint64_t result = 0;
             if (!objc::autoreleaseWindowsHostObject(object, result)) {
-                if (!isReadableGuestObject(frame, object)) {
+                if (!isReadableGuestObject(frame, object) &&
+                    !win32LibSystemIsDispatchObject(systemState, object)) {
                     return unsupportedObject("objc_autorelease");
                 }
                 result = object;
@@ -960,31 +1187,50 @@ core::Status bindWin32LibObjCProviderCall(
     if (symbol == "objc_getProperty") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
             uint64_t result = 0;
+            const uint64_t object = frame.generalPurpose[0];
+            const auto offset = static_cast<intptr_t>(
+                static_cast<int64_t>(frame.generalPurpose[2]));
             if (!objc::getWindowsHostProperty(
-                    frame.generalPurpose[0], frame.generalPurpose[1],
-                    static_cast<ptrdiff_t>(frame.generalPurpose[2]),
-                    frame.generalPurpose[3] != 0, result))
-                return unsupportedObject("objc_getProperty");
+                    object, frame.generalPurpose[1], offset,
+                    frame.generalPurpose[3] != 0, result)) {
+                if (object != 0 &&
+                    !readGuestPropertySlot(frame, object, offset,
+                                           frame.generalPurpose[3] != 0,
+                                           result)) {
+                    return unsupportedObject("objc_getProperty");
+                }
+            }
             frame.generalPurpose[0] = result;
             return core::Status::ok();
         }, guestAddress);
     }
     if (symbol == "objc_setProperty_atomic_copy") {
         return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+            const uint64_t object = frame.generalPurpose[0];
+            const uint64_t value = frame.generalPurpose[2];
+            const auto offset = static_cast<intptr_t>(
+                static_cast<int64_t>(frame.generalPurpose[3]));
             if (!objc::setWindowsHostPropertyAtomicCopy(
-                    frame.generalPurpose[0], frame.generalPurpose[1],
-                    frame.generalPurpose[2], static_cast<ptrdiff_t>(frame.generalPurpose[3])))
-                return unsupportedObject("objc_setProperty_atomic_copy");
+                    object, frame.generalPurpose[1], value, offset)) {
+                if (object != 0 &&
+                    !writeGuestPropertySlot(frame, object, offset, value)) {
+                    return unsupportedObject("objc_setProperty_atomic_copy");
+                }
+            }
             return core::Status::ok();
         }, guestAddress);
     }
 
     if (symbol == "objc_retain" ||
         symbol == "objc_retainAutoreleasedReturnValue") {
-        return bindWin32ProviderCall("libobjc", symbolName, bridge, [symbol](auto& frame) {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [symbol, systemState](auto& frame) {
             const uint64_t object = frame.generalPurpose[0];
             uint64_t result = 0;
             if (!objc::retainWindowsHostObject(object, result)) {
+                if (win32LibSystemIsDispatchObject(systemState, object)) {
+                    frame.generalPurpose[0] = object;
+                    return core::Status::ok();
+                }
                 if (!isReadableGuestObject(frame, object)) {
                     char detail[400]{};
                     uint64_t probes[2]{};
@@ -997,8 +1243,14 @@ core::Status bindWin32LibObjCProviderCall(
                         (void)objc::windowsRuntimeClassName(probes[0], isaName);
                     }
                     std::snprintf(detail, sizeof(detail),
-                                  " [objc object=%#llx mem=%d/%llu:%#llx,%#llx isaClass=%s]",
+                                  " [objc object=%#llx lr=%#llx sp=%#llx x19=%#llx x20=%#llx mem=%d/%llu:%#llx,%#llx isaClass=%s]",
                                   static_cast<unsigned long long>(object),
+                                  static_cast<unsigned long long>(frame.linkRegister),
+                                  static_cast<unsigned long long>(frame.stackPointer),
+                                  static_cast<unsigned long long>(
+                                      frame.calleeSavedGeneralPurpose[0]),
+                                  static_cast<unsigned long long>(
+                                      frame.calleeSavedGeneralPurpose[1]),
                                   static_cast<int>(readable),
                                   static_cast<unsigned long long>(readBytes),
                                   static_cast<unsigned long long>(probes[0]),
@@ -1016,10 +1268,14 @@ core::Status bindWin32LibObjCProviderCall(
         }, guestAddress);
     }
     if (symbol == "objc_claimAutoreleasedReturnValue") {
-        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [systemState](auto& frame) {
             const uint64_t object = frame.generalPurpose[0];
             uint64_t result = 0;
             if (!objc::autoreleaseReturnWindowsHostObject(object, result)) {
+                if (win32LibSystemIsDispatchObject(systemState, object)) {
+                    frame.generalPurpose[0] = object;
+                    return core::Status::ok();
+                }
                 if (!isReadableGuestObject(frame, object)) {
                     char detail[512]{};
                     uint64_t lowerBase = 0;
@@ -1084,11 +1340,12 @@ core::Status bindWin32LibObjCProviderCall(
         }, guestAddress);
     }
     if (symbol == "objc_retainAutorelease") {
-        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [systemState](auto& frame) {
             const uint64_t object = frame.generalPurpose[0];
             uint64_t result = 0;
             if (!objc::retainAutoreleaseWindowsHostObject(object, result)) {
-                if (!isReadableGuestObject(frame, object)) {
+                if (!isReadableGuestObject(frame, object) &&
+                    !win32LibSystemIsDispatchObject(systemState, object)) {
                     return unsupportedObject("objc_retainAutorelease");
                 }
                 result = object;
@@ -1098,11 +1355,12 @@ core::Status bindWin32LibObjCProviderCall(
         }, guestAddress);
     }
     if (symbol == "objc_autoreleaseReturnValue") {
-        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [systemState](auto& frame) {
             const uint64_t object = frame.generalPurpose[0];
             uint64_t result = 0;
             if (!objc::autoreleaseReturnWindowsHostObject(object, result)) {
-                if (!isReadableGuestObject(frame, object)) {
+                if (!isReadableGuestObject(frame, object) &&
+                    !win32LibSystemIsDispatchObject(systemState, object)) {
                     return unsupportedObject("objc_autoreleaseReturnValue");
                 }
                 result = object;
@@ -1112,10 +1370,11 @@ core::Status bindWin32LibObjCProviderCall(
         }, guestAddress);
     }
     if (symbol == "objc_release") {
-        return bindWin32ProviderCall("libobjc", symbolName, bridge, [](auto& frame) {
+        return bindWin32ProviderCall("libobjc", symbolName, bridge, [systemState](auto& frame) {
             const uint64_t object = frame.generalPurpose[0];
             if (!objc::releaseWindowsHostObject(object) &&
-                !isReadableGuestObject(frame, object)) {
+                !isReadableGuestObject(frame, object) &&
+                !win32LibSystemIsDispatchObject(systemState, object)) {
                 return unsupportedObject("objc_release");
             }
             return core::Status::ok();
@@ -1125,12 +1384,13 @@ core::Status bindWin32LibObjCProviderCall(
         unsigned variantRegister = 0;
         if (parseRegisterVariant(symbol, "objc_retain_x", variantRegister)) {
             return bindWin32ProviderCall("libobjc", symbolName, bridge,
-                [symbol, variantRegister](auto& frame) {
+                [symbol, variantRegister, systemState](auto& frame) {
                     const uint64_t object =
                         variantObjectArgument(frame, variantRegister);
                     uint64_t result = 0;
                     if (!objc::retainWindowsHostObject(object, result)) {
-                        if (!isReadableGuestObject(frame, object)) {
+                        if (!isReadableGuestObject(frame, object) &&
+                            !win32LibSystemIsDispatchObject(systemState, object)) {
                             return unsupportedObject(symbol);
                         }
                         result = object;
@@ -1141,11 +1401,12 @@ core::Status bindWin32LibObjCProviderCall(
         }
         if (parseRegisterVariant(symbol, "objc_release_x", variantRegister)) {
             return bindWin32ProviderCall("libobjc", symbolName, bridge,
-                [symbol, variantRegister](auto& frame) {
+                [symbol, variantRegister, systemState](auto& frame) {
                     const uint64_t object =
                         variantObjectArgument(frame, variantRegister);
                     if (!objc::releaseWindowsHostObject(object) &&
-                        !isReadableGuestObject(frame, object)) {
+                        !isReadableGuestObject(frame, object) &&
+                        !win32LibSystemIsDispatchObject(systemState, object)) {
                         return unsupportedObject(symbol);
                     }
                     return core::Status::ok();

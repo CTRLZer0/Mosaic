@@ -106,6 +106,8 @@ std::string_view bareSymbol(std::string_view symbol) {
     return symbol;
 }
 
+std::string darwinAbsolutePathFromHost(std::string path);
+
 struct UInt128Value {
     uint64_t low = 0;
     uint64_t high = 0;
@@ -382,6 +384,14 @@ struct Win32LibSystemProviderState {
     DispatchToken mallocZoneAny{};
     uint64_t nextDispatchToken = 0x51510001ULL;
     uint64_t nextSignpostId = 1;
+    std::unordered_map<uint64_t, std::string> dispatchQueueLabels;
+    std::unordered_map<uint64_t, uint64_t> dispatchQueueLabelPointers;
+    std::unordered_map<uint64_t, std::unordered_map<uint64_t, uint64_t>>
+        dispatchSpecifics;
+    std::unordered_map<uint64_t, uint64_t> dispatchQueueTargets;
+    std::unordered_map<uint64_t, uint64_t> dispatchSourceHandlers;
+    std::unordered_map<uint64_t, uint64_t> dispatchSourceCancelHandlers;
+    std::unordered_map<uint64_t, uint64_t> dispatchSourceQueues;
     // Darwin `__error()` returns a pointer to this slot. A single process-wide
     // slot is sufficient until the guest observes errno from more than one
     // Swift runtime thread at a time; callers only read it after a failure.
@@ -394,6 +404,7 @@ struct Win32LibSystemProviderState {
     uint64_t machHeaderAddress = 0;
     char** environValue = nullptr;
     const char* programNameValue = nullptr;
+    const char* executablePathValue = nullptr;
     uint32_t mainThreadId = 0;
     std::unordered_map<uint64_t, std::shared_ptr<std::mutex>> unfairLocks;
     std::unordered_map<uint64_t, std::shared_ptr<std::recursive_mutex>>
@@ -514,6 +525,166 @@ core::Status bindFwrite(std::string_view identity,
     }, guestAddress);
 }
 
+// Formats the integer/string subset of Darwin printf used by diagnostics and
+// NSLog-style call sites. Varargs arrive in the remaining general-purpose
+// registers; reads past x7 yield an empty placeholder instead of guessing.
+std::string formatGuestPrintf(
+    const exec::AArch64GuestServiceCallFrame& frame,
+    std::string_view format, uint64_t firstArgumentAddress) {
+    std::string out;
+    out.reserve(format.size() + 32);
+    size_t nextArgument = 0;
+    // Darwin's arm64 ABI passes variadic arguments on the stack rather than in
+    // x1-x7; each argument occupies an 8-byte stack slot.
+    const auto takeArgument = [&]() -> uint64_t {
+        const uint64_t address =
+            firstArgumentAddress + static_cast<uint64_t>(nextArgument) * 8U;
+        ++nextArgument;
+        if (firstArgumentAddress == 0) return 0;
+        if (const auto* bytes = readableGuestBytes(frame, address, 8);
+            bytes != nullptr) {
+            uint64_t value = 0;
+            std::memcpy(&value, bytes, sizeof(value));
+            return value;
+        }
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQuery(reinterpret_cast<const void*>(address), &info,
+                         sizeof(info)) != 0 &&
+            info.State == MEM_COMMIT &&
+            (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0) {
+            uint64_t value = 0;
+            std::memcpy(&value, reinterpret_cast<const void*>(address),
+                        sizeof(value));
+            return value;
+        }
+        return 0;
+    };
+    for (size_t index = 0; index < format.size();) {
+        if (format[index] != '%') {
+            out.push_back(format[index++]);
+            continue;
+        }
+        if (index + 1 < format.size() && format[index + 1] == '%') {
+            out.push_back('%');
+            index += 2;
+            continue;
+        }
+        const size_t specStart = index;
+        size_t cursor = index + 1;
+        while (cursor < format.size() &&
+               std::strchr("-+ #0'", format[cursor]) != nullptr) {
+            ++cursor;
+        }
+        if (cursor < format.size() && format[cursor] == '*') {
+            (void)takeArgument();
+            ++cursor;
+        } else {
+            while (cursor < format.size() &&
+                   std::isdigit(static_cast<unsigned char>(format[cursor]))) {
+                ++cursor;
+            }
+        }
+        if (cursor < format.size() && format[cursor] == '.') {
+            ++cursor;
+            if (cursor < format.size() && format[cursor] == '*') {
+                (void)takeArgument();
+                ++cursor;
+            } else {
+                while (cursor < format.size() &&
+                       std::isdigit(static_cast<unsigned char>(format[cursor]))) {
+                    ++cursor;
+                }
+            }
+        }
+        const size_t lengthStart = cursor;
+        bool wide = false;
+        while (cursor < format.size() &&
+               (format[cursor] == 'l' || format[cursor] == 'h' ||
+                format[cursor] == 'z' || format[cursor] == 't' ||
+                format[cursor] == 'j')) {
+            if (format[cursor] == 'l' || format[cursor] == 'z' ||
+                format[cursor] == 't' || format[cursor] == 'j') {
+                wide = true;
+            }
+            if (format[cursor] == 'l' && cursor + 1 < format.size() &&
+                format[cursor + 1] == 'l') {
+                ++cursor;
+            }
+            ++cursor;
+        }
+        if (cursor >= format.size()) {
+            out.append(format.substr(index));
+            break;
+        }
+        const char conversion = format[cursor];
+        const std::string prefix(
+            format.substr(specStart + 1, lengthStart - specStart - 1));
+        const std::string rawSpec(format.substr(specStart, cursor + 1 - specStart));
+        ++cursor;
+        index = cursor;
+        if (conversion == 's') {
+            const uint64_t pointer = takeArgument();
+            std::string value;
+            if (pointer != 0 &&
+                readGuestCString(frame, pointer, value, "printf %s")) {
+                const std::string fmt = "%" + prefix + "s";
+                std::vector<char> buffer(value.size() + 256);
+                const int needed = std::snprintf(
+                    buffer.data(), buffer.size(), fmt.c_str(), value.c_str());
+                if (needed > 0) out.append(buffer.data(),
+                    static_cast<size_t>(needed) < buffer.size()
+                        ? static_cast<size_t>(needed) : buffer.size() - 1);
+            } else {
+                out.append(pointer == 0 ? "(null)" : "<bad-string>");
+            }
+            continue;
+        }
+        if (conversion == 'd' || conversion == 'i' || conversion == 'u' ||
+            conversion == 'x' || conversion == 'X' || conversion == 'o') {
+            const uint64_t raw = takeArgument();
+            const std::string fmt = "%" + prefix + "ll" + conversion;
+            char buffer[128]{};
+            const auto value = wide
+                ? static_cast<long long>(raw)
+                : static_cast<long long>(static_cast<int32_t>(raw));
+            const auto unsignedValue = wide
+                ? static_cast<unsigned long long>(raw)
+                : static_cast<unsigned long long>(static_cast<uint32_t>(raw));
+            const bool signedConversion =
+                conversion == 'd' || conversion == 'i';
+            const int written = signedConversion
+                ? std::snprintf(buffer, sizeof(buffer), fmt.c_str(), value)
+                : std::snprintf(buffer, sizeof(buffer), fmt.c_str(), unsignedValue);
+            if (written > 0) out.append(buffer, static_cast<size_t>(written));
+            continue;
+        }
+        if (conversion == 'c') {
+            const uint64_t raw = takeArgument();
+            const std::string fmt = "%" + prefix + "c";
+            char buffer[32]{};
+            const int written = std::snprintf(
+                buffer, sizeof(buffer), fmt.c_str(), static_cast<int>(raw & 0xffU));
+            if (written > 0) out.append(buffer, static_cast<size_t>(written));
+            continue;
+        }
+        if (conversion == 'p') {
+            const uint64_t raw = takeArgument();
+            const std::string fmt = "%" + prefix + "llx";
+            char buffer[64]{};
+            const int written = std::snprintf(
+                buffer, sizeof(buffer), fmt.c_str(),
+                static_cast<unsigned long long>(raw));
+            out.append("0x");
+            if (written > 0) out.append(buffer, static_cast<size_t>(written));
+            continue;
+        }
+        // Floating-point varargs arrive in vector registers and %@ requires the
+        // Objective-C bridge; preserve the raw directive rather than guessing.
+        out.append(rawSpec);
+    }
+    return out;
+}
+
 core::Status bindFprintf(std::string_view identity,
                          exec::AArch64HostCallBridge& bridge,
                          uint64_t& guestAddress) {
@@ -526,7 +697,9 @@ core::Status bindFprintf(std::string_view identity,
         auto status = readGuestCString(frame, frame.generalPurpose[1], format,
                                        "fprintf format");
         if (!status) return status;
-        const size_t written = std::fwrite(format.data(), 1, format.size(), stderr);
+        const std::string formatted =
+            formatGuestPrintf(frame, format, 2);
+        const size_t written = std::fwrite(formatted.data(), 1, formatted.size(), stderr);
         std::fflush(stderr);
         frame.generalPurpose[0] = written;
         return core::Status::ok();
@@ -764,7 +937,8 @@ core::Status bindDladdr(
             return core::Status::ok();
         }
         uint64_t imageName = 0;
-        auto arenaStatus = state->returnArena.store(info.imagePath, imageName);
+        auto arenaStatus = state->returnArena.store(
+            darwinAbsolutePathFromHost(info.imagePath), imageName);
         if (!arenaStatus) return arenaStatus;
         uint64_t symbolName = 0;
         if (!info.symbolName.empty()) {
@@ -885,10 +1059,116 @@ core::Status bindAbortReport(std::string_view identity,
     }, guestAddress);
 }
 
+thread_local uint64_t tlsCurrentDispatchQueue = 0;
+
 uint64_t allocateDispatchToken(
     const std::shared_ptr<Win32LibSystemProviderState>& state) {
     std::lock_guard lock(state->mutex);
     return state->nextDispatchToken++;
+}
+
+uint64_t dispatchMainQueueToken(
+    const std::shared_ptr<Win32LibSystemProviderState>& state) {
+    return reinterpret_cast<uint64_t>(state->dispatchMainQueue.data());
+}
+
+uint64_t dispatchGlobalQueueToken(
+    const std::shared_ptr<Win32LibSystemProviderState>& state) {
+    return reinterpret_cast<uint64_t>(state->dispatchGlobalQueue.data());
+}
+
+uint64_t dispatchCurrentQueueToken(
+    const std::shared_ptr<Win32LibSystemProviderState>& state) {
+    return tlsCurrentDispatchQueue != 0
+        ? tlsCurrentDispatchQueue : dispatchMainQueueToken(state);
+}
+
+uint64_t dispatchLookupSpecific(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t queue, uint64_t key) {
+    std::lock_guard lock(state->mutex);
+    const uint64_t mainQueue = dispatchMainQueueToken(state);
+    uint64_t current = queue;
+    for (unsigned depth = 0; current != 0 && depth < 64; ++depth) {
+        const auto specific = state->dispatchSpecifics.find(current);
+        if (specific != state->dispatchSpecifics.end()) {
+            const auto found = specific->second.find(key);
+            if (found != specific->second.end()) return found->second;
+        }
+        const auto target = state->dispatchQueueTargets.find(current);
+        if (target == state->dispatchQueueTargets.end() ||
+            target->second == current) {
+            break;
+        }
+        current = target->second;
+    }
+    if (queue != mainQueue) {
+        const auto specific = state->dispatchSpecifics.find(mainQueue);
+        if (specific != state->dispatchSpecifics.end()) {
+            const auto found = specific->second.find(key);
+            if (found != specific->second.end()) return found->second;
+        }
+    }
+    return 0;
+}
+
+uint64_t dispatchQueueLabelAddress(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t queue) {
+    std::string label;
+    uint64_t cached = 0;
+    {
+        std::lock_guard lock(state->mutex);
+        const auto pointer = state->dispatchQueueLabelPointers.find(queue);
+        if (pointer != state->dispatchQueueLabelPointers.end()) {
+            return pointer->second;
+        }
+        const auto found = state->dispatchQueueLabels.find(queue);
+        if (found != state->dispatchQueueLabels.end()) {
+            label = found->second;
+        } else if (queue == dispatchMainQueueToken(state)) {
+            label = "com.apple.main-thread";
+        } else if (queue == dispatchGlobalQueueToken(state)) {
+            label = "com.apple.root.default-qos";
+        } else {
+            label = "com.apple.root.default-qos";
+        }
+        (void)cached;
+    }
+    const uint64_t address = state->primitives.allocateGuestMemory(
+        label.size() + 1, 1);
+    if (address == 0) return 0;
+    if (auto* out = writableGuestBytes(frame, address, label.size() + 1);
+        out != nullptr) {
+        std::memcpy(out, label.data(), label.size());
+        out[label.size()] = 0;
+    }
+    {
+        std::lock_guard lock(state->mutex);
+        state->dispatchQueueLabelPointers[queue] = address;
+    }
+    return address;
+}
+
+static bool isKnownDispatchObjectAddress(
+    const Win32LibSystemProviderState& state, uint64_t object) noexcept {
+    return object == reinterpret_cast<uint64_t>(state.dispatchMainQueue.data()) ||
+           object == reinterpret_cast<uint64_t>(state.dispatchGlobalQueue.data()) ||
+           object == reinterpret_cast<uint64_t>(&state.dispatchDataEmpty) ||
+           object == reinterpret_cast<uint64_t>(&state.dispatchDataDestructorFree) ||
+           object == reinterpret_cast<uint64_t>(&state.dispatchDataDestructorMunmap) ||
+           object == reinterpret_cast<uint64_t>(&state.dispatchQueueAttrConcurrent) ||
+           object == reinterpret_cast<uint64_t>(&state.mallocDefaultZone) ||
+           object == reinterpret_cast<uint64_t>(&state.mallocZoneAny) ||
+           object == reinterpret_cast<uint64_t>(&state.xpcErrorType);
+}
+
+static bool isKnownDispatchSourceAddress(
+    const Win32LibSystemProviderState& state, uint64_t object) noexcept {
+    for (const auto& token : state.dispatchSourceTypes) {
+        if (object == reinterpret_cast<uint64_t>(&token)) return true;
+    }
+    return false;
 }
 
 uint64_t blockInvokePointer(
@@ -915,24 +1195,74 @@ core::Status invokeGuestBlockNow(
     return loader.invokeGuest(invoke, block, 0, result);
 }
 
+core::Status invokeGuestBlockNowOnQueue(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t queue, uint64_t invoke, uint64_t block) {
+    const uint64_t previous = tlsCurrentDispatchQueue;
+    if (queue != 0) tlsCurrentDispatchQueue = queue;
+    const auto status = invokeGuestBlockNow(state, invoke, block);
+    tlsCurrentDispatchQueue = previous;
+    return status;
+}
+
+core::Status invokeGuestBlockArgsOnQueue(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t queue,
+    uint64_t block, const std::array<uint64_t, 8>& userArgs,
+    size_t userArgCount) {
+    if (block == 0) return core::Status::ok();
+    const uint64_t invoke = blockInvokePointer(
+        const_cast<exec::AArch64GuestServiceCallFrame&>(frame), block);
+    if (invoke == 0) return core::Status::ok();
+    Win32GuestDynamicLoader loader;
+    const auto status = state->dynamicLinker.snapshot(loader);
+    if (!status) return status;
+    if (!loader.invokeGuestArgs) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "libSystem dispatch has no translated guest executor");
+    }
+    std::array<uint64_t, 8> arguments{};
+    arguments[0] = block;
+    for (size_t index = 0; index < userArgCount && index + 1 < arguments.size();
+         ++index) {
+        arguments[index + 1] = userArgs[index];
+    }
+    uint64_t result = 0;
+    const uint64_t previous = tlsCurrentDispatchQueue;
+    if (queue != 0) tlsCurrentDispatchQueue = queue;
+    const auto invokeStatus = loader.invokeGuestArgs(
+        invoke, arguments, userArgCount + 1, 0, result);
+    tlsCurrentDispatchQueue = previous;
+    return invokeStatus;
+}
+
 core::Status invokeGuestBlockAsync(
     const std::shared_ptr<Win32LibSystemProviderState>& state,
-    uint64_t invoke, uint64_t block) {
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t invoke,
+    uint64_t block, bool blockObject, uint64_t queue = 0) {
     if (invoke == 0 || block == 0) return core::Status::ok();
-    void* copied = objc::copyWindowsBlock(reinterpret_cast<const void*>(block));
-    const uint64_t argument = reinterpret_cast<uint64_t>(copied);
-    if (copied != nullptr) {
-        try {
-            std::thread([state, invoke, argument] {
-                (void)invokeGuestBlockNow(state, invoke, argument);
-                objc::releaseWindowsBlock(reinterpret_cast<const void*>(argument));
-            }).detach();
-            return core::Status::ok();
-        } catch (const std::system_error&) {
-            objc::releaseWindowsBlock(copied);
-        }
+    uint64_t argument = block;
+    if (blockObject) {
+        uint64_t copied = 0;
+        // Guest blocks are Darwin arm64 blocks: their descriptor has 64-bit
+        // reserved/size fields. libobjc2's Windows build reads the descriptor
+        // with 32-bit unsigned long, so host _Block_copy would call the size
+        // field as copy_helper. Copy guest blocks with the guest-aware copier.
+        const auto status = win32LibSystemCopyGuestBlock(
+            state, frame, block, copied);
+        if (!status) return status;
+        if (copied == 0) return core::Status::ok();
+        argument = copied;
     }
-    return invokeGuestBlockNow(state, invoke, block);
+    try {
+        std::thread([state, invoke, argument, queue] {
+            tlsCurrentDispatchQueue = queue;
+            (void)invokeGuestBlockNow(state, invoke, argument);
+        }).detach();
+        return core::Status::ok();
+    } catch (const std::system_error&) {
+        return invokeGuestBlockNowOnQueue(state, queue, invoke, argument);
+    }
 }
 
 core::Status bindDispatch(std::string_view identity,
@@ -943,19 +1273,37 @@ core::Status bindDispatch(std::string_view identity,
     return bindWin32ProviderCall("libSystem", identity, bridge,
         [state, symbol](auto& frame) -> core::Status {
             if (symbol == "dispatch_get_global_queue") {
-                frame.generalPurpose[0] =
-                    reinterpret_cast<uint64_t>(state->dispatchGlobalQueue.data());
+                frame.generalPurpose[0] = dispatchGlobalQueueToken(state);
                 return core::Status::ok();
             }
-            if (symbol == "dispatch_queue_create") {
-                frame.generalPurpose[0] = allocateDispatchToken(state);
+            if (symbol == "dispatch_queue_create" ||
+                symbol == "dispatch_queue_create_with_target") {
+                const uint64_t token = allocateDispatchToken(state);
+                std::string label;
+                if (frame.generalPurpose[0] != 0) {
+                    (void)readGuestCString(frame, frame.generalPurpose[0], label,
+                                           "dispatch_queue_create label");
+                }
+                if (label.empty()) label = "com.apple.root.default-qos";
+                const uint64_t target =
+                    symbol == "dispatch_queue_create_with_target"
+                        ? frame.generalPurpose[2]
+                        : dispatchMainQueueToken(state);
+                {
+                    std::lock_guard lock(state->mutex);
+                    state->dispatchQueueLabels[token] = std::move(label);
+                    state->dispatchQueueTargets[token] =
+                        target != 0 ? target : dispatchMainQueueToken(state);
+                }
+                frame.generalPurpose[0] = token;
                 return core::Status::ok();
             }
             if (symbol == "dispatch_group_create") {
                 frame.generalPurpose[0] = allocateDispatchToken(state);
                 return core::Status::ok();
             }
-            if (symbol == "dispatch_group_wait" || symbol == "dispatch_semaphore_wait") {
+            if (symbol == "dispatch_group_wait" ||
+                symbol == "dispatch_semaphore_wait") {
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
@@ -963,34 +1311,240 @@ core::Status bindDispatch(std::string_view identity,
                 frame.generalPurpose[0] = 0;
                 return core::Status::ok();
             }
-            if (symbol == "dispatch_group_async" || symbol == "dispatch_group_notify") {
+            if (symbol == "dispatch_queue_set_specific") {
+                const uint64_t queue = frame.generalPurpose[0] != 0
+                    ? frame.generalPurpose[0] : dispatchCurrentQueueToken(state);
+                const uint64_t key = frame.generalPurpose[1];
+                const uint64_t context = frame.generalPurpose[2];
+                std::lock_guard lock(state->mutex);
+                auto& specifics = state->dispatchSpecifics[queue];
+                if (context == 0) specifics.erase(key);
+                else specifics[key] = context;
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_queue_get_specific") {
+                const uint64_t queue = frame.generalPurpose[0];
+                const uint64_t key = frame.generalPurpose[1];
+                frame.generalPurpose[0] =
+                    dispatchLookupSpecific(state, queue, key);
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_get_specific") {
+                const uint64_t key = frame.generalPurpose[0];
+                frame.generalPurpose[0] = dispatchLookupSpecific(
+                    state, dispatchCurrentQueueToken(state), key);
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_queue_get_label") {
+                uint64_t queue = frame.generalPurpose[0];
+                if (queue == 0 || queue == ~uint64_t{0}) {
+                    queue = dispatchCurrentQueueToken(state);
+                }
+                frame.generalPurpose[0] =
+                    dispatchQueueLabelAddress(state, frame, queue);
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_get_current_queue") {
+                frame.generalPurpose[0] = dispatchCurrentQueueToken(state);
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_set_target_queue") {
+                const uint64_t object = frame.generalPurpose[0];
+                const uint64_t target = frame.generalPurpose[1];
+                std::lock_guard lock(state->mutex);
+                state->dispatchQueueTargets[object] =
+                    target != 0 ? target : dispatchMainQueueToken(state);
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_queue_attr_make_with_autorelease_frequency" ||
+                symbol == "dispatch_queue_attr_make_with_qos_class" ||
+                symbol == "dispatch_queue_attr_make_initially_inactive") {
+                frame.generalPurpose[0] = frame.generalPurpose[0];
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_group_async") {
+                const uint64_t queue = frame.generalPurpose[1];
                 const uint64_t block = frame.generalPurpose[2];
-                return invokeGuestBlockNow(
-                    state, blockInvokePointer(frame, block), block);
+                return invokeGuestBlockNowOnQueue(
+                    state, queue, blockInvokePointer(frame, block), block);
+            }
+            if (symbol == "dispatch_group_notify") {
+                const uint64_t queue = frame.generalPurpose[1];
+                const uint64_t block = frame.generalPurpose[2];
+                return invokeGuestBlockNowOnQueue(
+                    state, queue, blockInvokePointer(frame, block), block);
             }
             if (symbol == "dispatch_async" || symbol == "dispatch_sync" ||
                 symbol == "dispatch_barrier_async" ||
                 symbol == "dispatch_barrier_sync") {
+                // Guest execution is serialized on the current thread because
+                // Dart/Dispatch callbacks share the translated runtime state.
+                // Running async work inline avoids racing the active Dynarmic
+                // frame and object maps across host threads.
+                const uint64_t queue = frame.generalPurpose[0];
                 const uint64_t block = frame.generalPurpose[1];
                 const uint64_t invoke = blockInvokePointer(frame, block);
-                const bool async = symbol == "dispatch_async" ||
-                    symbol == "dispatch_barrier_async";
-                return async
-                    ? invokeGuestBlockAsync(state, invoke, block)
-                    : invokeGuestBlockNow(state, invoke, block);
+                return invokeGuestBlockNowOnQueue(state, queue, invoke, block);
             }
             if (symbol == "dispatch_async_f" || symbol == "dispatch_sync_f" ||
                 symbol == "dispatch_barrier_async_f" ||
                 symbol == "dispatch_barrier_sync_f") {
-                // dispatch_(barrier_)async_f(queue, context, work) — context
+                // dispatch_(barrier_)async_f(queue, context, work) - context
                 // precedes the function pointer unlike the block overloads.
+                const uint64_t queue = frame.generalPurpose[0];
                 const uint64_t context = frame.generalPurpose[1];
                 const uint64_t function = frame.generalPurpose[2];
-                const bool async = symbol == "dispatch_async_f" ||
-                    symbol == "dispatch_barrier_async_f";
-                return async
-                    ? invokeGuestBlockAsync(state, function, context)
-                    : invokeGuestBlockNow(state, function, context);
+                return invokeGuestBlockNowOnQueue(state, queue, function,
+                                                 context);
+            }
+            if (symbol == "dispatch_after") {
+                const uint64_t queue = frame.generalPurpose[1];
+                const uint64_t block = frame.generalPurpose[2];
+                return invokeGuestBlockNowOnQueue(
+                    state, queue, blockInvokePointer(frame, block), block);
+            }
+            if (symbol == "dispatch_after_f") {
+                const uint64_t queue = frame.generalPurpose[1];
+                const uint64_t context = frame.generalPurpose[2];
+                const uint64_t function = frame.generalPurpose[3];
+                return invokeGuestBlockNowOnQueue(state, queue, function,
+                                                 context);
+            }
+            if (symbol == "dispatch_apply" || symbol == "dispatch_apply_f") {
+                const uint64_t iterations = frame.generalPurpose[0];
+                const uint64_t queue = frame.generalPurpose[1];
+                if (symbol == "dispatch_apply") {
+                    const uint64_t block = frame.generalPurpose[2];
+                    for (uint64_t index = 0; index < iterations; ++index) {
+                        std::array<uint64_t, 8> arguments{};
+                        arguments[0] = index;
+                        const auto status = invokeGuestBlockArgsOnQueue(
+                            state, frame, queue, block, arguments, 1);
+                        if (!status) return status;
+                    }
+                } else {
+                    const uint64_t function = frame.generalPurpose[3];
+                    for (uint64_t index = 0; index < iterations; ++index) {
+                        if (function == 0) break;
+                        std::array<uint64_t, 8> arguments{};
+                        arguments[0] = index;
+                        arguments[1] = frame.generalPurpose[2];
+                        Win32GuestDynamicLoader loader;
+                        const auto snapshot = state->dynamicLinker.snapshot(loader);
+                        if (!snapshot) return snapshot;
+                        if (!loader.invokeGuestArgs) break;
+                        uint64_t result = 0;
+                        const uint64_t previous = tlsCurrentDispatchQueue;
+                        tlsCurrentDispatchQueue = queue;
+                        const auto status = loader.invokeGuestArgs(
+                            function, arguments, 2, 0, result);
+                        tlsCurrentDispatchQueue = previous;
+                        if (!status) return status;
+                    }
+                }
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_source_create") {
+                void* cls = nullptr;
+                auto status = objc::ensureWindowsHostClass(
+                    "OS_dispatch_source", "NSObject", cls);
+                if (!status) return status;
+                (void)objc::ensureWindowsHostClassConformsToProtocol(
+                    cls, "OS_dispatch_source");
+                (void)objc::ensureWindowsHostClassConformsToProtocol(
+                    cls, "OS_dispatch_source_timer");
+                void* object = objc::createWindowsHostObject(cls);
+                if (object == nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::ResourceExhausted,
+                        "dispatch_source_create could not allocate host object");
+                }
+                const uint64_t token = reinterpret_cast<uint64_t>(object);
+                {
+                    std::lock_guard lock(state->mutex);
+                    state->dispatchSourceQueues[token] =
+                        frame.generalPurpose[3];
+                }
+                frame.generalPurpose[0] = token;
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_source_set_event_handler") {
+                std::lock_guard lock(state->mutex);
+                state->dispatchSourceHandlers[frame.generalPurpose[0]] =
+                    frame.generalPurpose[1];
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_source_set_cancel_handler") {
+                std::lock_guard lock(state->mutex);
+                state->dispatchSourceCancelHandlers[frame.generalPurpose[0]] =
+                    frame.generalPurpose[1];
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_source_cancel") {
+                uint64_t handler = 0;
+                uint64_t queue = 0;
+                {
+                    std::lock_guard lock(state->mutex);
+                    const auto found = state->dispatchSourceCancelHandlers.find(
+                        frame.generalPurpose[0]);
+                    if (found != state->dispatchSourceCancelHandlers.end()) {
+                        handler = found->second;
+                    }
+                    const auto sourceQueue = state->dispatchSourceQueues.find(
+                        frame.generalPurpose[0]);
+                    if (sourceQueue != state->dispatchSourceQueues.end()) {
+                        queue = sourceQueue->second;
+                    }
+                }
+                if (handler != 0) {
+                    return invokeGuestBlockNowOnQueue(
+                        state, queue, blockInvokePointer(frame, handler),
+                        handler);
+                }
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_source_set_timer" ||
+                symbol == "dispatch_source_set_registration_handler" ||
+                symbol == "dispatch_source_set_cancel_handler_f" ||
+                symbol == "dispatch_source_set_event_handler_f" ||
+                symbol == "dispatch_source_merge_data" ||
+                symbol == "dispatch_source_get_data") {
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_data_create") {
+                frame.generalPurpose[0] =
+                    reinterpret_cast<uint64_t>(&state->dispatchDataEmpty);
+                return core::Status::ok();
+            }
+            if (symbol == "dispatch_data_create_map" ||
+                symbol == "dispatch_data_create_concat" ||
+                symbol == "dispatch_data_create_subrange") {
+                if (symbol == "dispatch_data_create_map") {
+                    const uint64_t sizePointer = frame.generalPurpose[2];
+                    const uint64_t bufferPointer = frame.generalPurpose[3];
+                    if (sizePointer != 0 &&
+                        writableGuestBytes(frame, sizePointer, 8) != nullptr) {
+                        const uint64_t zero = 0;
+                        std::memcpy(writableGuestBytes(frame, sizePointer, 8),
+                                    &zero, 8);
+                    }
+                    if (bufferPointer != 0 &&
+                        writableGuestBytes(frame, bufferPointer, 8) != nullptr) {
+                        const uint64_t zero = 0;
+                        std::memcpy(writableGuestBytes(frame, bufferPointer, 8),
+                                    &zero, 8);
+                    }
+                }
+                frame.generalPurpose[0] =
+                    reinterpret_cast<uint64_t>(&state->dispatchDataEmpty);
+                return core::Status::ok();
             }
             if (symbol == "dispatch_once" || symbol == "dispatch_once_f") {
                 // libdispatch marks a completed predicate with ~0, which Swift's
@@ -1220,6 +1774,18 @@ win32LibSystemActiveProviderState() {
     return gActiveProviderState.lock();
 }
 
+bool win32LibSystemIsDispatchObject(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    uint64_t object) noexcept {
+    if (!state || object == 0) return false;
+    if (isKnownDispatchObjectAddress(*state, object) ||
+        isKnownDispatchSourceAddress(*state, object)) {
+        return true;
+    }
+    std::lock_guard lock(state->mutex);
+    return object >= 0x51510001ULL && object < state->nextDispatchToken;
+}
+
 Win32LibSystemProviderData win32LibSystemProviderData(
     const std::shared_ptr<Win32LibSystemProviderState>& state) noexcept {
     Win32LibSystemProviderData data;
@@ -1263,13 +1829,15 @@ Win32LibSystemProviderData win32LibSystemProviderData(
 void configureWin32LibSystemProcessInfo(
     const std::shared_ptr<Win32LibSystemProviderState>& state,
     int* argumentCount, const char*** argumentValues, char** environment,
-    const char* programName, const void* machHeader) noexcept {
+    const char* programName, const char* executablePath,
+    const void* machHeader) noexcept {
     if (!state) return;
     std::lock_guard lock(state->mutex);
     state->argumentCountAddress = reinterpret_cast<uint64_t>(argumentCount);
     state->argumentValuesAddress = reinterpret_cast<uint64_t>(argumentValues);
     state->environValue = environment;
     state->programNameValue = programName;
+    state->executablePathValue = executablePath;
     state->machHeaderAddress = reinterpret_cast<uint64_t>(machHeader);
 }
 
@@ -1558,6 +2126,25 @@ bool win32LibSystemReleaseGuestMemory(
     uint64_t address) {
     if (!state || address == 0) return false;
     return state->primitives.releaseGuestMemory(address);
+}
+
+core::Status win32LibSystemOpenGuestImage(
+    const std::shared_ptr<Win32LibSystemProviderState>& state,
+    exec::AArch64GuestServiceCallFrame& frame, uint64_t callerAddress,
+    std::string_view path, uint64_t mode, uint64_t& handle) {
+    handle = 0;
+    if (!state) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "libSystem provider state is unavailable");
+    }
+    Win32GuestDynamicLoader loader;
+    auto status = state->dynamicLinker.snapshot(loader);
+    if (!status) return status;
+    if (!loader.open) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "dynamic guest loader is unavailable");
+    }
+    return loader.open(frame, callerAddress, path, mode, handle);
 }
 core::Status bindWin32LibSystemLazyTrap(
     std::string_view symbolName, exec::AArch64HostCallBridge& bridge,
@@ -3240,6 +3827,18 @@ std::string darwinSlashes(std::string path) {
     return path;
 }
 
+std::string darwinAbsolutePathFromHost(std::string path) {
+    path = darwinSlashes(std::move(path));
+    if (path.rfind("//?/", 0) == 0) path.erase(0, 4);
+    if (path.size() >= 3 &&
+        ((path[0] >= 'A' && path[0] <= 'Z') ||
+         (path[0] >= 'a' && path[0] <= 'z')) &&
+        path[1] == ':' && path[2] == '/') {
+        path.insert(path.begin(), '/');
+    }
+    return path;
+}
+
 bool lookupGuestEnvironment(
     const std::shared_ptr<Win32LibSystemProviderState>& state,
     std::string_view name, std::string& value) {
@@ -4516,7 +5115,7 @@ core::Status bindDarwinFileExtras(
                     frame.generalPurpose[0] = 0;
                     return core::Status::ok();
                 }
-                std::string text = darwinSlashes(current);
+                std::string text = darwinAbsolutePathFromHost(current);
                 const size_t needed = text.size() + 1;
                 const uint64_t buffer = frame.generalPurpose[0];
                 const size_t capacity = static_cast<size_t>(frame.generalPurpose[1]);
@@ -4698,7 +5297,8 @@ core::Status bindDarwinFileExtras(
                     frame.generalPurpose[0] = ~uint64_t{0};
                     return core::Status::ok();
                 }
-                const std::string text = target.string();
+                const std::string text =
+                    darwinAbsolutePathFromHost(target.string());
                 size_t capacity = static_cast<size_t>(frame.generalPurpose[2]);
                 const size_t count = (std::min)(text.size(), capacity);
                 if (count != 0) {
@@ -4915,7 +5515,7 @@ core::Status bindDarwinFileExtras(
                     }
                     std::string path(buffer, length);
                     if (path.rfind("\\\\?\\", 0) == 0) path.erase(0, 4);
-                    path = darwinSlashes(path);
+                    path = darwinAbsolutePathFromHost(path);
                     auto writeStatus = writeGuestValue(
                         frame, argument, path.c_str(), path.size() + 1,
                         "fcntl F_GETPATH buffer");
@@ -4993,7 +5593,7 @@ core::Status bindDarwinFileExtras(
                 writeLittle64(out, 24, available.QuadPart / blockSize);   // f_bavail
                 writeLittle32(out, 56, kDarwinInteractiveUid);            // f_owner
                 std::memcpy(out + 72, "apfs", 5);                         // f_fstypename
-                std::string mount = darwinSlashes(path);
+                std::string mount = darwinAbsolutePathFromHost(path);
                 std::memcpy(out + 88, mount.c_str(),
                             (std::min)(mount.size(), size_t{1023}));
                 std::memcpy(out + 1112, "apfs", 5);                       // f_mntfromname
@@ -5031,7 +5631,8 @@ core::Status bindDarwinFileExtras(
                     frame.generalPurpose[0] = ~uint64_t{0};
                     return core::Status::ok();
                 }
-                const std::string resolved = darwinSlashes(std::string(fullPath, length));
+                const std::string resolved =
+                    darwinAbsolutePathFromHost(std::string(fullPath, length));
                 const size_t pathBytes = resolved.size() + 1;
                 const size_t totalBytes = 4 + 8 + pathBytes;
                 const size_t bufferSize = static_cast<size_t>(frame.generalPurpose[3]);
@@ -6431,10 +7032,14 @@ core::Status bindDarwinSystemExtras(
                 return core::Status::ok();
             }
             if (symbol == "_NSGetExecutablePath") {
-                const char* programName = state->programNameValue;
+                const char* executable = state->executablePathValue;
+                if (executable == nullptr || executable[0] == '\0') {
+                    executable = state->programNameValue;
+                }
                 std::string executablePath =
-                    programName != nullptr && programName[0] != '\0'
-                        ? darwinSlashes(programName) : std::string("Xcode");
+                    executable != nullptr && executable[0] != '\0'
+                        ? darwinAbsolutePathFromHost(executable)
+                        : std::string("/Xcode");
                 const size_t required = executablePath.size() + 1;
                 const uint64_t sizePointer = frame.generalPurpose[1];
                 if (sizePointer != 0) {
@@ -6464,6 +7069,35 @@ core::Status bindDarwinSystemExtras(
                     return core::Status::ok();
                 }
                 frame.generalPurpose[0] = ~uint64_t{0};
+                return core::Status::ok();
+            }
+            if (symbol == "os_system_version_get_current_version") {
+                uint32_t major = 26, minor = 0, patch = 0;
+                if (const char* configured =
+                        std::getenv("MOSAIC_DARWIN_OS_VERSION");
+                    configured != nullptr && configured[0] != '\0') {
+                    unsigned parsed[3]{};
+                    const int matched =
+                        std::sscanf(configured, "%u.%u.%u", &parsed[0],
+                                    &parsed[1], &parsed[2]);
+                    if (matched >= 1) {
+                        major = parsed[0];
+                        minor = matched >= 2 ? parsed[1] : 0;
+                        patch = matched >= 3 ? parsed[2] : 0;
+                    }
+                }
+                const uint32_t version[3]{major, minor, patch};
+                auto status = writeGuestValue(
+                    frame, frame.generalPurpose[0], version, sizeof(version),
+                    "os_system_version_get_current_version output");
+                if (!status) return status;
+                frame.generalPurpose[0] = 0;
+                return core::Status::ok();
+            }
+            if (symbol == "_availability_version_check") {
+                // Availability queries are evaluated against the modern Darwin
+                // runtime generation presented by Mosaic.
+                frame.generalPurpose[0] = 1;
                 return core::Status::ok();
             }
             if (symbol == "NXGetLocalArchInfo") {
@@ -6519,7 +7153,8 @@ core::Status bindDarwinSystemExtras(
                     return core::Status::ok();
                 }
                 uint64_t address = 0;
-                status = state->returnArena.store(path, address);
+                status = state->returnArena.store(
+                    darwinAbsolutePathFromHost(path), address);
                 if (!status) return status;
                 frame.generalPurpose[0] = address;
                 return core::Status::ok();
@@ -7967,8 +8602,9 @@ core::Status bindDarwinCoreSymbolicationExtras(
                     frame.generalPurpose[0] = 0;
                     return core::Status::ok();
                 }
-                const size_t length = std::strlen(cwd) + 1;
-                auto status = writeGuestValue(frame, buffer, cwd, length,
+                const std::string guestCwd = darwinAbsolutePathFromHost(cwd);
+                auto status = writeGuestValue(frame, buffer, guestCwd.c_str(),
+                                              guestCwd.size() + 1,
                                               "getwd buffer");
                 if (!status) return status;
                 frame.generalPurpose[0] = buffer;
@@ -10702,7 +11338,7 @@ core::Status bindDarwinClosureExtras(
                     frame.generalPurpose[0] = 0;
                     return core::Status::ok();
                 }
-                std::string canonical = darwinSlashes(resolved);
+                std::string canonical = darwinAbsolutePathFromHost(resolved);
                 const uint64_t output = frame.generalPurpose[1];
                 if (output != 0) {
                     auto writeStatus = writeGuestValue(frame, output, canonical.c_str(),
@@ -10942,7 +11578,8 @@ core::Status bindWin32LibSystemProviderSymbol(
             "_dyld_get_image_header", "_dyld_get_image_name",
             "_dyld_get_dlopen_image_header", "dyld_program_sdk_at_least",
             "dlopen_preflight", "raise", "macho_best_slice",
-            "macho_for_each_slice",
+            "macho_for_each_slice", "os_system_version_get_current_version",
+            "_availability_version_check",
         };
         for (const auto candidate : kSystemExtras) {
             if (symbol == candidate) {
@@ -11258,14 +11895,276 @@ core::Status bindWin32LibSystemProviderSymbol(
                             reinterpret_cast<const void*>(block));
                     }
                 } else if (symbol == "_Block_object_assign") {
-                    objc::assignWindowsBlockObject(
-                        reinterpret_cast<void*>(frame.generalPurpose[0]),
-                        reinterpret_cast<const void*>(frame.generalPurpose[1]),
-                        static_cast<int>(frame.generalPurpose[2]));
+                    const uint64_t destination = frame.generalPurpose[0];
+                    const uint64_t object = frame.generalPurpose[1];
+                    const int flags = static_cast<int>(frame.generalPurpose[2]);
+                    const bool isByref = (flags & 8) != 0;
+                    const bool isWeak = (flags & 16) != 0;
+                    const bool isBlockField = (flags & 7) == 7;
+                    const bool isObjectField =
+                        (flags & 3) == 3 && (flags & 128) == 0;
+                    if (isByref) {
+                        uint64_t value = 0;
+                        if (destination == 0) return core::Status::ok();
+                        if (object != 0) {
+                            constexpr size_t kByrefHeaderSize = 40;
+                            constexpr uint32_t kBlockNeedsFree = 1U << 24U;
+                            constexpr uint32_t kByrefHasCopyDispose = 1U << 25U;
+                            const auto* header = readableGuestBytes(
+                                frame, object, kByrefHeaderSize);
+                            if (header == nullptr) {
+                                return core::Status::error(
+                                    core::StatusCode::InvalidFormat,
+                                    "_Block_object_assign byref is unmapped");
+                            }
+                            uint64_t forwarding = 0;
+                            uint32_t byrefFlags = 0;
+                            uint32_t byrefSize = 0;
+                            uint64_t keepHelper = 0;
+                            std::memcpy(&forwarding, header + 8, 8);
+                            std::memcpy(&byrefFlags, header + 16, 4);
+                            std::memcpy(&byrefSize, header + 20, 4);
+                            std::memcpy(&keepHelper, header + 24, 8);
+                            if (forwarding == 0) forwarding = object;
+                            if (forwarding != object) {
+                                const auto* forwardedHeader =
+                                    readableGuestBytes(frame, forwarding,
+                                                       kByrefHeaderSize);
+                                if (forwardedHeader == nullptr) {
+                                    return core::Status::error(
+                                        core::StatusCode::InvalidFormat,
+                                        "_Block_object_assign byref forwarding is unmapped");
+                                }
+                                std::memcpy(&byrefFlags,
+                                            forwardedHeader + 16, 4);
+                                std::memcpy(&byrefSize,
+                                            forwardedHeader + 20, 4);
+                                std::memcpy(&keepHelper,
+                                            forwardedHeader + 24, 8);
+                            }
+                            if ((byrefFlags & kBlockNeedsFree) == 0) {
+                                if (byrefSize < kByrefHeaderSize ||
+                                    byrefSize > kBlockMaxGuestSize) {
+                                    return core::Status::error(
+                                        core::StatusCode::InvalidFormat,
+                                        "_Block_object_assign byref size is invalid");
+                                }
+                                const uint64_t copy = win32LibSystemAllocateGuestMemory(
+                                    state, static_cast<size_t>(byrefSize), 16);
+                                if (copy == 0) {
+                                    return core::Status::error(
+                                        core::StatusCode::ResourceExhausted,
+                                        "_Block_object_assign byref heap allocation failed");
+                                }
+                                auto* output = writableGuestBytes(
+                                    frame, copy, static_cast<size_t>(byrefSize));
+                                const auto* source = readableGuestBytes(
+                                    frame, forwarding,
+                                    static_cast<size_t>(byrefSize));
+                                if (output == nullptr || source == nullptr) {
+                                    (void)win32LibSystemReleaseGuestMemory(
+                                        state, copy);
+                                    return core::Status::error(
+                                        core::StatusCode::InvalidFormat,
+                                        "_Block_object_assign byref copy is unmapped");
+                                }
+                                std::memcpy(output, source,
+                                            static_cast<size_t>(byrefSize));
+                                uint64_t mallocClass = 0;
+                                if (const auto storage =
+                                        objc::windowsHostBlockClassStorage(
+                                            "_NSConcreteMallocBlock");
+                                    storage.has_value() && *storage != 0) {
+                                    mallocClass = *storage;
+                                }
+                                if (mallocClass != 0) {
+                                    std::memcpy(output, &mallocClass, 8);
+                                }
+                                std::memcpy(output + 8, &copy, 8);
+                                const uint32_t copyFlags =
+                                    (byrefFlags & ~0xfffeU) |
+                                    kBlockNeedsFree | 2U;
+                                std::memcpy(output + 16, &copyFlags, 4);
+                                if ((copyFlags & kByrefHasCopyDispose) != 0 &&
+                                    keepHelper != 0) {
+                                    std::array<uint64_t, 8> arguments{};
+                                    arguments[0] = copy;
+                                    arguments[1] = forwarding;
+                                    uint64_t ignored = 0;
+                                    const auto status =
+                                        invokeWin32GuestFunctionArgs(
+                                            state, keepHelper, arguments, 2,
+                                            ignored);
+                                    if (!status) {
+                                        (void)win32LibSystemReleaseGuestMemory(
+                                            state, copy);
+                                        return status;
+                                    }
+                                }
+                                if (auto* sourceForwarding =
+                                        writableGuestBytes(frame, object + 8, 8);
+                                    sourceForwarding != nullptr) {
+                                    std::memcpy(sourceForwarding, &copy, 8);
+                                }
+                                value = copy;
+                            } else {
+                                uint32_t count = byrefFlags & 0xfffeU;
+                                if (count <= 0xfff0U) count += 2U;
+                                const uint32_t nextFlags =
+                                    (byrefFlags & ~0xfffeU) | count;
+                                if (auto* flagsSlot = writableGuestBytes(
+                                        frame, forwarding + 16, 4);
+                                    flagsSlot != nullptr) {
+                                    std::memcpy(flagsSlot, &nextFlags, 4);
+                                }
+                                value = forwarding;
+                            }
+                        }
+                        auto* out = writableGuestBytes(
+                            frame, destination, sizeof(value));
+                        if (out == nullptr) {
+                            return core::Status::error(
+                                core::StatusCode::InvalidFormat,
+                                "_Block_object_assign destination is unmapped");
+                        }
+                        std::memcpy(out, &value, sizeof(value));
+                        return core::Status::ok();
+                    }
+                    bool guestHandled = false;
+                    if (destination != 0 &&
+                        writableGuestBytes(frame, destination, sizeof(uint64_t)) !=
+                            nullptr) {
+                        const auto store = [&](uint64_t value) {
+                            auto* out = writableGuestBytes(
+                                frame, destination, sizeof(value));
+                            if (out != nullptr) {
+                                std::memcpy(out, &value, sizeof(value));
+                            }
+                        };
+                        if (isWeak) {
+                            store(object);
+                            guestHandled = true;
+                        } else if (isBlockField) {
+                            if (object == 0) {
+                                store(0);
+                                guestHandled = true;
+                            } else if (readableGuestBytes(
+                                           frame, object,
+                                           kBlockLayoutHeaderSize) != nullptr) {
+                                uint64_t copied = 0;
+                                const auto status = win32LibSystemCopyGuestBlock(
+                                    state, frame, object, copied);
+                                if (!status) return status;
+                                store(copied);
+                                guestHandled = true;
+                            }
+                        } else if (isObjectField) {
+                            uint64_t retained = object;
+                            if (object != 0 &&
+                                !objc::retainWindowsHostObject(object, retained)) {
+                                retained = object;
+                            }
+                            store(retained);
+                            guestHandled = true;
+                        }
+                    }
+                    if (!guestHandled) {
+                        objc::assignWindowsBlockObject(
+                            reinterpret_cast<void*>(destination),
+                            reinterpret_cast<const void*>(object), flags);
+                    }
                 } else {
-                    objc::disposeWindowsBlockObject(
-                        reinterpret_cast<const void*>(frame.generalPurpose[0]),
-                        static_cast<int>(frame.generalPurpose[1]));
+                    const uint64_t object = frame.generalPurpose[0];
+                    const int flags = static_cast<int>(frame.generalPurpose[1]);
+                    const bool isByref = (flags & 8) != 0;
+                    const bool isWeak = (flags & 16) != 0;
+                    const bool isBlockField = (flags & 7) == 7;
+                    const bool isObjectField =
+                        (flags & 3) == 3 && (flags & 128) == 0;
+                    if (isByref) {
+                        if (object == 0) return core::Status::ok();
+                        constexpr size_t kByrefHeaderSize = 40;
+                        constexpr uint32_t kBlockNeedsFree = 1U << 24U;
+                        constexpr uint32_t kByrefHasCopyDispose = 1U << 25U;
+                        const auto* header = readableGuestBytes(
+                            frame, object, kByrefHeaderSize);
+                        if (header == nullptr) return core::Status::ok();
+                        uint64_t forwarding = 0;
+                        uint32_t byrefFlags = 0;
+                        std::memcpy(&forwarding, header + 8, 8);
+                        std::memcpy(&byrefFlags, header + 16, 4);
+                        if (forwarding == 0) forwarding = object;
+                        if (forwarding != object) {
+                            const auto* forwardedHeader =
+                                readableGuestBytes(frame, forwarding,
+                                                   kByrefHeaderSize);
+                            if (forwardedHeader != nullptr) {
+                                std::memcpy(&byrefFlags,
+                                            forwardedHeader + 16, 4);
+                            }
+                        }
+                        if ((byrefFlags & kBlockNeedsFree) == 0) {
+                            return core::Status::ok();
+                        }
+                        uint32_t count = byrefFlags & 0xfffeU;
+                        count = count >= 2U ? count - 2U : 0U;
+                        const uint32_t nextFlags =
+                            (byrefFlags & ~0xfffeU) | count;
+                        if (auto* flagsSlot = writableGuestBytes(
+                                frame, forwarding + 16, 4);
+                            flagsSlot != nullptr) {
+                            std::memcpy(flagsSlot, &nextFlags, 4);
+                        }
+                        if (count == 0) {
+                            if ((byrefFlags & kByrefHasCopyDispose) != 0) {
+                                const auto* forwardedHeader =
+                                    readableGuestBytes(frame, forwarding,
+                                                       kByrefHeaderSize);
+                                uint64_t destroyHelper = 0;
+                                if (forwardedHeader != nullptr) {
+                                    std::memcpy(&destroyHelper,
+                                                forwardedHeader + 32, 8);
+                                }
+                                if (destroyHelper != 0) {
+                                    std::array<uint64_t, 8> arguments{};
+                                    arguments[0] = forwarding;
+                                    uint64_t ignored = 0;
+                                    const auto status =
+                                        invokeWin32GuestFunctionArgs(
+                                            state, destroyHelper, arguments, 1,
+                                            ignored);
+                                    if (!status) return status;
+                                }
+                            }
+                            (void)win32LibSystemReleaseGuestMemory(state,
+                                                                   forwarding);
+                        }
+                        return core::Status::ok();
+                    }
+                    bool guestHandled = false;
+                    if (object != 0) {
+                        if (isWeak) {
+                            guestHandled = true;
+                        } else if (isBlockField &&
+                                   readableGuestBytes(
+                                       frame, object,
+                                       kBlockLayoutHeaderSize) != nullptr) {
+                            const auto status = win32LibSystemReleaseGuestBlock(
+                                state, frame, object);
+                            if (!status) return status;
+                            guestHandled = true;
+                        } else if (isObjectField &&
+                                   objc::releaseWindowsHostObject(object)) {
+                            guestHandled = true;
+                        } else if (isObjectField) {
+                            // Guest-memory objects use no-op ARC in this runtime.
+                            guestHandled = true;
+                        }
+                    }
+                    if (!guestHandled) {
+                        objc::disposeWindowsBlockObject(
+                            reinterpret_cast<const void*>(object), flags);
+                    }
                 }
                 return core::Status::ok();
             }, guestAddress);
@@ -12267,6 +13166,12 @@ core::Status bindWin32LibSystemProviderSymbol(
     if (symbol == "munmap") {
         return bindWin32ProviderCall("libSystem", symbolName, bridge,
             [](auto& frame) {
+                if (std::getenv("MOSAIC_TRACE_MEM") != nullptr) {
+                    std::fprintf(stderr, "[MosaicMunmap] addr=0x%llx size=0x%llx\n",
+                                 static_cast<unsigned long long>(frame.generalPurpose[0]),
+                                 static_cast<unsigned long long>(frame.generalPurpose[1]));
+                    std::fflush(stderr);
+                }
                 const BOOL released = VirtualFree(
                     reinterpret_cast<void*>(frame.generalPurpose[0]), 0,
                     MEM_RELEASE);

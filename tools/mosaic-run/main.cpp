@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +20,10 @@
 #endif
 #include <Windows.h>
 
+namespace mosaic::exec {
+void dumpRecentHostCallServices();
+}
+
 namespace {
 
 void writeCrashText(const char* text, int length) {
@@ -33,7 +38,8 @@ LONG CALLBACK traceVectoredException(EXCEPTION_POINTERS* info) {
     if (record == nullptr ||
         (record->ExceptionCode != 0xC0000005UL &&
          record->ExceptionCode != 0xC00000FDUL &&
-         record->ExceptionCode != 0xC0000409UL)) {
+         record->ExceptionCode != 0xC0000409UL &&
+         record->ExceptionCode != 0xE06D7363UL)) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     char line[512]{};
@@ -73,6 +79,42 @@ LONG CALLBACK traceVectoredException(EXCEPTION_POINTERS* info) {
             reinterpret_cast<void*>(context.R15));
         writeCrashText(line, length);
     }
+    if (info->ContextRecord != nullptr) {
+        const uint64_t rsp = info->ContextRecord->Rsp;
+        for (size_t index = 0; index < 64; ++index) {
+            const uint64_t slot = rsp + index * 8U;
+            MEMORY_BASIC_INFORMATION slotInfo{};
+            if (VirtualQuery(reinterpret_cast<const void*>(slot), &slotInfo,
+                             sizeof(slotInfo)) == 0 ||
+                slotInfo.State != MEM_COMMIT ||
+                (slotInfo.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
+                break;
+            }
+            uint64_t value = 0;
+            std::memcpy(&value, reinterpret_cast<const void*>(slot),
+                        sizeof(value));
+            HMODULE slotModule = nullptr;
+            char slotPath[MAX_PATH]{};
+            if (GetModuleHandleExA(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    reinterpret_cast<LPCSTR>(value), &slotModule) != 0 &&
+                slotModule != nullptr &&
+                GetModuleFileNameA(slotModule, slotPath, MAX_PATH) != 0) {
+                length = std::snprintf(
+                    line, sizeof(line),
+                    "[MosaicStack] %02zu 0x%llx %s+0x%llx\n", index,
+                    static_cast<unsigned long long>(value), slotPath,
+                    static_cast<unsigned long long>(
+                        value - reinterpret_cast<uint64_t>(slotModule)));
+            } else {
+                length = std::snprintf(
+                    line, sizeof(line), "[MosaicStack] %02zu 0x%llx\n", index,
+                    static_cast<unsigned long long>(value));
+            }
+            writeCrashText(line, length);
+        }
+    }
     void* frames[96]{};
     const USHORT count = CaptureStackBackTrace(0, 96, frames, nullptr);
     for (USHORT index = 0; index < count; ++index) {
@@ -94,6 +136,9 @@ LONG CALLBACK traceVectoredException(EXCEPTION_POINTERS* info) {
                                    static_cast<unsigned long long>(address));
         }
         writeCrashText(line, length);
+    }
+    if (std::getenv("MOSAIC_TRACE_SERVICES_RECENT") != nullptr) {
+        mosaic::exec::dumpRecentHostCallServices();
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }

@@ -23,9 +23,42 @@ std::string_view foundationSuperclass(std::string_view className) {
     if (className == "NSMutableString") return "NSString";
     if (className == "NSMutableArray") return "NSArray";
     if (className == "NSMutableDictionary") return "NSDictionary";
+    if (className == "NSConstantDictionary") return "NSDictionary";
     if (className == "NSMutableData") return "NSData";
     if (className == "NSMutableSet") return "NSSet";
+    if (className == "NSMutableOrderedSet") return "NSOrderedSet";
+    if (className == "NSOrderedSet") return "NSObject";
     if (className == "NSMutableIndexSet") return "NSIndexSet";
+    if (className == "NSConstantArray") return "NSArray";
+    if (className == "NSConstantIntegerNumber" ||
+        className == "NSConstantDoubleNumber" ||
+        className == "NSDecimalNumber") return "NSNumber";
+    if (className == "NSMutableCharacterSet") return "NSCharacterSet";
+    if (className == "NSMutableAttributedString") return "NSAttributedString";
+    if (className == "NSMutableIndexSet") return "NSIndexSet";
+    if (className == "NSCountedSet") return "NSMutableSet";
+    if (className == "NSBlockOperation" ||
+        className == "NSInvocationOperation") return "NSOperation";
+    if (className == "NSNumberFormatter" ||
+        className == "NSByteCountFormatter" ||
+        className == "NSListFormatter" ||
+        className == "NSDateFormatter" ||
+        className == "NSISO8601DateFormatter") return "NSFormatter";
+    if (className == "NSKeyedArchiver" || className == "NSKeyedUnarchiver" ||
+        className == "NSArchiver" || className == "NSUnarchiver") return "NSCoder";
+    if (className == "NSMutableURLRequest") return "NSURLRequest";
+    if (className == "NSMutableURLComponents") return "NSURLComponents";
+    if (className == "NSMutableParagraphStyle") return "NSParagraphStyle";
+    if (className == "NSInputStream" || className == "NSOutputStream")
+        return "NSStream";
+    if (className == "NSXMLElement" || className == "NSXMLDocument")
+        return "NSXMLNode";
+    if (className == "NSURLSessionDataTask" ||
+        className == "NSURLSessionDownloadTask" ||
+        className == "NSURLSessionUploadTask" ||
+        className == "NSURLSessionStreamTask")
+        return "NSURLSessionTask";
+    if (className == "NSHashTable") return "NSObject";
     return "NSObject";
 }
 core::Status ensureFoundationClass(std::string_view className, void*& outClass) {

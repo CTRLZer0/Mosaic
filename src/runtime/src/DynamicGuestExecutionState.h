@@ -43,8 +43,20 @@ struct DynamicGuestExecutionState {
     std::unordered_map<std::string,
         std::unordered_map<std::string, uint64_t>> guestExports;
 
+    // dlopen of a framework routed to a Mosaic compatibility provider returns
+    // a synthetic handle: the provider is already part of the process, so no
+    // guest image is faulted in and dlsym resolves through the same typed
+    // provider bindings used for static fixups.
+    struct ProviderHandle {
+        std::string installName;
+        std::string targetInstallName;
+        DependencyDisposition disposition = DependencyDisposition::HostForward;
+        std::string requesterPath;
+    };
+
     std::unordered_map<std::string, uint64_t> handlesByPath;
     std::unordered_map<uint64_t, std::string> pathsByHandle;
+    std::unordered_map<uint64_t, ProviderHandle> providerHandles;
     std::unordered_map<uint64_t, size_t> handleReferences;
     uint64_t nextHandle = 0x4d53000000000001ULL;
 };

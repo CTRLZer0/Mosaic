@@ -26,6 +26,7 @@
 #include <mosaic/exec/AArch64GuestExecutor.h>
 #include <mosaic/exec/AArch64HostCallBridge.h>
 
+#include "Win32GuestHeap.h"
 #include "Win32LibSystemProvider.h"
 #include "Win32ProviderBridge.h"
 #include "Win32ProviderMemory.h"
@@ -227,24 +228,19 @@ bool readGuestBytesString(exec::AArch64GuestServiceCallFrame& frame,
 bool readGuestCString(exec::AArch64GuestServiceCallFrame& frame,
                       uint64_t address, std::string& out) {
     if (address == 0) return false;
-    for (const auto& region : frame.memory) {
-        if (region.hostBase == nullptr ||
-            !exec::hasAccess(region.access, exec::GuestMemoryAccess::Read) ||
-            address < region.guestBase) {
-            continue;
-        }
-        const uint64_t offset = address - region.guestBase;
-        if (offset >= region.size) continue;
-        const size_t available = region.size - static_cast<size_t>(offset);
-        const size_t limit = std::min(available, kMaximumGuestString);
-        const auto* start = reinterpret_cast<const char*>(
-            region.hostBase + static_cast<size_t>(offset));
-        const void* end = std::memchr(start, '\0', limit);
-        if (end == nullptr) continue;
-        out.assign(start, static_cast<const char*>(end));
-        return true;
-    }
-    return false;
+    const auto* region = findGuestRegion(
+        frame, address, 1, exec::GuestMemoryAccess::Read);
+    if (region == nullptr) return false;
+    const uint64_t offset = address - region->guestBase;
+    if (offset >= region->size) return false;
+    const size_t available = region->size - static_cast<size_t>(offset);
+    const size_t limit = std::min(available, kMaximumGuestString);
+    const auto* start = reinterpret_cast<const char*>(
+        region->hostBase + static_cast<size_t>(offset));
+    const void* end = std::memchr(start, '\0', limit);
+    if (end == nullptr) return false;
+    out.assign(start, static_cast<const char*>(end));
+    return true;
 }
 
 // libc++abi's RTTI objects and vtables are data symbols. The guest reaches

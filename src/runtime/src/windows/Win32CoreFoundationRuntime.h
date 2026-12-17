@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <mosaic/core/Status.h>
 
@@ -37,12 +38,21 @@ uint64_t win32CoreFoundationCreateDictionary(
     std::span<const std::pair<uint64_t, uint64_t>> entries);
 uint64_t win32CoreFoundationCreateURL(std::string_view path, bool immortal = true);
 uint64_t win32CoreFoundationCreateOpaque();
+uint64_t win32CoreFoundationRunLoopToken();
 bool win32CoreFoundationStringValue(
     const exec::AArch64GuestServiceCallFrame& frame,
     uint64_t address, std::string& out);
 bool win32CoreFoundationURLValue(
     const exec::AArch64GuestServiceCallFrame& frame,
     uint64_t address, std::string& out);
+bool win32CoreFoundationCFStringValue(uint64_t address, std::string& out);
+bool win32CoreFoundationArrayValues(uint64_t address,
+                                    std::vector<uint64_t>& out);
+bool win32CoreFoundationSetValues(uint64_t address,
+                                  std::vector<uint64_t>& out);
+bool win32CoreFoundationDictionaryEntries(
+    uint64_t address, std::vector<std::pair<uint64_t, uint64_t>>& out);
+bool win32CoreFoundationDataValue(uint64_t address, std::string& out);
 core::Status resolveWin32CoreFoundationDataSymbol(
     std::string_view symbolName,
     uint64_t& guestAddress,

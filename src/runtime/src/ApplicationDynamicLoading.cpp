@@ -173,6 +173,20 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
 #if defined(_WIN32)
     shimRegistry = &shimRegistry_;
 #endif
+    // A framework satisfied by a Mosaic compatibility provider is already
+    // resident in the process (re-exported by the signed facade), so dyld's
+    // dlopen succeeds without faulting in another guest image.
+    if (const auto route = routeLookup(requestedInstallName);
+        route.has_value() && !route->forwardsToHost &&
+        !route->targetInstallName.empty()) {
+        const std::string providerKey =
+            "@mosaic-provider:" + route->targetInstallName;
+        handle = retainHandle(state, providerKey);
+        state.providerHandles.emplace(handle, detail::DynamicGuestExecutionState::ProviderHandle{
+            std::string(requestedInstallName), route->targetInstallName,
+            DependencyDisposition::CompatibilityLayer, *requesterPath});
+        return core::Status::ok();
+    }
     detail::GuestClosurePlanner planner(
         bootstrap.plan.application, loader_, signatureVerifier_,
         std::move(routeLookup), state.allowUnverifiedSignatures, {},
@@ -387,6 +401,77 @@ core::Status ApplicationRuntime::resolveDynamicGuestSymbol(
     address = 0;
     auto status = synchronizeDynamicGuestMapper(state, frame);
     if (!status) return status;
+    // Darwin's dlsym accepts RTLD_DEFAULT (-2), RTLD_NEXT (-1), RTLD_SELF (-3)
+    // and RTLD_MAIN_ONLY (-5), all of which search the global image scope
+    // rather than a dlopen handle. Swift's runtime uses RTLD_DEFAULT to bind
+    // protocol conformance symbols exported by Swift overlays.
+    const bool globalLookup =
+        handle == static_cast<uint64_t>(-1) ||
+        handle == static_cast<uint64_t>(-2) ||
+        handle == static_cast<uint64_t>(-3) ||
+        handle == static_cast<uint64_t>(-5);
+    const auto lookupExport = [&](const std::unordered_map<std::string, uint64_t>& exports,
+                                  uint64_t& out) -> bool {
+        if (const auto direct = exports.find(std::string(symbol));
+            direct != exports.end()) {
+            out = direct->second;
+            return true;
+        }
+        if (!symbol.empty() && symbol.front() != '_') {
+            const std::string machoName = "_" + std::string(symbol);
+            if (const auto normalized = exports.find(machoName);
+                normalized != exports.end()) {
+                out = normalized->second;
+                return true;
+            }
+        }
+        return false;
+    };
+    if (globalLookup) {
+        for (const auto& [imagePath, exports] : state.guestExports) {
+            (void)imagePath;
+            if (lookupExport(exports, address)) {
+                return core::Status::ok();
+            }
+        }
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "dynamic guest symbol was not found: " +
+                                       std::string(symbol));
+    }
+    if (const auto provider = state.providerHandles.find(handle);
+        provider != state.providerHandles.end()) {
+        std::vector<DependencyPlan> dependencies(1);
+        dependencies[0].installName = provider->second.installName;
+        dependencies[0].targetInstallName = provider->second.targetInstallName;
+        dependencies[0].disposition = provider->second.disposition;
+        SymbolResolverContext context;
+        context.translatedBridge = state.bridge;
+        context.platformSystemProviderState = state.platformSystemProviderState.lock();
+        auto resolver = makeSymbolResolver(
+            "@dlsym:" + provider->second.targetInstallName, dependencies, context);
+        const auto tryLookup = [&](std::string_view name) -> std::optional<uint64_t> {
+            loader::ImportedSymbol imported;
+            imported.name = std::string(name);
+            imported.libraryOrdinal = 1;
+            return resolver(imported);
+        };
+        auto resolved = tryLookup(symbol);
+        if (!resolved && (symbol.empty() || symbol.front() != '_')) {
+            std::string machoName;
+            machoName.reserve(symbol.size() + 1);
+            machoName.push_back('_');
+            machoName.append(symbol);
+            resolved = tryLookup(machoName);
+        }
+        if (context.bridgeFailure.has_value()) return *context.bridgeFailure;
+        if (resolved.has_value()) {
+            address = *resolved;
+            return core::Status::ok();
+        }
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "dynamic guest symbol was not found: " +
+                                       std::string(symbol));
+    }
     const auto path = state.pathsByHandle.find(handle);
     if (path == state.pathsByHandle.end()) {
         return core::Status::error(core::StatusCode::InvalidArgument,
@@ -397,18 +482,8 @@ core::Status ApplicationRuntime::resolveDynamicGuestSymbol(
         return core::Status::error(core::StatusCode::NotFound,
                                    "dynamic guest image has no export table");
     }
-    if (const auto direct = exports->second.find(std::string(symbol));
-        direct != exports->second.end()) {
-        address = direct->second;
+    if (lookupExport(exports->second, address)) {
         return core::Status::ok();
-    }
-    if (!symbol.empty() && symbol.front() != '_') {
-        const std::string machoName = "_" + std::string(symbol);
-        if (const auto normalized = exports->second.find(machoName);
-            normalized != exports->second.end()) {
-            address = normalized->second;
-            return core::Status::ok();
-        }
     }
     return core::Status::error(core::StatusCode::NotFound,
                                "dynamic guest symbol was not found: " +
@@ -433,6 +508,7 @@ core::Status ApplicationRuntime::closeDynamicGuestImage(
         state.pathsByHandle.erase(path);
     }
     state.handleReferences.erase(references);
+    state.providerHandles.erase(handle);
     return core::Status::ok();
 }
 

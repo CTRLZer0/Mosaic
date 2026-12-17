@@ -149,6 +149,28 @@ core::Status bindWin32AppleFrameworkSupportSymbol(
         void* cls = nullptr;
         auto status = objc::ensureWindowsHostClass(className, "NSObject", cls);
         if (!status) return status;
+        if (!metaclass && className == "DMManager") {
+            // DiskManagement.framework is private to macOS; mirror the
+            // conservative iPad-compatible surface from the compatibility shim.
+            for (const auto& [selector, types] :
+                 std::initializer_list<std::pair<std::string_view,
+                                                 std::string_view>>{
+                     {"setDefaultDASession:", "v@:^v"},
+                     {"done", "v@:"},
+                     {"copyRootDisk:", "@@:^@"},
+                     {"copyDiskForPath:error:", "@@:@^@"},
+                     {"isOnSameWholeDiskAsRoot:error:", "B@:^v^@"},
+                     {"isAppleDiskImage:error:", "B@:^v^@"},
+                     {"isNetworkDisk:error:", "B@:^v^@"},
+                     {"isSolidStateDisk:error:", "B@:^v^@"},
+                     {"isInternalDisk:error:", "B@:^v^@"}}) {
+                status = objc::addWindowsHostMethodStub(
+                    cls, false, objc::internSelector(selector), types, false);
+                if (!status) return status;
+            }
+        }
+        objc::markWindowsHostCompatibilityStubClass(
+            metaclass ? reinterpret_cast<void*>(objc::nativeClass(className)) : cls);
         if (metaclass) cls = objc::nativeMetaClass(className);
         guestAddress = reinterpret_cast<uint64_t>(cls);
         return core::Status::ok();

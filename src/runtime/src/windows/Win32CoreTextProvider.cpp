@@ -118,6 +118,20 @@ core::Status bindWin32CoreTextProviderSymbol(
         return core::Status::ok();
     }
     handled = true;
+    if (symbol == "CTFontManagerRegisterFontsForURL" ||
+        symbol == "CTFontManagerRegisterFontsForURLs" ||
+        symbol == "CTFontManagerRegisterGraphicsFont" ||
+        symbol == "CTFontManagerUnregisterFontsForURL" ||
+        symbol == "CTFontManagerUnregisterFontsForURLs" ||
+        symbol == "CTFontManagerUnregisterGraphicsFont") {
+        return bindWin32ProviderCall("CoreText", symbolName, bridge,
+            [](auto& frame) {
+                // UI font registration is a no-op on Win32; report success
+                // so startup continues to the menu/welcome window path.
+                frame.generalPurpose[0] = 1;
+                return core::Status::ok();
+            }, guestAddress);
+    }
     return bindWin32ProviderCall("CoreText", symbolName, bridge,
         [symbol](auto&) { return unsupportedCoreText(symbol); }, guestAddress);
 }

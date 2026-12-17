@@ -36,7 +36,16 @@ using Win32FoundationGuestCallback = std::function<core::Status(
     size_t argumentCount, uint64_t& result)>;
 void win32FoundationSetGuestFunctionCallback(
     Win32FoundationGuestCallback callback);
+core::Status win32FoundationInvokeGuestFunction(
+    uint64_t function, const std::array<uint64_t, 8>& arguments,
+    size_t argumentCount, uint64_t& result);
+core::Status win32FoundationInvokeGuestBlock(
+    const exec::AArch64GuestServiceCallFrame& frame, uint64_t block,
+    const std::array<uint64_t, 8>& userArguments, size_t userArgumentCount,
+    uint64_t& result);
 uint64_t win32FoundationStringConstant(std::string_view text);
+bool win32FoundationErrorInfo(uint64_t token, std::string& domain,
+                              int64_t& code, uint64_t& userInfo);
 uint64_t win32FoundationExceptionTypeSlot(std::string_view className);
 uint64_t win32FoundationEmptyArray();
 uint64_t win32FoundationEmptyDictionary();
