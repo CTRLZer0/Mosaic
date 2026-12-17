@@ -1,20 +1,6 @@
 # Contributing to Mosaic
 
-Mosaic welcomes technically rigorous contributions, but its licensing model requires clear provenance and relicensing rights before external code can be merged.
-
-## Contributor License Agreement
-
-External contributors must accept the Mosaic Contributor License Agreement in `docs/legal/CONTRIBUTOR_LICENSE_AGREEMENT.md` before a contribution is merged.
-
-The CLA does **not** transfer ownership of your copyright. It grants the Mosaic project sufficient rights to:
-
-- include and modify the contribution;
-- distribute Community releases under AGPL-3.0-only;
-- offer Mosaic-owned/contributed portions under commercial Mosaic licenses;
-- maintain private prerelease/testing distributions; and
-- enforce or defend the rights granted for the contribution.
-
-Until an automated CLA-signing workflow is configured, maintainers must obtain durable written acceptance of the CLA before merging an external contribution.
+Mosaic welcomes technically rigorous contributions. All contributions must have clear provenance and be compatible with Mosaic's `AGPL-3.0-only` license.
 
 ## Original work and provenance
 
@@ -22,9 +8,9 @@ By contributing, you must be able to identify where the code came from and have 
 
 Do not submit:
 
-- proprietary code you are not authorized to relicense;
+- proprietary code you are not authorized to contribute;
 - copied Apple SDK implementation source or other confidential platform source;
-- code whose license is incompatible with the proposed integration model;
+- code whose license is incompatible with `AGPL-3.0-only`;
 - generated code whose training/source restrictions prevent redistribution; or
 - adapted third-party code without preserving required copyright, license, attribution, NOTICE, and modification notices.
 
@@ -32,14 +18,11 @@ When adapting permissively licensed third-party code, include the upstream proje
 
 ## License boundaries
 
-Mosaic-owned Community source is licensed under `AGPL-3.0-only`. Third-party components retain their original licenses. A commercial Mosaic license covers only material for which the applicable Licensor owns or controls the necessary relicensing rights.
+Mosaic-owned source is licensed under `AGPL-3.0-only`. Third-party components retain their original licenses.
 
 See:
 
 - `LICENSE`
-- `LICENSE-COMMERCIAL.md`
-- `LICENSE-PRIVATE-PREVIEW.md`
-- `docs/DUAL_LICENSING.md`
 - `docs/LICENSING.md`
 
 ## Engineering expectations

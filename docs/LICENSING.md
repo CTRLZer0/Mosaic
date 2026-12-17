@@ -24,15 +24,11 @@ Matrix (keep this up to date; the `Status` column uses `verified` / `to-verify`)
 
 ## Mosaic-owned code
 
-Mosaic-owned Community source is licensed under **AGPL-3.0-only**; see the repository root `LICENSE`.
-
-Where an authorized Licensor owns or controls the necessary rights, the same Mosaic-owned material may also be offered under a separate commercial, enterprise, evaluation, or Private Preview license. The proprietary grant applies only to the code covered by that Licensor's rights and never overrides the independent license of third-party material.
-
-See `docs/DUAL_LICENSING.md`, `LICENSE-COMMERCIAL.md`, and `LICENSE-PRIVATE-PREVIEW.md` for the project model.
+Mosaic-owned source is licensed under **AGPL-3.0-only**; see the repository root `LICENSE`.
 
 ## Third-party software
 
-Third-party code keeps its original license and provenance regardless of Mosaic distribution channel. Commercial and Private Preview builds must preserve the same upstream notices required for the components actually shipped.
+Third-party code keeps its original license and provenance. All Mosaic distributions must preserve the upstream notices required for the components actually shipped.
 
 `THIRD_PARTY_NOTICES.md` is the distribution-facing index. Component-specific license text belongs under `third_party/licenses/` when required.
 
@@ -40,10 +36,10 @@ Third-party code keeps its original license and provenance regardless of Mosaic 
 
 1. No code copied from Apple SDK implementation source or obtained from confidential/proprietary source material may be added to `src/`.
 2. Vendored source trees must live under `third_party/`, be pinned to a specific revision, and include their complete license text under `third_party/licenses/`. A small adapted excerpt may live beside the subsystem that integrates it only when the original copyright/license header is retained in that file, the exact upstream revision/path is recorded in this matrix, and the complete upstream license is stored under `third_party/licenses/`.
-3. Mosaic-owned Community source is AGPL-3.0-only. Separate commercial/private licenses may be granted only by a rights holder with authority to do so. Third-party components and adapted excerpts are never made proprietary merely by inclusion.
+3. Mosaic-owned source is AGPL-3.0-only. Third-party components and adapted excerpts are never made proprietary merely by inclusion.
 4. A file containing adapted third-party source must retain every notice required by the upstream license and must carry a prominent modification notice when the upstream license requires one.
 5. New dependencies require an ADR when they introduce licensing constraints such as copyleft terms, patent grants, non-assertion clauses, unusual redistribution obligations, or source-availability requirements.
-6. External contributions require sufficient relicensing rights for the project's dual-licensing model. See `CONTRIBUTING.md` and `docs/legal/CONTRIBUTOR_LICENSE_AGREEMENT.md`.
+6. External contributions must be compatible with the project's AGPL-3.0-only license. See `CONTRIBUTING.md`.
 7. Before any external binary distribution, audit the exact build dependency set against this matrix and package all required license/NOTICE material.
 
 ## Adding adapted permissive code

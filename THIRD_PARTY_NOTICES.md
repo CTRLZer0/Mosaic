@@ -1,14 +1,12 @@
 # Mosaic Third-Party Notices
 
-Mosaic uses and interoperates with third-party software. Those components are **not** relicensed by the Mosaic Community, Commercial, or Private Preview licenses.
+Mosaic uses and interoperates with third-party software. Those components remain under their own licenses and are **not** covered by Mosaic's `AGPL-3.0-only` license.
 
 The authoritative provenance matrix is maintained in [`docs/LICENSING.md`](docs/LICENSING.md). Complete redistributable license texts and upstream notices are stored under [`third_party/licenses/`](third_party/licenses/) where required.
 
 ## Distribution rule
 
-Every Mosaic distribution channel — Community, Commercial, Private Preview, internal release candidates, and enterprise/OEM builds — must preserve the license and attribution material required by the third-party components actually included in that build.
-
-A commercial agreement may grant proprietary rights only to Mosaic-owned material for which the applicable Licensor owns or controls relicensing rights. It does not remove or narrow rights granted directly by third-party licenses.
+Every Mosaic distribution must preserve the license and attribution material required by the third-party components actually included in that build.
 
 ## Currently tracked components
 

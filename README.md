@@ -199,7 +199,6 @@ The mobile host combines the application library, desktop/window presentation, t
 - **[Architecture Decision Records](docs/adr/)** — architectural choices and rationale.
 - **[Testing strategy](docs/testing-strategy.md)** — test layers, labels and regression expectations.
 - **[Licensing and provenance](docs/LICENSING.md)** — dependency origin, integration model and licensing status.
-- **[Dual licensing](docs/DUAL_LICENSING.md)** — Community, Commercial and Private Preview distribution model.
 
 ## Development philosophy
 
