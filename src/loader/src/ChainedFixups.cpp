@@ -237,7 +237,10 @@ core::Status processChain(uint64_t preferredStart, uint64_t pageEnd, uint16_t fo
             *memoryOffset > std::numeric_limits<uint64_t>::max() - image.loadAddress()) {
             return invalid("chained fixup location is outside a materialized segment");
         }
-        const uint64_t runtimeLocation = image.loadAddress() + *memoryOffset;
+        const auto runtimeLocation = image.runtimeAddressForVMAddress(location);
+        if (!runtimeLocation.has_value()) {
+            return invalid("chained fixup location has no runtime address");
+        }
         const uint64_t raw = readLittle64(image.bytes(), *memoryOffset);
         DecodedPointer pointer;
         auto status = decodePointer(raw, format, image, pointer);
@@ -248,7 +251,7 @@ core::Status processChain(uint64_t preferredStart, uint64_t pageEnd, uint16_t fo
         FixupRecord record;
         record.kind = pointer.kind;
         record.preferredLocation = location;
-        record.runtimeLocation = runtimeLocation;
+        record.runtimeLocation = *runtimeLocation;
         record.pointerFormat = format;
         record.diversity = pointer.diversity;
         record.key = pointer.key;

@@ -50,4 +50,13 @@ if(MOSAIC_BUILD_TESTS)
              COMMAND mosaic_macho_image_inspector_test)
     set_tests_properties(macho_image_inspector_contracts PROPERTIES
         LABELS "loader;legacy32;unit;host")
+
+    add_executable(mosaic_shared_cache_loader_test
+        tests/shared_cache_loader_test.cpp)
+    target_link_libraries(mosaic_shared_cache_loader_test PRIVATE mosaic::loader)
+    mosaic_enable_warnings(mosaic_shared_cache_loader_test)
+    add_test(NAME shared_cache_loader_contracts
+             COMMAND mosaic_shared_cache_loader_test)
+    set_tests_properties(shared_cache_loader_contracts PROPERTIES
+        LABELS "loader;unit;host")
 endif()

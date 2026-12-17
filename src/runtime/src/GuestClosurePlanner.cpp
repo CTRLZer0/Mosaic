@@ -212,11 +212,25 @@ core::Status GuestClosurePlanner::classifyDependenciesImpl(
         DependencyPlan dependency;
         dependency.installName = installName;
 
+        const bool upward =
+            std::find(requester.upwardDependencyIndexes.begin(),
+                      requester.upwardDependencyIndexes.end(),
+                      dependencyIndex) != requester.upwardDependencyIndexes.end();
         if (const auto systemGuestPath = resolveSystemRuntimePath(installName)) {
             dependency.targetInstallName = *systemGuestPath;
             dependency.disposition = DependencyDisposition::GuestImage;
-            auto status = inspectGuestImage(*systemGuestPath, activeRunPaths);
-            if (!status) return status;
+            // LC_LOAD_UPWARD_DYLIB names a library that links the requester
+            // (for example CoreFoundation's upward edge to Foundation when
+            // Foundation re-exports CoreFoundation). dyld resolves symbols
+            // through an already-loaded image rather than recursively loading
+            // it, so never recurse into upward edges: following one would
+            // always revisit the requester's loader closure.
+            dependency.targetInstallName = *systemGuestPath;
+            dependency.disposition = DependencyDisposition::GuestImage;
+            if (!upward) {
+                auto status = inspectGuestImage(*systemGuestPath, activeRunPaths);
+                if (!status) return status;
+            }
         } else if (const auto route = routeLookup_(installName)) {
             dependency.targetInstallName = route->targetInstallName;
             dependency.disposition = route->forwardsToHost
@@ -231,8 +245,10 @@ core::Status GuestClosurePlanner::classifyDependenciesImpl(
                        resolvePath(requesterPath, activeRunPaths, installName)) {
             dependency.targetInstallName = *guestPath;
             dependency.disposition = DependencyDisposition::GuestImage;
-            auto status = inspectGuestImage(*guestPath, activeRunPaths);
-            if (!status) return status;
+            if (!upward) {
+                auto status = inspectGuestImage(*guestPath, activeRunPaths);
+                if (!status) return status;
+            }
         } else if (std::find(requester.weakDependencyIndexes.begin(),
                              requester.weakDependencyIndexes.end(),
                              dependencyIndex) != requester.weakDependencyIndexes.end()) {
@@ -334,7 +350,7 @@ core::Status GuestClosurePlanner::inspectGuestImage(
     status = loader_.materializeImage(
         path, 0, mapping, protectedImageMaterializer_, expectedDigest);
     if (!status) return status;
-    guest.mappedImageSize = mapping.bytes().size();
+    guest.mappedImageSize = mapping.virtualSpanSize();
 
     status = classifyDependenciesImpl(path, guest.image, guest.dependencies,
                                       inheritedRunPaths);

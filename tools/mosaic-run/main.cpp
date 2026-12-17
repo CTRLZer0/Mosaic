@@ -206,6 +206,8 @@ std::string_view fixupEncodingName(mosaic::loader::FixupEncoding encoding) {
             return "chained";
         case mosaic::loader::FixupEncoding::LegacyDyldInfo:
             return "legacy-dyld-info";
+        case mosaic::loader::FixupEncoding::SharedCacheImports:
+            return "shared-cache-imports";
     }
     return "unknown";
 }

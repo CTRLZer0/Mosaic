@@ -7,6 +7,7 @@
  * Changelog:
  * - 2026-08-28: expose mapped offsets for file-backed __LINKEDIT payloads.
  * - 2026-08-28: cache the last VM/file segment per thread for fixup hot paths.
+ * - 2026-12-17: translate through compact segment storage for sparse images.
  */
 #include <mosaic/loader/MappedImage.h>
 
@@ -21,15 +22,18 @@ bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) {
     return offset <= limit && size <= limit - offset;
 }
 
-bool vmRangeFits(const SegmentInfo& segment, uint64_t address, uint64_t size) {
-    if (segment.name == "__PAGEZERO" || segment.virtualSize == 0 ||
-        address < segment.virtualAddress) {
+template <typename Segment>
+bool vmRangeFits(const Segment& segment, uint64_t address,
+                 uint64_t size) {
+    if (segment.virtualSize == 0 || address < segment.virtualAddress) {
         return false;
     }
     return rangeFits(address - segment.virtualAddress, size, segment.virtualSize);
 }
 
-bool fileRangeFits(const SegmentInfo& segment, uint64_t fileOffset, uint64_t size) {
+template <typename Segment>
+bool fileRangeFits(const Segment& segment, uint64_t fileOffset,
+                   uint64_t size) {
     return segment.fileSize > 0 && fileOffset >= segment.fileOffset &&
            rangeFits(fileOffset - segment.fileOffset, size, segment.fileSize);
 }
@@ -53,10 +57,10 @@ std::optional<size_t> MappedImage::offsetForVMAddress(uint64_t preferredAddress,
         return std::nullopt;
     }
 
-    const SegmentInfo* segment = nullptr;
+    const MaterializedSegment* segment = nullptr;
     if (gSegmentLookupCache.image == this &&
-        gSegmentLookupCache.vmIndex < info_.segments.size()) {
-        const auto& cached = info_.segments[gSegmentLookupCache.vmIndex];
+        gSegmentLookupCache.vmIndex < materializedSegments_.size()) {
+        const auto& cached = materializedSegments_[gSegmentLookupCache.vmIndex];
         if (vmRangeFits(cached, preferredAddress, size)) {
             segment = &cached;
         }
@@ -64,21 +68,28 @@ std::optional<size_t> MappedImage::offsetForVMAddress(uint64_t preferredAddress,
 
     if (segment == nullptr) {
         const auto found = std::find_if(
-            info_.segments.begin(), info_.segments.end(),
-            [preferredAddress, size](const SegmentInfo& candidate) {
+            materializedSegments_.begin(), materializedSegments_.end(),
+            [preferredAddress, size](const MaterializedSegment& candidate) {
                 return vmRangeFits(candidate, preferredAddress, size);
             });
-        if (found == info_.segments.end()) {
+        if (found == materializedSegments_.end()) {
             return std::nullopt;
         }
-        const size_t index = static_cast<size_t>(found - info_.segments.begin());
+        const size_t index =
+            static_cast<size_t>(found - materializedSegments_.begin());
         gSegmentLookupCache.image = this;
         gSegmentLookupCache.vmIndex = index;
         segment = &*found;
     }
 
-    (void)segment;
-    const uint64_t offset = preferredAddress - preferredBaseAddress_;
+    const uint64_t segmentDelta = preferredAddress - segment->virtualAddress;
+    if (segmentDelta > std::numeric_limits<size_t>::max() ||
+        segment->storageOffset > bytes_.size() ||
+        !rangeFits(static_cast<uint64_t>(segment->storageOffset), segmentDelta,
+                   bytes_.size())) {
+        return std::nullopt;
+    }
+    const uint64_t offset = static_cast<uint64_t>(segment->storageOffset) + segmentDelta;
     if (!rangeFits(offset, size, bytes_.size())) {
         return std::nullopt;
     }
@@ -87,10 +98,15 @@ std::optional<size_t> MappedImage::offsetForVMAddress(uint64_t preferredAddress,
 
 std::optional<uint64_t> MappedImage::runtimeAddressForVMAddress(
     uint64_t preferredAddress) const {
-    if (!offsetForVMAddress(preferredAddress).has_value()) {
+    if (!offsetForVMAddress(preferredAddress).has_value() ||
+        preferredAddress < preferredBaseAddress_) {
         return std::nullopt;
     }
-    return loadAddress_ + (preferredAddress - preferredBaseAddress_);
+    const uint64_t delta = preferredAddress - preferredBaseAddress_;
+    if (loadAddress_ > std::numeric_limits<uint64_t>::max() - delta) {
+        return std::nullopt;
+    }
+    return loadAddress_ + delta;
 }
 
 std::optional<size_t> MappedImage::offsetForRuntimeAddress(uint64_t runtimeAddress,
@@ -107,10 +123,10 @@ std::optional<size_t> MappedImage::offsetForRuntimeAddress(uint64_t runtimeAddre
 
 std::optional<size_t> MappedImage::offsetForFileOffset(uint64_t fileOffset,
                                                        uint64_t size) const {
-    const SegmentInfo* segment = nullptr;
+    const MaterializedSegment* segment = nullptr;
     if (gSegmentLookupCache.image == this &&
-        gSegmentLookupCache.fileIndex < info_.segments.size()) {
-        const auto& cached = info_.segments[gSegmentLookupCache.fileIndex];
+        gSegmentLookupCache.fileIndex < materializedSegments_.size()) {
+        const auto& cached = materializedSegments_[gSegmentLookupCache.fileIndex];
         if (fileRangeFits(cached, fileOffset, size)) {
             segment = &cached;
         }
@@ -118,33 +134,57 @@ std::optional<size_t> MappedImage::offsetForFileOffset(uint64_t fileOffset,
 
     if (segment == nullptr) {
         const auto found = std::find_if(
-            info_.segments.begin(), info_.segments.end(),
-            [fileOffset, size](const SegmentInfo& candidate) {
+            materializedSegments_.begin(), materializedSegments_.end(),
+            [fileOffset, size](const MaterializedSegment& candidate) {
                 return fileRangeFits(candidate, fileOffset, size);
             });
-        if (found == info_.segments.end()) {
+        if (found == materializedSegments_.end()) {
             return std::nullopt;
         }
-        const size_t index = static_cast<size_t>(found - info_.segments.begin());
+        const size_t index =
+            static_cast<size_t>(found - materializedSegments_.begin());
         gSegmentLookupCache.image = this;
         gSegmentLookupCache.fileIndex = index;
         segment = &*found;
     }
 
-    const uint64_t preferredAddress =
-        segment->virtualAddress + (fileOffset - segment->fileOffset);
+    const uint64_t fileDelta = fileOffset - segment->fileOffset;
+    if (fileDelta > std::numeric_limits<uint64_t>::max() - segment->virtualAddress) {
+        return std::nullopt;
+    }
+    const uint64_t preferredAddress = segment->virtualAddress + fileDelta;
     return offsetForVMAddress(preferredAddress, size);
 }
 
 std::optional<uint64_t> MappedImage::runtimeAddressForFileOffset(uint64_t fileOffset) const {
-    const auto offset = offsetForFileOffset(fileOffset);
-    if (!offset.has_value()) {
+    constexpr uint64_t kAddressSize = 1;
+    if (!offsetForFileOffset(fileOffset, kAddressSize).has_value()) {
         return std::nullopt;
     }
-    if (*offset > std::numeric_limits<uint64_t>::max() - loadAddress_) {
+    const MaterializedSegment* segment = nullptr;
+    if (gSegmentLookupCache.image == this &&
+        gSegmentLookupCache.fileIndex < materializedSegments_.size()) {
+        const auto& cached = materializedSegments_[gSegmentLookupCache.fileIndex];
+        if (fileRangeFits(cached, fileOffset, kAddressSize)) {
+            segment = &cached;
+        }
+    }
+    if (segment == nullptr) {
+        const auto found = std::find_if(
+            materializedSegments_.begin(), materializedSegments_.end(),
+            [fileOffset](const MaterializedSegment& candidate) {
+                return fileRangeFits(candidate, fileOffset, kAddressSize);
+            });
+        if (found == materializedSegments_.end()) {
+            return std::nullopt;
+        }
+        segment = &*found;
+    }
+    const uint64_t fileDelta = fileOffset - segment->fileOffset;
+    if (fileDelta > std::numeric_limits<uint64_t>::max() - segment->virtualAddress) {
         return std::nullopt;
     }
-    return loadAddress_ + static_cast<uint64_t>(*offset);
+    return runtimeAddressForVMAddress(segment->virtualAddress + fileDelta);
 }
 
 }  // namespace mosaic::loader

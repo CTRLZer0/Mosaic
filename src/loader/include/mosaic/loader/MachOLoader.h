@@ -49,6 +49,8 @@ struct SectionInfo {
     uint32_t fileOffset = 0;
     uint32_t alignment = 0;
     uint32_t flags = 0;
+    uint32_t reserved1 = 0;
+    uint32_t reserved2 = 0;
 };
 
 struct SegmentInfo {
@@ -80,6 +82,17 @@ struct SymbolTableInfo {
     uint32_t symbolCount = 0;
     uint64_t stringOffset = 0;
     uint64_t stringSize = 0;
+};
+
+struct DysymtabInfo {
+    uint32_t localSymbolIndex = 0;
+    uint32_t localSymbolCount = 0;
+    uint32_t externalSymbolIndex = 0;
+    uint32_t externalSymbolCount = 0;
+    uint32_t undefinedSymbolIndex = 0;
+    uint32_t undefinedSymbolCount = 0;
+    uint32_t indirectSymbolOffset = 0;
+    uint32_t indirectSymbolCount = 0;
 };
 
 struct ImageEncryptionInfo {
@@ -127,11 +140,21 @@ struct ImageInfo {
     std::optional<LinkeditDataInfo> functionStartsData;
     std::optional<DyldInfo> dyldInfo;
     std::optional<SymbolTableInfo> symbolTable;
+    std::optional<DysymtabInfo> dysymtab;
     std::optional<ImageEncryptionInfo> encryption;
+    // True for images extracted from a dyld shared cache: no embedded
+    // LC_DYLD_INFO/LC_DYLD_CHAINED_FIXUPS payload remains, imports are described
+    // by LC_DYSYMTAB indirect symbols, and data pointers may still use compact
+    // cache slide-info encodings that require the original cache tables.
+    bool sharedCacheExtracted = false;
+    // True when the materializable segments are not packed contiguously in
+    // virtual address space (for example shared-cache segment layouts).
+    bool nonContiguousSegments = false;
     std::vector<std::string> dependencies;
     std::vector<std::string> importedSymbols;
     std::vector<size_t> weakDependencyIndexes;
     std::vector<size_t> reexportedDependencyIndexes;
+    std::vector<size_t> upwardDependencyIndexes;
     std::vector<std::string> runPaths;
     std::vector<SegmentInfo> segments;
     std::vector<ExportedSymbol> exports;

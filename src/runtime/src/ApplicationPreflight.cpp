@@ -138,7 +138,7 @@ core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, La
     if (!status) {
         return status;
     }
-    plan.mappedImageSize = mappedImage.bytes().size();
+    plan.mappedImageSize = mappedImage.virtualSpanSize();
     plan.entryPointAddress = mappedImage.entryPointAddress();
 
     detail::FrameworkRouteLookup routeLookup =

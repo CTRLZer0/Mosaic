@@ -17,6 +17,7 @@
 #include <functional>
 #include <limits>
 #include <span>
+#include <unordered_set>
 
 #include <mosaic/core/Log.h>
 #include <mosaic/platform/Crypto.h>
@@ -49,6 +50,7 @@ constexpr uint32_t kDyldChainedFixups = 0x80000034;
 constexpr uint32_t kDyldInfo = 0x22;
 constexpr uint32_t kDyldInfoOnly = 0x80000022;
 constexpr uint32_t kSymtab = 0x2;
+constexpr uint32_t kDysymtab = 0xb;
 constexpr uint32_t kEncryptionInfo = 0x21;
 constexpr uint32_t kEncryptionInfo64 = 0x2c;
 constexpr size_t kMachHeader64Size = 32;
@@ -59,6 +61,7 @@ constexpr size_t kEntryPointCommandSize = 24;
 constexpr size_t kLinkeditDataCommandSize = 16;
 constexpr size_t kDyldInfoCommandSize = 48;
 constexpr size_t kSymtabCommandSize = 24;
+constexpr size_t kDysymtabCommandSize = 80;
 constexpr size_t kEncryptionInfoCommandSize = 20;
 constexpr size_t kEncryptionInfo64CommandSize = 24;
 constexpr size_t kNList64Size = 16;
@@ -66,7 +69,9 @@ constexpr uint8_t kNStab = 0xe0;
 constexpr uint8_t kNType = 0x0e;
 constexpr uint8_t kNExt = 0x01;
 constexpr uint8_t kNUndef = 0x00;
-constexpr uint64_t kMaximumMappedImageSize = 1024ULL * 1024ULL * 1024ULL;
+constexpr uint8_t kNAbs = 0x02;
+constexpr uint8_t kNSect = 0x0e;
+constexpr uint64_t kMaximumMaterializedImageSize = 1024ULL * 1024ULL * 1024ULL;
 constexpr uint32_t kSectionTypeMask = 0xff;
 constexpr uint32_t kZeroFillSection = 0x1;
 constexpr uint32_t kGbZeroFillSection = 0xc;
@@ -262,6 +267,115 @@ core::Status parseImportedSymbols(std::span<const uint8_t> symbols,
     return core::Status::ok();
 }
 
+// Shared-cache extractions have an empty LC_DYLD_EXPORTS_TRIE, but LC_SYMTAB
+// still carries the external defined symbols and their unslid VM addresses.
+// Reconstruct the export table only when the authoritative trie is empty.
+core::Status parseExternalExportSymbols(std::span<const uint8_t> symbols,
+                                        std::span<const uint8_t> strings,
+                                        uint32_t symbolCount,
+                                        uint64_t preferredBase,
+                                        const std::vector<SegmentInfo>& segments,
+                                        std::vector<ExportedSymbol>& out) {
+    const uint64_t required = static_cast<uint64_t>(symbolCount) * kNList64Size;
+    if (required > symbols.size()) return invalid("Mach-O symbol table is truncated");
+    std::unordered_set<std::string> seen;
+    for (const auto& existing : out) {
+        seen.insert(existing.name);
+    }
+
+    for (uint32_t index = 0; index < symbolCount; ++index) {
+        const size_t offset = static_cast<size_t>(index) * kNList64Size;
+        const uint32_t stringIndex = readLittle32(symbols, offset);
+        const uint8_t type = symbols[offset + 4];
+        if ((type & kNStab) != 0 || (type & kNExt) == 0) continue;
+        const uint8_t kind = type & kNType;
+        if (kind != kNSect && kind != kNAbs) continue;
+        if (stringIndex == 0) continue;
+        if (stringIndex >= strings.size()) {
+            return invalid("Mach-O external symbol name exceeds string table bounds");
+        }
+        const auto* begin = reinterpret_cast<const char*>(strings.data() + stringIndex);
+        const auto* terminator = static_cast<const char*>(
+            std::memchr(begin, '\0', strings.size() - stringIndex));
+        if (terminator == nullptr) {
+            return invalid("Mach-O external symbol name is not terminated");
+        }
+        std::string name(begin, terminator);
+        if (name.empty()) continue;
+        const uint64_t value = readLittle64(symbols, offset + 8);
+
+        ExportedSymbol symbol;
+        symbol.name = name;
+        if (kind == kNAbs) {
+            symbol.imageOffset = value;
+            symbol.flags = 0x02U;  // EXPORT_SYMBOL_FLAGS_KIND_ABSOLUTE
+        } else {
+            if (value < preferredBase) {
+                return invalid("Mach-O external symbol address precedes preferred base");
+            }
+            const uint64_t imageOffset = value - preferredBase;
+            bool insideSegment = false;
+            for (const auto& segment : segments) {
+                if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) continue;
+                if (value >= segment.virtualAddress &&
+                    rangeFits(value - segment.virtualAddress, 1, segment.virtualSize)) {
+                    insideSegment = true;
+                    break;
+                }
+            }
+            if (!insideSegment) {
+                return invalid("Mach-O external symbol address is outside image segments");
+            }
+            symbol.imageOffset = imageOffset;
+        }
+        if (seen.insert(symbol.name).second) {
+            out.push_back(std::move(symbol));
+        }
+    }
+    return core::Status::ok();
+}
+
+std::optional<uint64_t> materializablePreferredBase(
+    const std::vector<SegmentInfo>& segments) {
+    std::optional<uint64_t> base;
+    for (const auto& segment : segments) {
+        if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) continue;
+        if (!base.has_value() || segment.virtualAddress < *base) {
+            base = segment.virtualAddress;
+        }
+    }
+    return base;
+}
+
+bool segmentsAreNonContiguous(const std::vector<SegmentInfo>& segments) {
+    std::vector<const SegmentInfo*> mapped;
+    for (const auto& segment : segments) {
+        if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) continue;
+        mapped.push_back(&segment);
+    }
+    if (mapped.empty()) return false;
+    std::sort(mapped.begin(), mapped.end(), [](const auto* left, const auto* right) {
+        return left->virtualAddress < right->virtualAddress;
+    });
+    const uint64_t base = mapped.front()->virtualAddress;
+    uint64_t end = base;
+    uint64_t total = 0;
+    for (const auto* segment : mapped) {
+        if (segment->virtualAddress > end) return true;
+        if (segment->virtualSize > std::numeric_limits<uint64_t>::max() - total) {
+            return true;
+        }
+        total += segment->virtualSize;
+        if (segment->virtualAddress > std::numeric_limits<uint64_t>::max() -
+                                         segment->virtualSize) {
+            return true;
+        }
+        const uint64_t segmentEnd = segment->virtualAddress + segment->virtualSize;
+        if (segmentEnd > end) end = segmentEnd;
+    }
+    return end - base != total;
+}
+
 core::Status parseExportsTrie(std::span<const uint8_t> slice,
                               const LinkeditDataInfo& data,
                               std::vector<ExportedSymbol>& out) {
@@ -406,6 +520,8 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
                 section.size = readLittle64(slice, sectionOffset + 40);
                 section.fileOffset = readLittle32(slice, sectionOffset + 48);
                 section.alignment = readLittle32(slice, sectionOffset + 52);
+                section.reserved1 = readLittle32(slice, sectionOffset + 68);
+                section.reserved2 = readLittle32(slice, sectionOffset + 72);
                 section.flags = readLittle32(slice, sectionOffset + 64);
                 if (section.virtualAddress < segment.virtualAddress ||
                     !rangeFits(section.virtualAddress - segment.virtualAddress, section.size, segment.virtualSize)) {
@@ -460,6 +576,24 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
                 return invalid("LC_SYMTAB data range exceeds slice bounds");
             }
             parsed.symbolTable = table;
+        } else if (command == kDysymtab) {
+            if (commandSize < kDysymtabCommandSize) return invalid("LC_DYSYMTAB command is truncated");
+            if (parsed.dysymtab.has_value()) return invalid("Mach-O image contains duplicate LC_DYSYMTAB commands");
+            DysymtabInfo table;
+            table.localSymbolIndex = readLittle32(slice, commandOffset + 8);
+            table.localSymbolCount = readLittle32(slice, commandOffset + 12);
+            table.externalSymbolIndex = readLittle32(slice, commandOffset + 16);
+            table.externalSymbolCount = readLittle32(slice, commandOffset + 20);
+            table.undefinedSymbolIndex = readLittle32(slice, commandOffset + 24);
+            table.undefinedSymbolCount = readLittle32(slice, commandOffset + 28);
+            table.indirectSymbolOffset = readLittle32(slice, commandOffset + 56);
+            table.indirectSymbolCount = readLittle32(slice, commandOffset + 60);
+            if (!rangeFits(table.indirectSymbolOffset,
+                           static_cast<uint64_t>(table.indirectSymbolCount) * sizeof(uint32_t),
+                           sliceSize)) {
+                return invalid("LC_DYSYMTAB indirect symbol table exceeds slice bounds");
+            }
+            parsed.dysymtab = table;
         } else if (command == kDyldInfo || command == kDyldInfoOnly) {
             if (commandSize < kDyldInfoCommandSize) return invalid("LC_DYLD_INFO command is truncated");
             DyldInfo dyldInfo;
@@ -480,6 +614,7 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
             else {
                 if (command == kLoadWeakDylib) parsed.weakDependencyIndexes.push_back(parsed.dependencies.size());
                 if (command == kReexportDylib) parsed.reexportedDependencyIndexes.push_back(parsed.dependencies.size());
+                if (command == kLoadUpwardDylib) parsed.upwardDependencyIndexes.push_back(parsed.dependencies.size());
                 parsed.dependencies.push_back(std::move(name));
             }
         } else if (command == kRPath) {
@@ -492,20 +627,60 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
     }
 
     if (commandOffset != commandsEnd) return invalid("Mach-O load command count does not match declared size");
-    if (!parsed.exportsTrie.has_value() && parsed.dyldInfo.has_value() && parsed.dyldInfo->exports.size != 0) parsed.exportsTrie = parsed.dyldInfo->exports;
+    if (parsed.dysymtab.has_value()) {
+        const auto& table = *parsed.dysymtab;
+        if (!parsed.symbolTable.has_value()) {
+            if (table.indirectSymbolCount != 0 || table.undefinedSymbolCount != 0 ||
+                table.externalSymbolCount != 0 || table.localSymbolCount != 0) {
+                return invalid("LC_DYSYMTAB symbol metadata exists without LC_SYMTAB");
+            }
+        } else {
+            const uint64_t symbolCount = parsed.symbolTable->symbolCount;
+            const auto symbolRangeFits = [symbolCount](uint32_t index, uint32_t count) {
+                return count == 0 ||
+                       (index <= symbolCount && count <= symbolCount - index);
+            };
+            if (!symbolRangeFits(table.localSymbolIndex, table.localSymbolCount) ||
+                !symbolRangeFits(table.externalSymbolIndex, table.externalSymbolCount) ||
+                !symbolRangeFits(table.undefinedSymbolIndex, table.undefinedSymbolCount)) {
+                return invalid("LC_DYSYMTAB symbol range exceeds LC_SYMTAB bounds");
+            }
+        }
+    }
+    parsed.nonContiguousSegments = segmentsAreNonContiguous(parsed.segments);
+    if (!parsed.chainedFixups.has_value() && !parsed.dyldInfo.has_value() &&
+        parsed.symbolTable.has_value() && parsed.dysymtab.has_value() &&
+        !parsed.codeSignature.has_value() &&
+        (parsed.nonContiguousSegments ||
+         (parsed.exportsTrie.has_value() && parsed.exportsTrie->size == 0))) {
+        parsed.sharedCacheExtracted = true;
+    }
+    if (!parsed.exportsTrie.has_value() && parsed.dyldInfo.has_value() && parsed.dyldInfo->exports.size != 0)
+        parsed.exportsTrie = parsed.dyldInfo->exports;
     if (includeExports && parsed.exportsTrie.has_value()) {
         auto status = parseExportsTrie(slice, *parsed.exportsTrie, parsed.exports);
         if (!status) return status;
     }
     if (includeExports && parsed.symbolTable.has_value()) {
         const auto& table = *parsed.symbolTable;
+        const auto symbolBytes = slice.subspan(
+            static_cast<size_t>(table.symbolOffset),
+            static_cast<size_t>(table.symbolCount) * kNList64Size);
+        const auto stringBytes = slice.subspan(
+            static_cast<size_t>(table.stringOffset),
+            static_cast<size_t>(table.stringSize));
         auto status = parseImportedSymbols(
-            slice.subspan(static_cast<size_t>(table.symbolOffset),
-                          static_cast<size_t>(table.symbolCount) * kNList64Size),
-            slice.subspan(static_cast<size_t>(table.stringOffset),
-                          static_cast<size_t>(table.stringSize)),
-            table.symbolCount, parsed.importedSymbols);
+            symbolBytes, stringBytes, table.symbolCount, parsed.importedSymbols);
         if (!status) return status;
+        if (parsed.sharedCacheExtracted && parsed.exports.empty()) {
+            const auto preferredBase = materializablePreferredBase(parsed.segments);
+            if (preferredBase.has_value()) {
+                status = parseExternalExportSymbols(
+                    symbolBytes, stringBytes, table.symbolCount, *preferredBase,
+                    parsed.segments, parsed.exports);
+                if (!status) return status;
+            }
+        }
     }
     out = std::move(parsed);
     return core::Status::ok();
@@ -611,6 +786,15 @@ core::Status MachOLoader::inspectImage(const std::string& path, ImageInfo& out,
         status = parseImportedSymbols(symbolBytes, stringBytes, table.symbolCount,
                                       parsed.importedSymbols);
         if (!status) return status;
+        if (parsed.sharedCacheExtracted && parsed.exports.empty()) {
+            const auto preferredBase = materializablePreferredBase(parsed.segments);
+            if (preferredBase.has_value()) {
+                status = parseExternalExportSymbols(
+                    symbolBytes, stringBytes, table.symbolCount, *preferredBase,
+                    parsed.segments, parsed.exports);
+                if (!status) return status;
+            }
+        }
     }
     out = std::move(parsed);
     return core::Status::ok();
@@ -650,32 +834,67 @@ core::Status MachOLoader::materializeImage(
 
     const uint64_t preferredBase = mappedSegments.front()->virtualAddress;
     uint64_t imageEnd = preferredBase;
+    uint64_t totalMaterialized = 0;
+    struct PendingSegment {
+        const SegmentInfo* segment = nullptr;
+        size_t storageOffset = 0;
+    };
+    std::vector<PendingSegment> pendingSegments;
+    pendingSegments.reserve(mappedSegments.size());
     for (const auto* segment : mappedSegments) {
-        if (segment->virtualAddress > std::numeric_limits<uint64_t>::max() - segment->virtualSize) return invalid("Mach-O segment virtual range overflows");
-        if (segment->virtualAddress < imageEnd) return invalid("Mach-O materializable segments overlap");
+        if (segment->virtualAddress > std::numeric_limits<uint64_t>::max() - segment->virtualSize)
+            return invalid("Mach-O segment virtual range overflows");
+        if (segment->virtualAddress < imageEnd)
+            return invalid("Mach-O materializable segments overlap");
         imageEnd = segment->virtualAddress + segment->virtualSize;
+        if (segment->virtualSize > kMaximumMaterializedImageSize - totalMaterialized) {
+            return core::Status::error(
+                core::StatusCode::Unsupported,
+                "Mach-O materialized segment bytes exceed the 1 GiB safety limit");
+        }
+        if (totalMaterialized > std::numeric_limits<size_t>::max() ||
+            segment->virtualSize > std::numeric_limits<size_t>::max() -
+                                        totalMaterialized) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "Mach-O materialized image exceeds host limits");
+        }
+        pendingSegments.push_back(
+            {segment, static_cast<size_t>(totalMaterialized)});
+        totalMaterialized += segment->virtualSize;
     }
-    const uint64_t imageSize = imageEnd - preferredBase;
-    if (imageSize == 0 || imageSize > kMaximumMappedImageSize || imageSize > std::numeric_limits<size_t>::max()) {
-        return core::Status::error(core::StatusCode::Unsupported,
-                                   "Mach-O materialized image exceeds the 1 GiB safety limit");
-    }
+    const uint64_t virtualSpan = imageEnd - preferredBase;
+    if (virtualSpan == 0) return invalid("Mach-O image has no materializable segments");
     if (loadAddress == 0) loadAddress = preferredBase;
     else if (loadAddress < preferredBase) return invalid("requested load address would require a negative slide");
+    if (virtualSpan > std::numeric_limits<uint64_t>::max() - loadAddress) {
+        return invalid("Mach-O image runtime address range overflows");
+    }
 
     MappedImage mapped;
     mapped.info_ = info;
     mapped.info_.slide = loadAddress - preferredBase;
     mapped.preferredBaseAddress_ = preferredBase;
     mapped.loadAddress_ = loadAddress;
-    mapped.bytes_.resize(static_cast<size_t>(imageSize), 0);
+    mapped.virtualSpanSize_ = virtualSpan;
+    mapped.contiguous_ = virtualSpan == totalMaterialized;
+    mapped.materializedSegments_.reserve(pendingSegments.size());
+    for (const auto& pending : pendingSegments) {
+        MappedImage::MaterializedSegment segment;
+        segment.virtualAddress = pending.segment->virtualAddress;
+        segment.virtualSize = pending.segment->virtualSize;
+        segment.fileOffset = pending.segment->fileOffset;
+        segment.fileSize = pending.segment->fileSize;
+        segment.storageOffset = pending.storageOffset;
+        mapped.materializedSegments_.push_back(segment);
+    }
+    mapped.bytes_.resize(static_cast<size_t>(totalMaterialized), 0);
     const auto slice = std::span<const uint8_t>(fileBytes).subspan(info.sliceOffset, info.sliceSize);
     const auto encryption = info.encryption;
-    for (const auto* segment : mappedSegments) {
-        if (segment->fileSize == 0) continue;
-        const uint64_t destination = segment->virtualAddress - preferredBase;
-        const uint64_t segmentStart = segment->fileOffset;
-        const uint64_t segmentEnd = segmentStart + segment->fileSize;
+    for (const auto& segment : mapped.materializedSegments_) {
+        if (segment.fileSize == 0) continue;
+        const uint64_t destination = static_cast<uint64_t>(segment.storageOffset);
+        const uint64_t segmentStart = segment.fileOffset;
+        const uint64_t segmentEnd = segmentStart + segment.fileSize;
         uint64_t cursor = segmentStart;
 
         if (encryption.has_value() && encryption->encrypted()) {

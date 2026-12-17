@@ -154,12 +154,15 @@ core::Status fixupLocation(const MappedImage& image, const LocationState& state,
         return invalid("legacy dyld fixup exceeds its segment");
     }
     const auto mappedOffset = image.offsetForVMAddress(preferredAddress, kPointerSize);
-    if (!mappedOffset.has_value() ||
-        *mappedOffset > std::numeric_limits<uint64_t>::max() - image.loadAddress()) {
+    if (!mappedOffset.has_value()) {
         return invalid("legacy dyld fixup points outside materialized memory");
     }
+    const auto runtime = image.runtimeAddressForVMAddress(preferredAddress);
+    if (!runtime.has_value()) {
+        return invalid("legacy dyld fixup has no runtime address");
+    }
     memoryOffset = *mappedOffset;
-    runtimeAddress = image.loadAddress() + *mappedOffset;
+    runtimeAddress = *runtime;
     return core::Status::ok();
 }
 

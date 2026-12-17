@@ -22,6 +22,7 @@
 #include <mosaic/loader/MachOLoader.h>
 #include <mosaic/loader/LegacyDyldFixups.h>
 #include <mosaic/loader/MappedImage.h>
+#include <mosaic/loader/SharedCacheImports.h>
 #include <mosaic/objc/RuntimeBridge.h>
 #include <mosaic/process/ApplicationBundle.h>
 #include <mosaic/routing/FrameworkRouter.h>
@@ -264,6 +265,7 @@ private:
     loader::CodeSignatureVerifier signatureVerifier_;
     loader::ChainedFixups chainedFixups_;
     loader::LegacyDyldFixups legacyDyldFixups_;
+    loader::SharedCacheImports sharedCacheImports_;
 #if defined(_WIN32)
     compatibility::ShimRegistry shimRegistry_;
 #endif

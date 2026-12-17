@@ -130,6 +130,11 @@ core::Status ExecutableMemory::allocateFromFile(size_t imageSize, const char* fi
 }
 
 core::Status ExecutableMemory::installAndProtect(const loader::MappedImage& image) {
+    if (!image.isContiguous()) {
+        return core::Status::error(
+            core::StatusCode::Unsupported,
+            "sparse Mach-O segments require non-contiguous guest memory installation");
+    }
     if (address_ == nullptr || image.bytes().size() != imageSize_ ||
         image.loadAddress() != baseAddress()) {
         return core::Status::error(core::StatusCode::InvalidFormat,
@@ -141,6 +146,11 @@ core::Status ExecutableMemory::installAndProtect(const loader::MappedImage& imag
 
 core::Status ExecutableMemory::installAOTDataAndProtect(
     const loader::MappedImage& image) {
+    if (!image.isContiguous()) {
+        return core::Status::error(
+            core::StatusCode::Unsupported,
+            "AOT images require contiguous Mach-O segments");
+    }
     if (address_ == nullptr || image.bytes().size() != imageSize_ ||
         image.loadAddress() != baseAddress()) {
         return core::Status::error(core::StatusCode::InvalidFormat,

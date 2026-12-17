@@ -277,6 +277,13 @@ std::optional<std::string> importAuditPath() {
     return std::string(value);
 }
 
+core::Status unsupportedSharedCacheImage(const std::string& path) {
+    return core::Status::error(
+        core::StatusCode::Unsupported,
+        "shared-cache-extracted Mach-O image requires dyld shared-cache "
+        "slide-info/fixup reconstruction for relocation or execution: " + path);
+}
+
 /// Audit mode never executes guest code. A missing import still needs a
 /// plausible non-zero target so signed chained-fixup addends cannot underflow
 /// when the audit walks the rest of the image.
@@ -1032,9 +1039,11 @@ core::Status ApplicationRuntime::applyImageFixups(
     const std::string& path, loader::MappedImage& image,
     const loader::SymbolResolver& resolver,
     loader::ChainedFixupsInfo& fixups) const {
+    const bool sharedCache = image.info().sharedCacheExtracted;
     const bool chained = image.info().chainedFixups.has_value();
-    emitInitializationTrace("fixup-enter", path,
-                            chained ? "chained" : "legacy-dyld");
+    emitInitializationTrace(
+        "fixup-enter", path,
+        sharedCache ? "shared-cache-imports" : (chained ? "chained" : "legacy-dyld"));
     // Without hardware PAC, translated ARM64e guests run with unsigned
     // pointers: authenticated fixups store the raw target, and the
     // translator treats signing/authentication as the identity.
@@ -1044,13 +1053,16 @@ core::Status ApplicationRuntime::applyImageFixups(
             return std::optional<uint64_t>{targetAddress};
         };
     }
-    const auto status = chained
-        ? chainedFixups_.apply(path, image, resolver, fixups, signer)
-        : legacyDyldFixups_.apply(path, image, resolver, fixups);
+    const auto status = sharedCache
+        ? sharedCacheImports_.apply(path, image, resolver, fixups)
+        : (chained
+            ? chainedFixups_.apply(path, image, resolver, fixups, signer)
+            : legacyDyldFixups_.apply(path, image, resolver, fixups));
     if (status) {
-        emitInitializationTrace("fixup-complete", path,
-                                chained ? "chained" : "legacy-dyld", {},
-                                fixups.fixups.size());
+        emitInitializationTrace(
+            "fixup-complete", path,
+            sharedCache ? "shared-cache-imports" : (chained ? "chained" : "legacy-dyld"),
+            {}, fixups.fixups.size());
     }
     return status;
 }
@@ -1066,8 +1078,21 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     if (!status) {
         return status;
     }
+    const bool auditMode = importAuditPath().has_value();
+    if (!auditMode) {
+        if (prepared.plan.mainImage.sharedCacheExtracted) {
+            return unsupportedSharedCacheImage(
+                prepared.plan.application.executablePath);
+        }
+        for (const auto& guestPlan : prepared.plan.guestImages) {
+            if (guestPlan.image.sharedCacheExtracted) {
+                return unsupportedSharedCacheImage(guestPlan.path);
+            }
+        }
+    }
     if (!prepared.plan.mainImage.chainedFixups.has_value() &&
-        !prepared.plan.mainImage.dyldInfo.has_value()) {
+        !prepared.plan.mainImage.dyldInfo.has_value() &&
+        !prepared.plan.mainImage.sharedCacheExtracted) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "Mach-O executable has no supported relocation metadata");
     }
@@ -1083,7 +1108,8 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     prepared.guestImages.reserve(prepared.plan.guestImages.size());
     for (const auto& guestPlan : prepared.plan.guestImages) {
         if (!guestPlan.image.chainedFixups.has_value() &&
-            !guestPlan.image.dyldInfo.has_value()) {
+            !guestPlan.image.dyldInfo.has_value() &&
+            !guestPlan.image.sharedCacheExtracted) {
             return core::Status::error(core::StatusCode::Unsupported,
                                        "guest dylib has no supported relocation metadata");
         }
@@ -1159,6 +1185,13 @@ core::Status ApplicationRuntime::prepareAtAddresses(
             if (linkContext.bridgeFailure.has_value()) return *linkContext.bridgeFailure;
             return status;
         }
+        if (guest.plan.image.sharedCacheExtracted) {
+            // Only the import table is provable from the extracted image;
+            // cache slide pointers and shared stub GOT slots are absent, so
+            // TLS/ObjC metadata preparation would read unrelocated encodings.
+            emitInitializationTrace("shared-cache-import-audit", guest.plan.path);
+            continue;
+        }
         emitInitializationTrace("tls-prepare-enter", guest.plan.path);
         bool threadLocalsPrepared = false;
         status = detail::prepareThreadLocalVariables(
@@ -1200,23 +1233,27 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         if (linkContext.bridgeFailure.has_value()) return *linkContext.bridgeFailure;
         return status;
     }
-    emitInitializationTrace("tls-prepare-enter", "@main");
-    bool mainThreadLocalsPrepared = false;
-    status = detail::prepareThreadLocalVariables(
-        prepared.image, prepared.retainedRuntimeObjects, mainThreadLocalsPrepared);
-    if (!status) {
-        return status;
+    if (prepared.image.info().sharedCacheExtracted) {
+        emitInitializationTrace("shared-cache-import-audit", "@main");
+    } else {
+        emitInitializationTrace("tls-prepare-enter", "@main");
+        bool mainThreadLocalsPrepared = false;
+        status = detail::prepareThreadLocalVariables(
+            prepared.image, prepared.retainedRuntimeObjects, mainThreadLocalsPrepared);
+        if (!status) {
+            return status;
+        }
+        prepared.threadLocalImageCount += mainThreadLocalsPrepared ? 1 : 0;
+        emitInitializationTrace("tls-prepare-complete", "@main", {}, {},
+                                mainThreadLocalsPrepared ? 1 : 0);
+        emitInitializationTrace("objc-prepare-enter", "@main");
+        status = objc::prepareImage(prepared.image, prepared.objectiveC);
+        if (!status) {
+            return status;
+        }
+        emitInitializationTrace("objc-prepare-complete", "@main", {}, {},
+                                prepared.objectiveC.selectorsRegistered);
     }
-    prepared.threadLocalImageCount += mainThreadLocalsPrepared ? 1 : 0;
-    emitInitializationTrace("tls-prepare-complete", "@main", {}, {},
-                            mainThreadLocalsPrepared ? 1 : 0);
-    emitInitializationTrace("objc-prepare-enter", "@main");
-    status = objc::prepareImage(prepared.image, prepared.objectiveC);
-    if (!status) {
-        return status;
-    }
-    emitInitializationTrace("objc-prepare-complete", "@main", {}, {},
-                            prepared.objectiveC.selectorsRegistered);
     for (auto& [installName, library] : linkContext.libraries) {
         (void)installName;
         prepared.retainedRuntimeObjects.push_back(std::move(library));

@@ -223,6 +223,11 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
     newMemories.reserve(plans.size());
     for (const auto& plan : plans) {
         if (state.loadedPaths.contains(plan.path)) continue;
+        if (plan.image.sharedCacheExtracted) {
+            return dynamicError(
+                "dynamic guest dylib is shared-cache-extracted and requires dyld "
+                "shared-cache slide-info/fixup reconstruction: " + plan.path);
+        }
         if (!plan.image.chainedFixups.has_value() && !plan.image.dyldInfo.has_value()) {
             return dynamicError("dynamic guest dylib has no supported relocation metadata: " +
                                 plan.path);
@@ -332,10 +337,10 @@ core::Status ApplicationRuntime::faultInDynamicGuestImage(
     for (size_t index = firstNewImage; index < endNewImage; ++index) {
         auto& guest = state.images[index];
         if (detail::initializationTraceEnabled()) {
-            std::fprintf(stderr, "[MosaicImage] path=%s base=0x%llx size=0x%zx\n",
+            std::fprintf(stderr, "[MosaicImage] path=%s base=0x%llx size=0x%llx\n",
                          guest.plan.path.c_str(),
                          static_cast<unsigned long long>(guest.image.loadAddress()),
-                         guest.image.bytes().size());
+                         static_cast<unsigned long long>(guest.image.virtualSpanSize()));
             std::fprintf(stderr, "[MosaicImageStage] path=%s stage=unwind\n",
                          guest.plan.path.c_str());
         }

@@ -480,11 +480,11 @@ core::Status registerGuestUnwindInfo(const loader::MappedImage& image,
     registered = false;
     GuestUnwindRecord record;
     record.imageStart = image.loadAddress();
-    if (image.bytes().size() > std::numeric_limits<uint64_t>::max() - record.imageStart) {
+    if (image.virtualSpanSize() > std::numeric_limits<uint64_t>::max() - record.imageStart) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "guest unwind image range overflows");
     }
-    record.imageEnd = record.imageStart + image.bytes().size();
+    record.imageEnd = record.imageStart + image.virtualSpanSize();
     record.sections.dsoBase = record.imageStart;
     for (const auto& segment : image.info().segments) {
         for (const auto& section : segment.sections) {
@@ -2144,6 +2144,27 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     if (!status) {
         return status;
     }
+    const char* auditPathForMappings = std::getenv("MOSAIC_IMPORT_AUDIT");
+    const bool auditOnlyRun = auditPathForMappings != nullptr &&
+                              auditPathForMappings[0] != '\0';
+    if (!auditOnlyRun) {
+        if (plan.mainImage.sharedCacheExtracted) {
+            return core::Status::error(
+                core::StatusCode::Unsupported,
+                "shared-cache-extracted Mach-O image requires dyld shared-cache "
+                "slide-info/fixup reconstruction for relocation or execution: " +
+                    plan.application.executablePath);
+        }
+        for (const auto& guestPlan : plan.guestImages) {
+            if (guestPlan.image.sharedCacheExtracted) {
+                return core::Status::error(
+                    core::StatusCode::Unsupported,
+                    "shared-cache-extracted Mach-O image requires dyld shared-cache "
+                    "slide-info/fixup reconstruction for relocation or execution: " +
+                        guestPlan.path);
+            }
+        }
+    }
     emitInitializationTrace(
         "application-info", {}, {}, {}, std::nullopt,
         plan.application.bundleIdentifier, plan.application.version);
@@ -2222,9 +2243,6 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     // An import audit stops before guest memory is installed, so the
     // execution mappings would only double the peak footprint of a
     // full-closure audit.
-    const char* auditPathForMappings = std::getenv("MOSAIC_IMPORT_AUDIT");
-    const bool auditOnlyRun = auditPathForMappings != nullptr &&
-                              auditPathForMappings[0] != '\0';
     if (!auditOnlyRun) {
         guestMemories.reserve(plan.guestImages.size());
         for (const auto& guestPlan : plan.guestImages) {
@@ -2333,10 +2351,10 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     emitInitializationTrace("objc-register-enter", "@closure");
     for (auto& guest : prepared.guestImages) {
         if (detail::initializationTraceEnabled()) {
-            std::fprintf(stderr, "[MosaicImage] path=%s base=0x%llx size=0x%zx\n",
+            std::fprintf(stderr, "[MosaicImage] path=%s base=0x%llx size=0x%llx\n",
                          guest.plan.path.c_str(),
                          static_cast<unsigned long long>(guest.image.loadAddress()),
-                         guest.image.bytes().size());
+                         static_cast<unsigned long long>(guest.image.virtualSpanSize()));
         }
         emitInitializationTrace("objc-register-image-enter", guest.plan.path);
         status = objc::registerImage(guest.image, guest.objectiveC);
